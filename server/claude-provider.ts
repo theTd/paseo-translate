@@ -2204,7 +2204,8 @@ function claudeFeatureChanges(
     const old = claudeSdkFeatureOverride(previous[key], previousSupport[key]);
     const value = claudeSdkFeatureOverride(next[key], nextSupport[key]);
     if (value !== undefined && old !== value) flags[CLAUDE_SDK_FEATURE_KEYS[key]] = value;
-    if (old === true && nextSupport[key] === false) flags[CLAUDE_SDK_FEATURE_KEYS[key]] = false;
+    // The live query keeps its flags when switching models, even before discovery succeeds.
+    if (old === true && nextSupport[key] !== true) flags[CLAUDE_SDK_FEATURE_KEYS[key]] = false;
   }
   return flags;
 }

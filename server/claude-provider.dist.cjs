@@ -59082,7 +59082,7 @@ function claudeFeatureChanges(previous, previousSupport, next, nextSupport) {
     const old = claudeSdkFeatureOverride(previous[key], previousSupport[key]);
     const value = claudeSdkFeatureOverride(next[key], nextSupport[key]);
     if (value !== void 0 && old !== value) flags[CLAUDE_SDK_FEATURE_KEYS[key]] = value;
-    if (old === true && nextSupport[key] === false) flags[CLAUDE_SDK_FEATURE_KEYS[key]] = false;
+    if (old === true && nextSupport[key] !== true) flags[CLAUDE_SDK_FEATURE_KEYS[key]] = false;
   }
   return flags;
 }

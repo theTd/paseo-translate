@@ -2537,6 +2537,38 @@ describe("translate claude provider extended protocol", () => {
     } finally { await registration.close(); }
   });
 
+  it("clears old Claude flags before sending to an alias discovered to be unsupported", async () => {
+    const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
+    try {
+      await send({ ...openInput, config: { ...openInput.config, model: "claude-opus-5-5",
+        providerOptions: { fast_mode: true, ultracode: true } } });
+      const promptSettings: unknown[] = [];
+      fake.use(async function* () {
+        const { fastMode, ultracode } = Object.assign({}, fake.state.options?.settings, ...fake.state.applyFlagSettingsCalls);
+        promptSettings.push({ fastMode, ultracode });
+        yield resultSuccess("cs-1", "ok");
+      });
+      await send(promptInput("Start on Opus"));
+      await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
+
+      fake.state.supportedModelsFailures = 1;
+      await send({ type: "session.configure", requestId: "switch-to-alias", sessionId: "s",
+        changes: { model: "private-sonnet" } });
+      expect(events).toContainEqual(expect.objectContaining({ type: "request.completed", requestId: "switch-to-alias" }));
+      fake.state.supportedModels = [{ value: "private-sonnet", resolvedModel: "claude-sonnet-4-6",
+        supportsFastMode: false, supportedEffortLevels: ["medium", "high"] }];
+      await send(promptInput("Continue on Sonnet", "m-sonnet"));
+      await vi.waitFor(() => expect(promptSettings).toHaveLength(2));
+      expect(promptSettings).toEqual([
+        { fastMode: true, ultracode: true },
+        { fastMode: false, ultracode: false },
+      ]);
+      expect(events.findLast((event) => event.type === "session.config")).toMatchObject({
+        config: { controls: [], providerOptions: { fast_mode: true, ultracode: true } },
+      });
+    } finally { await registration.close(); }
+  });
+
   it("keeps a newer Fast override when an SDK capability refresh is still applying the older value", async () => {
     const { fake, events, send, registration } = await createHarness(
       { claudeVersion: "2.1.322" }, undefined, undefined, undefined, new ClaudeForkCoordinator(),
