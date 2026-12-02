@@ -83,6 +83,7 @@ function createFakeFactory() {
     spawnCount: 0,
     setModelCalls: [] as Array<string | undefined>,
     setPermissionModeCalls: [] as string[],
+    permissionModeFailures: 0,
     applyFlagSettingsCalls: [] as Array<Record<string, unknown>>,
     failFlagSettings: false,
     supportedCommands: null as Array<{
@@ -183,6 +184,10 @@ function createFakeFactory() {
       },
       async setPermissionMode(mode: string) {
         state.setPermissionModeCalls.push(mode);
+        if (state.permissionModeFailures > 0) {
+          state.permissionModeFailures -= 1;
+          throw new Error("permission-mode update failed");
+        }
       },
       async applyFlagSettings(settings: Record<string, unknown>) {
         state.applyFlagSettingsCalls.push(settings);
@@ -2521,6 +2526,42 @@ describe("translate claude provider extended protocol", () => {
       expect(fake.state.options?.settings).not.toHaveProperty("ultracode");
     } finally { await registration.close(); }
   });
+
+  it.each([
+    { failure: "Ultracode update", flagFailure: true, permissionFailures: 0, modeCalls: [], aborts: false },
+    { failure: "permission update", flagFailure: false, permissionFailures: 1, modeCalls: ["acceptEdits", "plan"], aborts: false },
+    { failure: "permission update and rollback", flagFailure: false, permissionFailures: 2, modeCalls: ["acceptEdits", "plan"], aborts: true },
+  ])("keeps the active permission safe after a failed $failure", async ({ flagFailure, permissionFailures, modeCalls, aborts }) => {
+    const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
+    let finish!: () => void;
+    const active = new Promise<void>((resolve) => { finish = resolve; });
+    try {
+      await send({ ...openInput, config: { ...openInput.config, model: "claude-opus-5-5", mode: "plan" } });
+      fake.use(async function* () {
+        yield assistantText("working", "Reviewing");
+        await active;
+        yield resultSuccess("cs-1", "ok");
+      });
+      await send(promptInput("Review the implementation"));
+      await waitFor(events, (event) => event.type === "timeline.item" && event.item.type === "assistant_message");
+      const query = fake.state.allOptions.findLast((options) => options.model === "claude-opus-5-5");
+      expect(query?.permissionMode).toBe("plan");
+      const signal = query?.abortController?.signal;
+      if (!signal) throw new Error("Missing SDK query abort signal");
+      signal.addEventListener("abort", finish, { once: true });
+
+      fake.state.failFlagSettings = flagFailure;
+      fake.state.permissionModeFailures = permissionFailures;
+      await send({ type: "session.configure", requestId: "failed-mode-and-feature", sessionId: "s",
+        changes: { mode: "acceptEdits", settings: { ultracode: true } } });
+      expect(fake.state.applyFlagSettingsCalls).toContainEqual({ ultracode: true });
+      expect(events).toContainEqual(expect.objectContaining({ type: "request.failed", requestId: "failed-mode-and-feature" }));
+      expect(events.findLast((event) => event.type === "session.config")).toMatchObject({ config: { mode: "plan" } });
+      expect(fake.state.setPermissionModeCalls).toEqual(modeCalls);
+      expect(signal.aborted).toBe(aborts);
+    } finally { finish(); await registration.close(); }
+  });
+
 
   it("starts with Fast off even when SDK settings request it", async () => {
     const { fake, events, send } = await createHarness();

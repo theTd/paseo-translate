@@ -702,6 +702,7 @@ async function resetQuery(
   session: ClaudeSession,
   emit: (event: ProviderEvent) => void,
   preserveActive: ClaudeSession["active"] = null,
+  reason = "Superseded by a rewind",
 ): Promise<void> {
   if (session.cacheMaintenance) {
     session.cacheMaintenance = null;
@@ -720,10 +721,10 @@ async function resetQuery(
   session.mainTurnInFlight = false;
   session.compacting = false;
   session.pendingUserAnchors = [];
-  settleRootTools(session, emit, "canceled", "Superseded by a rewind");
+  settleRootTools(session, emit, "canceled", reason);
   for (const pending of session.pendingPermissions.values()) {
     pending.cleanup();
-    pending.resolve({ behavior: "deny", message: "Superseded by a rewind" });
+    pending.resolve({ behavior: "deny", message: reason });
   }
   session.pendingPermissions.clear();
   const pump = session.pump;
@@ -2062,11 +2063,11 @@ async function applyConfigChanges(
     if (changeFlags && !query.applyFlagSettings) throw new Error("Claude does not support live Fast or Ultracode changes");
     try {
       if (changeModel) await query.setModel!(nextModel ?? undefined);
-      if (mode !== undefined) await query.setPermissionMode!(mode);
       if (changeFlags) await query.applyFlagSettings!(flags);
+      if (mode !== undefined) await changeClaudePermissionMode(session, query, mode, context);
     } catch (error) {
       // A partially applied SDK request is restored from the committed state on the next turn.
-      if (changeModel || mode !== undefined || changeFlags) session.queryRestartNeeded = true;
+      if (changeModel || changeFlags) session.queryRestartNeeded = true;
       throw error;
     }
   }
@@ -2089,6 +2090,32 @@ async function applyConfigChanges(
   }
   session.fastMode = fastMode;
   session.ultracode = ultracode;
+}
+
+/** Apply permission changes last and stop the live query if its mode cannot be restored. */
+async function changeClaudePermissionMode(
+  session: ClaudeSession,
+  query: ClaudeQueryHandle,
+  mode: string,
+  context: DispatchContext,
+): Promise<void> {
+  const previousMode = session.desiredMode ?? "default";
+  const previousPlanResumeMode = session.planResumeMode;
+  try {
+    await query.setPermissionMode!(mode);
+  } catch (error) {
+    if (session.query === query) {
+      try {
+        await withTimeout(query.setPermissionMode!(previousMode), 1_000, "Claude permission rollback timed out");
+      } catch {
+        await resetQuery(session, context.emit, null, "Claude could not restore the previous permission mode");
+      } finally {
+        session.desiredMode = previousMode;
+        session.planResumeMode = previousPlanResumeMode;
+      }
+    }
+    throw error;
+  }
 }
 
 function effectiveUltracode(value: boolean | undefined, supported: boolean): boolean | undefined {

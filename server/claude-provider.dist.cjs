@@ -56874,7 +56874,7 @@ async function rewindConversationOnce(session, messageId, context) {
     persistence: claudePersistence(session)
   });
 }
-async function resetQuery(session, emit, preserveActive = null) {
+async function resetQuery(session, emit, preserveActive = null, reason = "Superseded by a rewind") {
   if (session.cacheMaintenance) {
     session.cacheMaintenance = null;
     session.cacheFinish?.(false);
@@ -56890,10 +56890,10 @@ async function resetQuery(session, emit, preserveActive = null) {
   session.mainTurnInFlight = false;
   session.compacting = false;
   session.pendingUserAnchors = [];
-  settleRootTools(session, emit, "canceled", "Superseded by a rewind");
+  settleRootTools(session, emit, "canceled", reason);
   for (const pending of session.pendingPermissions.values()) {
     pending.cleanup();
-    pending.resolve({ behavior: "deny", message: "Superseded by a rewind" });
+    pending.resolve({ behavior: "deny", message: reason });
   }
   session.pendingPermissions.clear();
   const pump = session.pump;
@@ -58055,10 +58055,10 @@ async function applyConfigChanges(session, changes, context) {
     if (changeFlags && !query.applyFlagSettings) throw new Error("Claude does not support live Fast or Ultracode changes");
     try {
       if (changeModel) await query.setModel(nextModel ?? void 0);
-      if (mode !== void 0) await query.setPermissionMode(mode);
       if (changeFlags) await query.applyFlagSettings(flags);
+      if (mode !== void 0) await changeClaudePermissionMode(session, query, mode, context);
     } catch (error62) {
-      if (changeModel || mode !== void 0 || changeFlags) session.queryRestartNeeded = true;
+      if (changeModel || changeFlags) session.queryRestartNeeded = true;
       throw error62;
     }
   }
@@ -58079,6 +58079,25 @@ async function applyConfigChanges(session, changes, context) {
   }
   session.fastMode = fastMode;
   session.ultracode = ultracode;
+}
+async function changeClaudePermissionMode(session, query, mode, context) {
+  const previousMode = session.desiredMode ?? "default";
+  const previousPlanResumeMode = session.planResumeMode;
+  try {
+    await query.setPermissionMode(mode);
+  } catch (error62) {
+    if (session.query === query) {
+      try {
+        await withTimeout(query.setPermissionMode(previousMode), 1e3, "Claude permission rollback timed out");
+      } catch {
+        await resetQuery(session, context.emit, null, "Claude could not restore the previous permission mode");
+      } finally {
+        session.desiredMode = previousMode;
+        session.planResumeMode = previousPlanResumeMode;
+      }
+    }
+    throw error62;
+  }
 }
 function effectiveUltracode(value, supported) {
   return value === void 0 ? void 0 : supported && value;
