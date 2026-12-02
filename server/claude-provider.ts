@@ -28,7 +28,7 @@ import {
   type ProviderUsage,
 } from "@getpaseo/plugin/server/provider";
 import { createTranslator, type TranslatorDeps } from "./translate";
-import { completeClaudeCatalog, findDiscoveredFableModel } from "./claude-model-catalog";
+import { completeClaudeCatalog, findDiscoveredFableModel, supportsIndependentClaudeUltracode } from "./claude-model-catalog";
 import { findClaudeModel } from "./claude-model-manifest";
 import { translateSessionTitlesForDisplay } from "./session-titles";
 import { listClaudeTranscriptSummaries, markManagedClaudeFork } from "./claude-sessions";
@@ -279,6 +279,8 @@ interface ClaudeSession {
   detached: boolean;
   /** null means the selected alias could not be resolved yet. */
   fastModeSupported: boolean | null;
+  independentUltracode: boolean;
+  ultracodeSupported: boolean;
   toolNames: Map<string, string>;
   toolInputs: Map<string, unknown>;
   /**
@@ -293,6 +295,7 @@ interface ClaudeSession {
   contextWindowMaxTokens: number | null;
   /** Fast-mode toggle; only offered for models whose manifest row allows it. */
   fastMode: boolean;
+  ultracode?: boolean;
   /** Deduplicates the loading compaction card the CLI repeats every 30s. */
   compactionMarkerOpen: boolean;
   /** Mode to return to after a plan is approved (mirrors the native provider). */
@@ -380,7 +383,8 @@ export function createTranslateClaudeProvider(deps: ClaudeProviderDeps): Provide
     catalogProbeTiming: deps.catalogProbeTiming ?? DEFAULT_CATALOG_PROBE_TIMING,
     resolveVersion: deps.resolveVersion ?? (async (executable) => {
       try {
-        return (await execCommand(executable ?? "claude", ["--version"], { shell: false, timeout: 5_000 })).stdout;
+        const { stdout, stderr } = await execCommand(executable ?? "claude", ["--version"], { timeout: 5_000 });
+        return /\b(\d+\.\d+\.\d+)\s+\(Claude Code\)/i.exec(`${stdout}\n${stderr}`)?.[1];
       } catch { return undefined; }
     }),
     forkClaudeSession,
@@ -810,8 +814,16 @@ async function openSession(
     }
   }
   const executable = values.claudeExecutablePath || resolvePathClaude();
-  const selectedModel = await resolveSessionModel(input.config.model, input.config, context, executable);
+  const [version, selectedModel] = await Promise.all([
+    context.resolveVersion(executable).catch(() => undefined),
+    resolveSessionModel(input.config.model, input.config, context, executable),
+  ]);
+  const independentUltracode = supportsIndependentClaudeUltracode(version);
+  const ultracodeSupported = independentUltracode && selectedModel?.effortLevels?.includes("xhigh") === true;
   const fastModeSupported = fastModeAvailability(input.config.model, selectedModel);
+  const storedUltracode = readClaudeToggle(input.config, "ultracode");
+  const thinking = readConfigured(input.config.thinkingOption);
+  const migrateUltracode = ultracodeSupported && thinking === "ultracode";
   const session: ClaudeSession = {
     cacheMaintenance: null,
     cacheBackgroundTasks: new Set(),
@@ -823,7 +835,9 @@ async function openSession(
     desiredModel: input.config.model === "default" ? null : readConfigured(input.config.model),
     runtimeModel: null,
     desiredMode: readConfigured(input.config.mode) ?? claudeModeCatalog({ ...process.env, ...input.config.env }).defaultMode,
-    desiredThinking: readConfigured(input.config.thinkingOption),
+    desiredThinking: migrateUltracode ? "xhigh"
+      : !independentUltracode && thinking === "xhigh" && storedUltracode === true ? "ultracode"
+      : thinking,
     sink: new ClaudeMessageInput(),
     messages: new ClaudeMessageStream(),
     toolStream: new ClaudeToolStream(),
@@ -844,13 +858,14 @@ async function openSession(
     closed: false,
     detached: false,
     fastModeSupported,
+    independentUltracode,
+    ultracodeSupported,
     toolNames: new Map(),
     toolInputs: new Map(),
     contextUsage: null,
     contextWindowMaxTokens: selectedModel?.contextWindowMaxTokens ?? null,
-    // Older fork records store the committed value in settings.
-    fastMode: fastModeSupported !== false &&
-      (input.config.settings?.["fast_mode"] ?? input.config.providerOptions?.["fast_mode"]) === true,
+    fastMode: fastModeSupported !== false && readClaudeToggle(input.config, "fast_mode") === true,
+    ultracode: storedUltracode ?? (migrateUltracode ? true : undefined),
     compactionMarkerOpen: false,
     planResumeMode: readConfigured(input.config.mode),
     rewindUserMessageIds: [],
@@ -919,14 +934,13 @@ async function openSession(
       // since this session opened; clone from the directory that holds it.
       const configDir = await findClaudeTranscriptConfigDir(session.config.cwd, session.claudeSessionId,
         [declared, configuredConfigDir, resolveClaudeConfigDir(), path.join(homedir(), ".claude")]) ?? declared;
+      const config = claudeSessionForkConfig(session);
       return { claudeSessionId: session.claudeSessionId,
         configDir,
-        config: { ...session.config,
-          ...(context.cacheCoordinator ? { providerOptions: { ...session.config.providerOptions,
+        config: { ...config,
+          ...(context.cacheCoordinator ? { providerOptions: { ...config.providerOptions,
             translateClaudeCache: context.cacheCoordinator.status(contextKey).preferences } } : {}),
-          model: session.desiredModel ?? undefined,
-          mode: session.desiredMode ?? undefined, thinkingOption: session.desiredThinking ?? undefined,
-          settings: { ...session.config.settings, fast_mode: session.fastMode } },
+        },
       };
     }));
   }
@@ -1173,18 +1187,30 @@ async function buildReplayRestore(
 
 function configStateFor(session: ClaudeSession) {
   const model = session.runtimeModel ?? session.desiredModel;
-  const controls = session.fastModeSupported
-    ? [{
-        type: "toggle" as const,
+  const controls = [
+    ...(session.fastModeSupported ? [{
+        type: "toggle",
         key: "fast_mode",
         label: "Fast",
         description: "Lower latency responses at higher token cost",
         icon: "Zap",
-      }]
-    : [];
+      } as const] : []),
+    ...(session.ultracodeSupported ? [{
+        type: "toggle",
+        key: "ultracode",
+        label: "Ultracode",
+        description: "Let Claude plan workflows for substantive tasks",
+        icon: "Workflow",
+      } as const] : []),
+  ];
+  const providerOptions = {
+    ...(session.fastModeSupported || (session.fastModeSupported === null && session.fastMode)
+      ? { fast_mode: session.fastMode } : {}),
+    ...(session.ultracode === undefined ? {} : { ultracode: session.ultracode }),
+  };
   // Paseo before 0.15 reads settings. Newer versions use controls and providerOptions.
   const settings: ProviderSetting[] = controls.map(({ type, key, label, description }) => ({
-    type, id: key, label, description, value: session.fastMode,
+    type, id: key, label, description, value: providerOptions[key] ?? false,
   }));
   return {
     ...(model !== null ? { model } : {}),
@@ -1194,9 +1220,7 @@ function configStateFor(session: ClaudeSession) {
     modes: claudeModeCatalog({ ...process.env, ...session.config.env }).modes,
     thinkingOptions: [],
     controls,
-    providerOptions: session.fastModeSupported || (session.fastModeSupported === null && session.fastMode)
-      ? { fast_mode: session.fastMode }
-      : {},
+    providerOptions,
     settings,
   };
 }
@@ -1223,13 +1247,27 @@ function claudePersistence(session: ClaudeSession) {
   const configDir = session.config.env["CLAUDE_CONFIG_DIR"];
   return { version: 1, data: { claudeSessionId: session.claudeSessionId,
     ...(configDir ? { configDir } : {}),
-    ...(session.forkConfiguration ? { forkConfig: claudeForkConfiguration({ ...session.config,
-      model: session.desiredModel ?? undefined,
-      mode: session.desiredMode ?? undefined,
-      thinkingOption: session.desiredThinking ?? undefined,
-      settings: { ...session.config.settings, fast_mode: session.fastMode },
-    }) } : {}),
+    ...(session.forkConfiguration ? { forkConfig: claudeForkConfiguration(claudeSessionForkConfig(session)) } : {}),
   } };
+}
+
+function claudeSessionForkConfig(session: ClaudeSession): ProviderSessionConfig {
+  const { ultracode: _legacyUltracode, ...settings } = session.config.settings ?? {};
+  const { ultracode: _ultracode, ...providerOptions } = session.config.providerOptions ?? {};
+  const ultracode = session.ultracode === undefined ? {} : { ultracode: session.ultracode };
+  return { ...session.config, model: session.desiredModel ?? undefined,
+    mode: session.desiredMode ?? undefined, thinkingOption: session.desiredThinking ?? undefined,
+    settings: { ...settings, ...(session.ultracode === undefined ? {} : { ultracode: session.ultracode }),
+      fast_mode: session.fastMode },
+    providerOptions: session.config.providerOptions || session.ultracode !== undefined
+      ? { ...providerOptions, ...ultracode }
+      : undefined };
+}
+
+function readClaudeToggle(config: ProviderSessionConfig, key: "fast_mode" | "ultracode") {
+  // Old fork records store the last committed value in settings.
+  const value = config.settings?.[key] ?? config.providerOptions?.[key];
+  return typeof value === "boolean" ? value : undefined;
 }
 
 function readStoredForkConfiguration(persistence: { data: unknown } | undefined) {
@@ -1674,6 +1712,11 @@ async function ensureQuery(session: ClaudeSession, context: DispatchContext, pre
     if (selected) {
       session.fastModeSupported = selected.supportsFastMode === true;
       session.contextWindowMaxTokens = selected.contextWindowMaxTokens ?? null;
+      session.ultracodeSupported = session.independentUltracode && selected.effortLevels?.includes("xhigh") === true;
+      if (session.ultracodeSupported && session.desiredThinking === "ultracode") {
+        session.desiredThinking = "xhigh";
+        session.ultracode ??= true;
+      }
       if (!session.fastModeSupported) session.fastMode = false;
       context.emit({ type: "session.config", sessionId: session.id, config: configStateFor(session) });
     } else if (session.fastMode) {
@@ -1692,6 +1735,9 @@ async function ensureQuery(session: ClaudeSession, context: DispatchContext, pre
     ...(typeof thinking.settings === "object" ? thinking.settings : {}),
 
     ...(session.fastModeSupported ? { fastMode: session.fastMode } : {}),
+    ...(session.independentUltracode && session.ultracode !== undefined
+      ? { ultracode: session.ultracodeSupported && session.ultracode }
+      : {}),
   };
   if (thinking.effort !== undefined) delete settings.effortLevel;
   const observeEffort = async (input: unknown): Promise<Record<string, never>> => {
@@ -1971,31 +2017,49 @@ async function applyConfigChanges(
     : null;
   const selectedModel = changeModel ? await resolveSessionModel(nextModel, session.config, context, sdkExecutable) : null;
   const fastModeSupported = changeModel ? fastModeAvailability(nextModel, selectedModel) : session.fastModeSupported;
+  const ultracodeSupported = changeModel
+    ? session.independentUltracode && selectedModel?.effortLevels?.includes("xhigh") === true
+    : session.ultracodeSupported;
   if (changeModel && nextThinking === "off" && selectedModel?.supportsThinkingDisabled !== true) {
     nextThinking = selectedModel?.defaultThinkingOption ?? null;
   }
+  const migrateUltracode = ultracodeSupported && nextThinking === "ultracode";
+  if (migrateUltracode) nextThinking = "xhigh";
 
   const options = { ...changes.settings, ...changes.providerOptions };
   const changeFast = Object.hasOwn(options, "fast_mode");
-  if (options.fast_mode != null && typeof options.fast_mode !== "boolean") {
-    throw new Error("fast_mode must be a boolean");
+  const changeUltracode = Object.hasOwn(options, "ultracode");
+  for (const key of ["fast_mode", "ultracode"]) {
+    const value = options[key];
+    if (value != null && typeof value !== "boolean") throw new Error(`${key} must be a boolean`);
   }
   if (options.fast_mode === true && fastModeSupported !== true) {
     throw new Error("Fast mode is unavailable for the selected Claude model");
   }
   const query = session.query;
+  if (changeUltracode) {
+    if (!session.independentUltracode) throw new Error("The Ultracode toggle requires Claude Code 2.1.284 or later");
+    if (options.ultracode === true && !ultracodeSupported) throw new Error("Ultracode is unavailable for the selected Claude model");
+  }
 
   const fastMode = changeFast ? options.fast_mode === true : fastModeSupported !== false && session.fastMode;
-  const flags: { fastMode?: boolean } = {};
+  let ultracode = changeUltracode && typeof options.ultracode === "boolean" ? options.ultracode
+    : changeUltracode ? undefined : migrateUltracode ? true : session.ultracode;
+  if (!session.independentUltracode && ultracode === true &&
+    Object.hasOwn(changes, "thinkingOption") && nextThinking !== "ultracode") ultracode = false;
+  const flags: { fastMode?: boolean; ultracode?: boolean } = {};
   const wasFast = session.fastModeSupported === true && session.fastMode;
   const isFast = fastModeSupported === true && fastMode;
   if (changeFast || wasFast !== isFast) flags.fastMode = isFast;
+  const wasUltra = effectiveUltracode(session.ultracode, session.ultracodeSupported);
+  const isUltra = effectiveUltracode(ultracode, ultracodeSupported);
+  if (isUltra !== undefined && wasUltra !== isUltra) flags.ultracode = isUltra;
 
   if (query) {
     const changeFlags = Object.keys(flags).length > 0;
     if (changeModel && !query.setModel) throw new Error("Claude does not support live model changes");
     if (mode !== undefined && !query.setPermissionMode) throw new Error("Claude does not support live permission-mode changes");
-    if (changeFlags && !query.applyFlagSettings) throw new Error("Claude does not support live Fast mode changes");
+    if (changeFlags && !query.applyFlagSettings) throw new Error("Claude does not support live Fast or Ultracode changes");
     try {
       if (changeModel) await query.setModel!(nextModel ?? undefined);
       if (mode !== undefined) await query.setPermissionMode!(mode);
@@ -2010,6 +2074,7 @@ async function applyConfigChanges(
     session.desiredModel = nextModel;
     session.runtimeModel = null;
     session.fastModeSupported = fastModeSupported;
+    session.ultracodeSupported = ultracodeSupported;
     session.contextWindowMaxTokens = selectedModel?.contextWindowMaxTokens ?? null;
   }
   if (mode !== undefined) observePermissionMode(session, mode);
@@ -2018,7 +2083,16 @@ async function applyConfigChanges(
     // Constructor-level thinking options still require restarting the query.
     if (query) session.queryRestartNeeded = true;
   }
+  // The running CLI interprets a null flag as Off. Reopen to restore inherited settings.
+  if (query && changeUltracode && ultracode === undefined && session.ultracode !== undefined) {
+    session.queryRestartNeeded = true;
+  }
   session.fastMode = fastMode;
+  session.ultracode = ultracode;
+}
+
+function effectiveUltracode(value: boolean | undefined, supported: boolean): boolean | undefined {
+  return value === undefined ? undefined : supported && value;
 }
 
 /** Last catalog mapped from the CLI; reused for session.config states. */

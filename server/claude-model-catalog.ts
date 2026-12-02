@@ -15,8 +15,14 @@ export function findDiscoveredFableModel(model: ProviderModel | undefined) {
   ) ?? null;
 }
 
+export function supportsIndependentClaudeUltracode(version: string | undefined): boolean {
+  // Match the native provider for launchers that do not report the CLI version.
+  return version === undefined || supportsVersion(version, "2.1.284");
+}
+
 /** Discovery supplements the curated catalog; failure must not erase model choices. */
 export async function completeClaudeCatalog(discovered: ProviderModel[], configDir = resolveClaudeConfigDir(), version?: string): Promise<ProviderModel[]> {
+  const independentUltracode = supportsIndependentClaudeUltracode(version);
   const observed = new Set(discovered.map((model) => findClaudeModel(model.id)?.id ?? model.id));
   const models = new Map<string, ProviderModel>();
   models.set("default", { id: "default", label: "Claude (CLI default)", isDefault: true });
@@ -28,8 +34,10 @@ export async function completeClaudeCatalog(discovered: ProviderModel[], configD
     const thinkingOptions = levels ? [
       ...(entry.supportsThinkingDisabled ? [{ id: "off", label: "Off" }] : []),
       ...levels.map((id) => ({ id, label: id === "xhigh" ? "Extra high" : id[0].toUpperCase() + id.slice(1),
-        ...(id === defaultThinkingOptionId ? { isDefault: true } : {}) })),
-      ...(levels.includes("xhigh") ? [{ id: "ultracode", label: "Ultra Code" }] : []),
+        ...(id === defaultThinkingOptionId ? { isDefault: true } : {}),
+        ...(independentUltracode && id === "xhigh" ? { metadata: { replacesThinkingOptionId: "ultracode" } } : {}),
+      })),
+      ...(!independentUltracode && levels.includes("xhigh") ? [{ id: "ultracode", label: "Ultra Code" }] : []),
     ] : undefined;
     models.set(entry.id, { id: entry.id, label: entry.label, description: entry.description,
       aliases: entry.aliases ? [...entry.aliases] : undefined,
