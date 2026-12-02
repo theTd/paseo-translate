@@ -201,6 +201,7 @@ export function createTranslationContextManager(deps: TranslationContextManagerD
           timeoutMs: values.translationTimeoutMs,
           reasoningEffort: values.translationReasoningEffort,
           protocol: values.endpointProtocol,
+          fastMode: values.endpointFastMode,
           ...(deps.promptCacheKeys !== undefined
             ? { promptCacheKey: deps.promptCacheKeys.resolve(scopeKey).key }
             : {}),

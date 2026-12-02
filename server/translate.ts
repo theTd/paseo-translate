@@ -473,6 +473,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
         timeoutMs: values.translationTimeoutMs,
         reasoningEffort: values.translationReasoningEffort,
         protocol: values.endpointProtocol,
+        fastMode: values.endpointFastMode,
         // One key per session scope: every request of the session replays the
         // same prefix, so a stable key is what makes an endpoint's prompt
         // cache reachable at all. Standalone translations have no replayable

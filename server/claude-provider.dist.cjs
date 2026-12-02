@@ -32632,9 +32632,8 @@ function createLlmClient(config2, options = {}) {
       timer = setTimeout(() => controller.abort(), config2.timeoutMs);
     };
     try {
-      const payload = JSON.stringify(
-        config2.protocol === "responses" ? buildResponsesBody(config2, messages, stream) : buildChatBody(config2, messages, stream)
-      );
+      const body = config2.protocol === "responses" ? buildResponsesBody(config2, messages, stream) : buildChatBody(config2, messages, stream);
+      const payload = JSON.stringify(config2.fastMode === true ? { ...body, service_tier: "fast" } : body);
       createSizeWatch({ label: "llm.req" }).report(payload.length, `stream=${stream}`);
       const donePost = step.start("http.post", `chars=${payload.length} stream=${stream}`);
       const response = await fetchFn(url2, {
@@ -52945,6 +52944,8 @@ var translateSettings = (0, import_plugin.defineSettings)({
      * when the endpoint has no /responses route.
      */
     endpointProtocol: external_exports.enum(["responses", "chat-completions"]).default("responses"),
+    /** Opt in to Fast processing. Unset leaves the endpoint's default tier intact. */
+    endpointFastMode: external_exports.boolean().optional(),
     /**
      * Reasoning effort sent with each translation request (OpenAI-compatible).
      * "default" omits the parameter; "none" sends reasoning_effort "none" to
@@ -53460,6 +53461,7 @@ function createTranslator(deps) {
         timeoutMs: values.translationTimeoutMs,
         reasoningEffort: values.translationReasoningEffort,
         protocol: values.endpointProtocol,
+        fastMode: values.endpointFastMode,
         // One key per session scope: every request of the session replays the
         // same prefix, so a stable key is what makes an endpoint's prompt
         // cache reachable at all. Standalone translations have no replayable
