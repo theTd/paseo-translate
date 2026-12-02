@@ -57836,11 +57836,7 @@ async function resetQuery(session, emit, preserveActive = null, reason = "Supers
   session.compacting = false;
   session.pendingUserAnchors = [];
   settleRootTools(session, emit, "canceled", reason);
-  for (const pending of session.pendingPermissions.values()) {
-    pending.cleanup();
-    pending.resolve({ behavior: "deny", message: reason });
-  }
-  session.pendingPermissions.clear();
+  denyPendingPermissions(session, emit, reason);
   const pump = session.pump;
   session.query = null;
   session.pump = null;
@@ -57851,6 +57847,13 @@ async function resetQuery(session, emit, preserveActive = null, reason = "Supers
   session.detached = false;
   if (active?.announced) {
     emit({ type: "session.turn", sessionId: session.id, turnId: active.turnId, state: "canceled" });
+  } else if (active) {
+    emit({
+      type: "session.prompt_result",
+      sessionId: session.id,
+      clientMessageId: active.clientMessageId,
+      result: { type: "failed", error: { message: reason } }
+    });
   }
   settleAutonomousTurn(session, emit, "canceled");
 }
@@ -58689,7 +58692,12 @@ async function buildMessageBlocks(content, context, contextKey) {
   return blocks;
 }
 function ensureQuery(session, context, preparing) {
-  return context.configUpdates.exclusive(session.id, () => prepareClaudeQuery(session, context, preparing));
+  return context.configUpdates.exclusive(session.id, async () => {
+    await prepareClaudeQuery(session, context, preparing);
+    if (!session.queryRestartNeeded) return;
+    await prepareClaudeQuery(session, context, preparing);
+    if (session.queryRestartNeeded) throw new Error("Claude could not apply the selected model settings");
+  });
 }
 async function prepareClaudeQuery(session, context, preparing) {
   if (session.queryRestartNeeded) {
@@ -58951,10 +58959,10 @@ async function configureClaudeSession(session, changes, context) {
     sdkModels = await discoverQueryModels(session.query) ?? sdkModels;
     selected = resolveClaudeModelCapabilities(nextModel, sdkModels);
   }
-  if (changeModel && !session.query && nextModel !== null && !selected) {
+  if (changeModel && !session.query && !selected) {
     const values = await context.loadValues();
     const executable = values.claudeExecutablePath || resolvePathClaude();
-    sdkModels = await probeSessionModels({ ...session.config, model: nextModel }, context, executable);
+    sdkModels = await probeSessionModels({ ...session.config, model: nextModel ?? void 0 }, context, executable);
     selected = resolveClaudeModelCapabilities(nextModel, sdkModels);
   }
   if (session.closed) throw new Error("Claude session is closed");
@@ -58978,8 +58986,8 @@ async function configureClaudeSession(session, changes, context) {
   }
   let nextThinking = changeThinking ? readConfigured(changes.thinkingOption ?? void 0) : session.desiredThinking;
   if (changeThinking) validateThinking(nextThinking, nextModel, selected);
-  if (changeModel && nextThinking === "off" && selected?.supportsThinkingDisabled === false) {
-    nextThinking = selected.defaultThinkingOption ?? null;
+  if (changeModel && nextThinking === "off" && selected?.supportsThinkingDisabled !== true) {
+    nextThinking = selected?.defaultThinkingOption ?? null;
   }
   if (!session.independentUltracode && changeThinking && nextThinking !== "ultracode") {
     if (overrides.ultracode === true) delete overrides.ultracode;
@@ -58999,7 +59007,9 @@ async function configureClaudeSession(session, changes, context) {
       if (changeFlags) await query.applyFlagSettings(flags);
       if (mode !== void 0) await changeClaudePermissionMode(session, query, mode, context);
     } catch (error62) {
-      if (changeModel || changeFlags) session.queryRestartNeeded = true;
+      if ((changeModel || changeFlags) && session.query === query) {
+        await resetQuery(session, context.emit, null, "Claude could not apply the requested settings");
+      }
       throw error62;
     }
   }
@@ -59092,17 +59102,24 @@ async function refreshClaudeModelCapabilities(session, query, context) {
   if (session.query !== query || session.closed || session.desiredModel !== model) return;
   const sdkModels = discovered ?? session.sdkModels;
   const selected = resolveClaudeModelCapabilities(model, sdkModels) ?? (session.runtimeModel === null ? null : resolveClaudeModelCapabilities(session.runtimeModel, sdkModels));
-  if (!selected) return;
+  const retryDiscovery = discovered === void 0 && query.supportedModels !== void 0;
+  if (!selected) {
+    session.refreshModelCapabilities = retryDiscovery;
+    return;
+  }
   const support = claudeFeatureSupport(selected, session.independentUltracode);
   const overrides = { ...session.featureOverrides };
   const thinking = migrateClaudeThinking(session.desiredThinking, overrides, selected, session.independentUltracode);
   const flags = claudeFeatureChanges(session.featureOverrides, session.featureSupport, overrides, support);
-  if (Object.keys(flags).length > 0 && query.applyFlagSettings) {
-    try {
-      await query.applyFlagSettings(flags);
-    } catch {
-      return;
-    }
+  let needsRestart = thinking !== session.desiredThinking;
+  if (!needsRestart && Object.keys(flags).length > 0) {
+    if (query.applyFlagSettings) {
+      try {
+        await query.applyFlagSettings(flags);
+      } catch {
+        needsRestart = true;
+      }
+    } else needsRestart = true;
   }
   if (session.query !== query || session.closed || session.desiredModel !== model) return;
   const changed = support.fast_mode !== session.featureSupport.fast_mode || support.ultracode !== session.featureSupport.ultracode || thinking !== session.desiredThinking;
@@ -59110,8 +59127,9 @@ async function refreshClaudeModelCapabilities(session, query, context) {
   session.featureSupport = support;
   session.featureOverrides = overrides;
   session.desiredThinking = thinking;
+  session.queryRestartNeeded ||= needsRestart;
   session.contextWindowMaxTokens = selected.contextWindowMaxTokens ?? session.contextWindowMaxTokens;
-  session.refreshModelCapabilities = discovered === void 0 && query.supportedModels !== void 0;
+  session.refreshModelCapabilities = retryDiscovery;
   if (changed) context.emit({ type: "session.config", sessionId: session.id, config: configStateFor(session) });
 }
 var catalogModelsCache = null;

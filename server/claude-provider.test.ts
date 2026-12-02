@@ -85,6 +85,7 @@ function createFakeFactory() {
     setPermissionModeCalls: [] as string[],
     permissionModeFailures: 0,
     applyFlagSettingsCalls: [] as Array<Record<string, unknown>>,
+    hasFlagSettings: true,
     failFlagSettings: false,
     onApplyFlagSettings: undefined as ((settings: Record<string, unknown>) => Promise<void>) | undefined,
     supportedCommands: null as Array<{
@@ -192,11 +193,11 @@ function createFakeFactory() {
           throw new Error("permission-mode update failed");
         }
       },
-      async applyFlagSettings(settings: Record<string, unknown>) {
+      ...(state.hasFlagSettings ? { async applyFlagSettings(settings: Record<string, unknown>) {
         state.applyFlagSettingsCalls.push(settings);
         if (state.failFlagSettings) throw new Error("flag update failed");
         if (state.onApplyFlagSettings) await state.onApplyFlagSettings(settings);
-      },
+      } } : {}),
       async rewindFiles(userMessageId: string, options?: { dryRun?: boolean }) {
         state.rewindFilesCalls.push({ userMessageId, ...options });
         return state.rewindFilesResult ?? { canRewind: false, error: "no checkpoint" };
@@ -1199,6 +1200,29 @@ describe("translate claude provider", () => {
     });
     await waitFor(events, (event) => event.type === "request.completed");
     expect(fake.state.applyFlagSettingsCalls).toEqual([]);
+  });
+
+  it.each([false, true])("resets Off when switching to a model without it (query started: %s)", async (started) => {
+    const { fake, events, send, registration } = await createHarness();
+    try {
+      await send({ ...openInput, config: { ...openInput.config, model: "claude-opus-5", thinkingOption: "off" } });
+      fake.use(async function* () { yield resultSuccess("cs-1", "ok"); });
+      if (started) {
+        await send(promptInput("Start with thinking Off"));
+        await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
+        expect(fake.state.options?.thinking).toEqual({ type: "disabled" });
+      }
+      const spawns = fake.state.spawnCount;
+      await send({ type: "session.configure", requestId: "switch-thinking-model", sessionId: "s",
+        changes: { model: "claude-opus-5-5" } });
+      expect(events.findLast((event) => event.type === "session.config")?.config.thinkingOption).not.toBe("off");
+      await send(promptInput("Continue with Opus 5.5", "switch-follow-up"));
+      expect(events).toContainEqual(expect.objectContaining({ type: "session.prompt_result",
+        clientMessageId: "switch-follow-up", result: expect.objectContaining({ type: "turn" }) }));
+      expect(fake.state.spawnCount).toBe(spawns + 1);
+      expect(fake.state.options).toMatchObject({ model: "claude-opus-5-5" });
+      expect(fake.state.options?.thinking).not.toEqual({ type: "disabled" });
+    } finally { await registration.close(); }
   });
 
   it("carries configured model, mode, and thinking into the next query", async () => {
@@ -2453,6 +2477,26 @@ describe("translate claude provider extended protocol", () => {
     } finally { await registration.close(); }
   });
 
+  it.each(["unsupported", "rejected"])("starts with saved features when live flag settings are %s", async (failure) => {
+    const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
+    try {
+      await send({ ...openInput, config: { ...openInput.config, model: "fable",
+        providerOptions: { fast_mode: true, ultracode: true } } });
+      fake.state.hasFlagSettings = failure !== "unsupported";
+      fake.state.failFlagSettings = failure === "rejected";
+      fake.state.supportedModels = [{ value: "fable", resolvedModel: "claude-fable-5-2",
+        supportsFastMode: true, supportedEffortLevels: ["medium", "xhigh"] }];
+      const spawns = fake.state.spawnCount;
+      fake.use(async function* () { yield resultSuccess("cs-1", "ok"); });
+      await send(promptInput("Use the saved Claude features"));
+      await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
+      expect(fake.state.spawnCount).toBe(spawns + 2);
+      expect(fake.state.allOptions.at(-2)?.abortController?.signal.aborted).toBe(true);
+      expect(fake.state.options?.settings).toMatchObject({ fastMode: true, ultracode: true });
+      expect(fake.state.received).toHaveLength(1);
+    } finally { await registration.close(); }
+  });
+
   it("recovers saved Fast and Ultracode after a transient probe failure during a live model switch", async () => {
     const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
     try {
@@ -2588,6 +2632,24 @@ describe("translate claude provider extended protocol", () => {
     } finally { await registration.close(); }
   });
 
+  it("uses SDK controls when an unopened session switches to the default model", async () => {
+    const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
+    try {
+      await send({ ...openInput, config: { ...openInput.config, model: "claude-sonnet-4-6" } });
+      fake.state.supportedModels = [{ value: "default", resolvedModel: "claude-fable-5-2",
+        supportsFastMode: true, supportedEffortLevels: ["medium", "xhigh"] }];
+      await send({ type: "session.configure", requestId: "switch-to-default", sessionId: "s",
+        changes: { model: null, settings: { fast_mode: true, ultracode: true } } });
+      expect(events).toContainEqual(expect.objectContaining({ type: "request.completed", requestId: "switch-to-default" }));
+      expect(events.findLast((event) => event.type === "session.config")).toMatchObject({ config: {
+        controls: expect.arrayContaining([
+          expect.objectContaining({ key: "fast_mode" }), expect.objectContaining({ key: "ultracode" }),
+        ]),
+      } });
+      expect(fake.state.received).toHaveLength(0);
+    } finally { await registration.close(); }
+  });
+
   it("reports the SDK's Fast restriction once without discarding the saved choice", async () => {
     const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
     try {
@@ -2687,10 +2749,11 @@ describe("translate claude provider extended protocol", () => {
   });
 
   it.each([
-    { failure: "Ultracode update", flagFailure: true, permissionFailures: 0, modeCalls: [], aborts: false },
-    { failure: "permission update", flagFailure: false, permissionFailures: 1, modeCalls: ["acceptEdits", "plan"], aborts: false },
-    { failure: "permission update and rollback", flagFailure: false, permissionFailures: 2, modeCalls: ["acceptEdits", "plan"], aborts: true },
-  ])("keeps the active permission safe after a failed $failure", async ({ flagFailure, permissionFailures, modeCalls, aborts }) => {
+    { failure: "Ultracode update", includeFeature: true, flagFailure: true, permissionFailures: 0, modeCalls: [], aborts: true },
+    { failure: "permission update after Ultracode changed", includeFeature: true, flagFailure: false, permissionFailures: 1, modeCalls: ["acceptEdits", "plan"], aborts: true },
+    { failure: "permission update alone", includeFeature: false, flagFailure: false, permissionFailures: 1, modeCalls: ["acceptEdits", "plan"], aborts: false },
+    { failure: "permission rollback", includeFeature: false, flagFailure: false, permissionFailures: 2, modeCalls: ["acceptEdits", "plan"], aborts: true },
+  ])("keeps the active permission safe after a failed $failure", async ({ includeFeature, flagFailure, permissionFailures, modeCalls, aborts }) => {
     const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
     let finish!: () => void;
     const active = new Promise<void>((resolve) => { finish = resolve; });
@@ -2712,13 +2775,53 @@ describe("translate claude provider extended protocol", () => {
       fake.state.failFlagSettings = flagFailure;
       fake.state.permissionModeFailures = permissionFailures;
       await send({ type: "session.configure", requestId: "failed-mode-and-feature", sessionId: "s",
-        changes: { mode: "acceptEdits", settings: { ultracode: true } } });
-      expect(fake.state.applyFlagSettingsCalls).toContainEqual({ ultracode: true });
+        changes: { mode: "acceptEdits", ...(includeFeature ? { settings: { ultracode: true } } : {}) } });
+      expect(fake.state.applyFlagSettingsCalls).toEqual(includeFeature ? [{ ultracode: true }] : []);
       expect(events).toContainEqual(expect.objectContaining({ type: "request.failed", requestId: "failed-mode-and-feature" }));
       expect(events.findLast((event) => event.type === "session.config")).toMatchObject({ config: { mode: "plan" } });
       expect(fake.state.setPermissionModeCalls).toEqual(modeCalls);
       expect(signal.aborted).toBe(aborts);
+      expect(events.some((event) => event.type === "session.turn" && event.state === "canceled")).toBe(aborts);
     } finally { finish(); await registration.close(); }
+  });
+
+  it("settles a translating prompt if the permission rollback closes its query", async () => {
+    const defaultFetch = translatingFetch();
+    let translationStarted!: () => void;
+    let releaseTranslation!: () => void;
+    const started = new Promise<void>((resolve) => { translationStarted = resolve; });
+    const gate = new Promise<void>((resolve) => { releaseTranslation = resolve; });
+    const gatedFetch: typeof fetch = async (input, init) => {
+      if (String(init?.body).includes("Hold this exact prompt")) {
+        translationStarted();
+        await gate;
+      }
+      return defaultFetch(input, init);
+    };
+    const { fake, events, send, registration } = await createHarness(
+      { claudeVersion: "2.1.322" }, undefined, undefined, undefined, undefined, gatedFetch,
+    );
+    let pending: Promise<void> | undefined;
+    try {
+      await send({ ...openInput, config: { ...openInput.config, mode: "plan" } });
+      fake.use(async function* () { yield resultSuccess("cs-1", "ok"); });
+      await send(promptInput("Open a live query"));
+      await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
+      pending = send(promptInput("Hold this exact prompt", "held-prompt"));
+      await started;
+      fake.state.permissionModeFailures = 2;
+      await send({ type: "session.configure", requestId: "permission-rollback-failure", sessionId: "s",
+        changes: { mode: "acceptEdits" } });
+      expect(events.filter((event) => event.type === "session.prompt_result" && event.clientMessageId === "held-prompt"))
+        .toEqual([expect.objectContaining({ result: expect.objectContaining({ type: "failed" }) })]);
+      releaseTranslation();
+      await pending;
+      expect(fake.state.received).toHaveLength(1);
+    } finally {
+      releaseTranslation();
+      await pending;
+      await registration.close();
+    }
   });
 
   it("inherits both SDK feature preferences and restores them after explicit overrides are cleared", async () => {
