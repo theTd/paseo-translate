@@ -86,6 +86,7 @@ function createFakeFactory() {
     permissionModeFailures: 0,
     applyFlagSettingsCalls: [] as Array<Record<string, unknown>>,
     failFlagSettings: false,
+    onApplyFlagSettings: undefined as ((settings: Record<string, unknown>) => Promise<void>) | undefined,
     supportedCommands: null as Array<{
       name: string;
       description?: string;
@@ -95,8 +96,10 @@ function createFakeFactory() {
     supportedModels: null as
       | Array<{
           value: string;
+          resolvedModel?: string;
           displayName?: string;
           description?: string;
+          supportsFastMode?: boolean;
           supportsEffort?: boolean;
           supportedEffortLevels?: string[];
           supportsAdaptiveThinking?: boolean;
@@ -192,6 +195,7 @@ function createFakeFactory() {
       async applyFlagSettings(settings: Record<string, unknown>) {
         state.applyFlagSettingsCalls.push(settings);
         if (state.failFlagSettings) throw new Error("flag update failed");
+        if (state.onApplyFlagSettings) await state.onApplyFlagSettings(settings);
       },
       async rewindFiles(userMessageId: string, options?: { dryRun?: boolean }) {
         state.rewindFilesCalls.push({ userMessageId, ...options });
@@ -1048,11 +1052,10 @@ describe("translate claude provider", () => {
     expect(opus.defaultThinkingOptionId).toBe("high");
     expect(opus.thinkingOptions?.map((option) => option.id)).toEqual([
       "off",
+      "adaptive",
       "low",
-      "medium",
       "high",
       "xhigh",
-      "max",
     ]);
     expect(opus.thinkingOptions?.find((option) => option.id === "xhigh")?.label).toBe("Extra high");
     expect(models.find((model) => model.id === "claude-haiku-4-5")?.thinkingOptions?.map((option) => option.id)).toEqual(["default"]);
@@ -2393,10 +2396,10 @@ describe("translate claude provider extended protocol", () => {
       sessionId: "s",
       changes: { [field]: { fast_mode: null } },
     });
-    expect(events.filter((event) => event.type === "session.config").pop()).toMatchObject({
-      config: { providerOptions: { fast_mode: false } },
-    });
-    expect(fake.state.applyFlagSettingsCalls).toContainEqual({ fastMode: false });
+    expect(events.findLast((event) => event.type === "session.config")?.config)
+      .not.toHaveProperty("providerOptions.fast_mode");
+    await send(promptInput("Restore inherited Fast", "m-fast-inherit"));
+    expect(fake.state.options?.settings ?? {}).not.toHaveProperty("fastMode");
   });
 
   it.each(["settings", "providerOptions"] as const)("starts queries with Fast saved in %s", async (field) => {
@@ -2443,10 +2446,168 @@ describe("translate claude provider extended protocol", () => {
       fake.state.supportedModels = [{ value: "fable", displayName: "Fable 5.2" }];
       fake.use(async function* () { yield resultSuccess("cs-1", "ok"); });
       await send(promptInput("Rediscover the model before sending"));
-      expect(fake.state.options?.settings).toMatchObject({ fastMode: true });
+      expect(Object.assign({}, fake.state.options?.settings, ...fake.state.applyFlagSettingsCalls)).toMatchObject({ fastMode: true });
       expect(events.filter((event) => event.type === "session.config").pop()).toMatchObject({ config: {
         controls: expect.arrayContaining([expect.objectContaining({ key: "fast_mode", icon: "Zap" })]), providerOptions: { fast_mode: true },
       } });
+    } finally { await registration.close(); }
+  });
+
+  it("recovers saved Fast and Ultracode after a transient probe failure during a live model switch", async () => {
+    const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
+    try {
+      await send({
+        ...openInput,
+        config: { ...openInput.config, model: "claude-opus-5-5", providerOptions: { fast_mode: true, ultracode: true } },
+      });
+      fake.use(async function* () { yield resultSuccess("cs-1", "ok"); });
+      await send(promptInput("Start on Opus"));
+      await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
+
+      fake.state.supportedModelsFailures = 1;
+      await send({ type: "session.configure", requestId: "switch-to-fable", sessionId: "s", changes: { model: "fable" } });
+      expect(events).toContainEqual(expect.objectContaining({ type: "request.completed", requestId: "switch-to-fable" }));
+
+      fake.state.supportedModels = [{
+        value: "fable",
+        resolvedModel: "claude-fable-5-2",
+        displayName: "Claude Fable, 1M context",
+        supportsFastMode: true,
+        supportsEffort: true,
+        supportedEffortLevels: ["medium", "xhigh"],
+      }];
+      const nextEvents = events.length;
+      const nextFlagCalls = fake.state.applyFlagSettingsCalls.length;
+      const spawns = fake.state.spawnCount;
+      await send(promptInput("Continue after Fable becomes discoverable", "m-fable"));
+      await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed" && events.indexOf(event) >= nextEvents);
+      expect(fake.state.spawnCount).toBe(spawns);
+
+      expect(events.findLast((event) => event.type === "session.config")).toMatchObject({ config: {
+        controls: expect.arrayContaining([expect.objectContaining({ key: "fast_mode" }), expect.objectContaining({ key: "ultracode" })]),
+        providerOptions: { fast_mode: true, ultracode: true },
+      } });
+      const rebuiltSettings = fake.state.allOptions.findLast((options) => options.model === "fable")?.settings;
+      const appliedLive = fake.state.applyFlagSettingsCalls.slice(nextFlagCalls);
+      expect(Object.assign({}, rebuiltSettings, ...appliedLive)).toMatchObject({ fastMode: true, ultracode: true });
+    } finally { await registration.close(); }
+  });
+
+  it("keeps a newer Fast override when an SDK capability refresh is still applying the older value", async () => {
+    const { fake, events, send, registration } = await createHarness(
+      { claudeVersion: "2.1.322" }, undefined, undefined, undefined, new ClaudeForkCoordinator(),
+    );
+    let releaseFast!: () => void;
+    const blockedFast = new Promise<void>((resolve) => { releaseFast = resolve; });
+    let appliedFast: unknown;
+    fake.state.onApplyFlagSettings = async ({ fastMode }) => {
+      if (fastMode === true) await blockedFast;
+      appliedFast = fastMode;
+    };
+    let prompt: Promise<void> | undefined;
+    let configure: Promise<void> | undefined;
+    try {
+      await send({ ...openInput, config: { ...openInput.config, model: "fable", providerOptions: { fast_mode: true } } });
+      expect(events.findLast((event) => event.type === "session.config")).toMatchObject({ config: { controls: [] } });
+      fake.state.supportedModels = [{ value: "fable", resolvedModel: "claude-fable-5-2", supportsFastMode: true }];
+      fake.use(async function* () { yield resultSuccess("cs-1", "ok"); });
+
+      prompt = send(promptInput("Discover Fable capabilities"));
+      await vi.waitFor(() => expect(fake.state.applyFlagSettingsCalls).toContainEqual({ fastMode: true }));
+      const completion = expect.objectContaining({ type: "request.completed", requestId: "disable-fast-during-refresh" });
+      configure = send({ type: "session.configure", requestId: "disable-fast-during-refresh", sessionId: "s",
+        changes: { settings: { fast_mode: false } } });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(events).not.toContainEqual(completion);
+
+      releaseFast();
+      await Promise.all([prompt, configure]);
+      expect(events).toContainEqual(completion);
+      expect(events.findLast((event) => event.type === "session.config")).toMatchObject({
+        config: { providerOptions: { fast_mode: false } },
+      });
+      expect(appliedFast).toBe(false);
+    } finally {
+      releaseFast();
+      await Promise.allSettled([prompt, configure]);
+      await registration.close();
+    }
+  });
+
+  it.each(["at startup", "during the session"])("applies explicit Off %s even if model capabilities are unknown", async (when) => {
+    const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
+    const off = { fast_mode: false, ultracode: false };
+    try {
+      await send({ ...openInput, config: { ...openInput.config, model: "private-alias",
+        providerOptions: { settings: { fastMode: true, ultracode: true }, ...(when === "at startup" ? off : {}) } } });
+      fake.use(async function* () { yield resultSuccess("cs-1", "ok"); });
+      await send(promptInput("Keep explicit Off"));
+      await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
+      if (when === "at startup") {
+        expect(fake.state.allOptions.findLast((options) => options.model === "private-alias")?.settings)
+          .toMatchObject({ fastMode: false, ultracode: false });
+      } else {
+        await send({ type: "session.configure", requestId: "unknown-model-off", sessionId: "s", changes: { settings: off } });
+        expect(events.at(-1)).toMatchObject({ type: "request.completed", requestId: "unknown-model-off" });
+        expect(fake.state.applyFlagSettingsCalls.at(-1)).toEqual({ fastMode: false, ultracode: false });
+      }
+    } finally { await registration.close(); }
+  });
+
+  it("honors availability reported by the SDK over the curated capabilities of a known model", async () => {
+    const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
+    try {
+      fake.state.supportedModels = [{
+        value: "claude-opus-5-5",
+        supportsFastMode: false,
+        supportsEffort: true,
+        supportedEffortLevels: ["low", "medium"],
+      }];
+      await send({ type: "catalog", requestId: "account-restricted-models" });
+      await send({ ...openInput, config: { ...openInput.config, model: "claude-opus-5-5" } });
+      fake.use(async function* () { yield resultSuccess("cs-1", "ok"); });
+      await send(promptInput("Use the available model capabilities"));
+      await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
+      expect(events.findLast((event) => event.type === "session.config")).toMatchObject({ config: { controls: [] } });
+    } finally { await registration.close(); }
+  });
+
+  it.each(["default", "opus"])("honors saved Ultracode on the SDK-resolved %s model", async (model) => {
+    const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
+    try {
+      fake.state.supportedModels = [{ value: model, resolvedModel: "claude-opus-5-5", supportsFastMode: true,
+        supportsEffort: true, supportedEffortLevels: ["medium", "xhigh"] }];
+      await send({ ...openInput, config: { ...openInput.config, model, providerOptions: { ultracode: true } } });
+      expect(events.find((event) => event.type === "session.config")).toMatchObject({ config: {
+        controls: expect.arrayContaining([expect.objectContaining({ key: "ultracode" })]),
+        providerOptions: { ultracode: true },
+      } });
+      fake.use(async function* () { yield resultSuccess("cs-1", "ok"); });
+      await send(promptInput("Resume the selected model"));
+      expect(fake.state.options?.settings).toMatchObject({ ultracode: true });
+    } finally { await registration.close(); }
+  });
+
+  it("reports the SDK's Fast restriction once without discarding the saved choice", async () => {
+    const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
+    try {
+      await send({ ...openInput, config: { ...openInput.config, model: "claude-opus-5-5", providerOptions: { fast_mode: true } } });
+      const restricted = { fast_mode_state: "off", fast_mode_disabled_reason: "extra_usage_disabled" } as const;
+      fake.use(async function* () {
+        yield { ...claudeTurnInit(), model: "claude-opus-5-5", ...restricted };
+        yield { ...resultSuccess("cs-1", "ok"), ...restricted };
+      });
+      await send(promptInput("Fast may be unavailable"));
+      await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
+      expect(events.findLast((event) => event.type === "session.config")?.config).toMatchObject({
+        providerOptions: { fast_mode: true },
+        controls: expect.arrayContaining([
+          expect.objectContaining({ key: "fast_mode", description: expect.stringMatching(/standard speed/i) }),
+        ]),
+      });
+      expect(events.filter((event) => event.type === "session.notice")).toEqual([
+        expect.objectContaining({ notice: expect.objectContaining({ title: "Claude Fast is unavailable" }) }),
+      ]);
     } finally { await registration.close(); }
   });
 
@@ -2487,7 +2648,7 @@ describe("translate claude provider extended protocol", () => {
       await configure("ultra-on", { settings: { ultracode: true } });
       expect(fake.state.applyFlagSettingsCalls).toEqual([{ ultracode: true }]);
       expect(events.filter((event) => event.type === "session.config").pop()).toMatchObject({
-        config: { thinkingOption: "medium", providerOptions: { ultracode: true, fast_mode: false } },
+        config: { thinkingOption: "medium", providerOptions: { ultracode: true } },
       });
       await configure("unsupported-model", { model: "claude-sonnet-4-6" });
       expect(fake.state.applyFlagSettingsCalls.at(-1)).toEqual({ ultracode: false });
@@ -2498,11 +2659,9 @@ describe("translate claude provider extended protocol", () => {
       expect(fake.state.applyFlagSettingsCalls.at(-1)).toEqual({ ultracode: false });
       await configure("ultra-default", { settings: { ultracode: null } });
       expect(events.filter((event) => event.type === "session.config").pop()?.config)
-        .toMatchObject({ providerOptions: { fast_mode: false } });
-      expect(events.filter((event) => event.type === "session.config").pop()?.config)
         .not.toHaveProperty("providerOptions.ultracode");
       await send(promptInput("Again", "p-reset"));
-      expect(fake.state.options?.settings).not.toHaveProperty("ultracode");
+      expect(fake.state.options?.settings ?? {}).not.toHaveProperty("ultracode");
     } finally { await registration.close(); }
   });
 
@@ -2522,8 +2681,8 @@ describe("translate claude provider extended protocol", () => {
       fake.state.failFlagSettings = false;
       await send(promptInput("Again", "p-rebuild"));
       expect(fake.state.spawnCount).toBe(before + 1);
-      expect(fake.state.options?.settings).toMatchObject({ fastMode: false });
-      expect(fake.state.options?.settings).not.toHaveProperty("ultracode");
+      expect(fake.state.options?.settings ?? {}).not.toHaveProperty("fastMode");
+      expect(fake.state.options?.settings ?? {}).not.toHaveProperty("ultracode");
     } finally { await registration.close(); }
   });
 
@@ -2562,6 +2721,60 @@ describe("translate claude provider extended protocol", () => {
     } finally { finish(); await registration.close(); }
   });
 
+  it("inherits both SDK feature preferences and restores them after explicit overrides are cleared", async () => {
+    const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
+    try {
+      await send({
+        ...openInput,
+        config: { ...openInput.config, model: "claude-opus-5-5", providerOptions: { settings: { fastMode: true, ultracode: true } } },
+      });
+      fake.use(async function* () { yield resultSuccess("cs-1", "ok"); });
+      await send(promptInput("Use inherited features"));
+      await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
+      expect(fake.state.options?.settings).toMatchObject({ fastMode: true, ultracode: true });
+      expect(events.findLast((event) => event.type === "session.config")?.config).toMatchObject({
+        providerOptions: { fast_mode: true, ultracode: true },
+        settings: expect.arrayContaining([
+          expect.objectContaining({ id: "fast_mode", value: true }),
+          expect.objectContaining({ id: "ultracode", value: true }),
+        ]),
+      });
+
+      await send({ type: "session.configure", requestId: "disable-features", sessionId: "s",
+        changes: { providerOptions: { fast_mode: false, ultracode: false } } as Extract<ProviderInput, { type: "session.configure" }>["changes"] });
+      expect(fake.state.applyFlagSettingsCalls).toContainEqual({ fastMode: false, ultracode: false });
+      await send({ type: "session.configure", requestId: "inherit-features", sessionId: "s",
+        changes: { settings: { fast_mode: null, ultracode: null } } });
+      expect(events).toContainEqual(expect.objectContaining({ type: "request.completed", requestId: "inherit-features" }));
+      const count = fake.state.allOptions.filter((options) => options.model === "claude-opus-5-5").length;
+      await send(promptInput("Restore inherited features", "m-inherit"));
+      expect(fake.state.allOptions.filter((options) => options.model === "claude-opus-5-5")).toHaveLength(count + 1);
+      expect(fake.state.options?.settings).toMatchObject({ fastMode: true, ultracode: true });
+    } finally { await registration.close(); }
+  });
+
+  it("does not restore published inherited values as overrides when a session reopens", async () => {
+    const initial = await createHarness({ claudeVersion: "2.1.322" });
+    const restored = await createHarness({ claudeVersion: "2.1.322" });
+    try {
+      const config = { ...openInput.config, model: "claude-opus-5-5" };
+      await initial.send({ ...openInput, config: { ...config, providerOptions: { settings: { fastMode: true, ultracode: true } } } });
+      const published = initial.events.findLast((event) => event.type === "session.config")?.config as
+        | { providerOptions?: Record<string, unknown> }
+        | undefined;
+      expect(published?.providerOptions).toMatchObject({ fast_mode: true, ultracode: true });
+
+      await restored.send({ ...openInput, config: {
+        ...config,
+        providerOptions: { ...published?.providerOptions, settings: { fastMode: false, ultracode: false } },
+      } });
+      await restored.send(promptInput("Use the current inherited preferences"));
+      expect(restored.fake.state.options?.settings).toMatchObject({ fastMode: false, ultracode: false });
+    } finally {
+      await initial.registration.close();
+      await restored.registration.close();
+    }
+  });
 
   it("starts with Fast off even when SDK settings request it", async () => {
     const { fake, events, send } = await createHarness();
@@ -4312,6 +4525,40 @@ describe("Claude fork coordination", () => {
     expect(restarted.fake.state.options?.env?.PASEO_AGENT_CWD).toBe(openInput.config.cwd);
     expect(restarted.fake.state.options?.env?.[TRANSLATE_AGENT_ID_ENV]).toBeUndefined();
     await restarted.registration.close();
+  });
+
+  it("prefers modern fork overrides and persists both features consistently across another restore", async () => {
+    const first = await createHarness({ claudeVersion: "2.1.322" });
+    const restored = await createHarness({ claudeVersion: "2.1.322" });
+    try {
+      await first.send({ ...openInput, persistence: { version: 1, data: {
+        claudeSessionId: "cs-copy",
+        forkConfig: {
+          model: "claude-opus-5-5",
+          settings: { fast_mode: true, ultracode: true },
+          providerOptions: { fast_mode: false, ultracode: false },
+        },
+      } } });
+      first.fake.use(async function* () { yield resultSuccess("cs-copy", "ok"); });
+      await first.send(promptInput("Open with conflicting saved values"));
+      await waitFor(first.events, (event) => event.type === "session.turn" && event.state === "completed");
+      expect(first.fake.state.options?.settings).toMatchObject({ fastMode: false, ultracode: false });
+
+      await first.send({ type: "session.configure", requestId: "update-fork-features", sessionId: "s",
+        changes: { settings: { fast_mode: true, ultracode: true } } });
+      const persisted = first.events.findLast((event) => event.type === "session.persistence");
+      if (persisted?.type !== "session.persistence") throw new Error("Missing updated fork persistence");
+      expect(persisted.persistence).toMatchObject({ data: { forkConfig: {
+        providerOptions: { fast_mode: true, ultracode: true },
+      } } });
+
+      await restored.send({ ...openInput, persistence: persisted.persistence });
+      await restored.send(promptInput("Restore the updated values"));
+      expect(restored.fake.state.options?.settings).toMatchObject({ fastMode: true, ultracode: true });
+    } finally {
+      await first.registration.close();
+      await restored.registration.close();
+    }
   });
 
   it("clears background readiness after a CLI process exits following interruption", async () => {
