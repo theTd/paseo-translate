@@ -7,6 +7,14 @@ import { resolveClaudeConfigDir } from "./claude-project-dir";
 const MODEL_ENV_KEYS = ["ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
   "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"];
 
+/** The CLI's `fable` alias can point to a different release on each installation. */
+export function findDiscoveredFableModel(model: ProviderModel | undefined) {
+  if (model?.id !== "fable") return null;
+  return CLAUDE_MODEL_MANIFEST.find((entry) =>
+    entry.id.startsWith("claude-fable-") && entry.label === model.label,
+  ) ?? null;
+}
+
 /** Discovery supplements the curated catalog; failure must not erase model choices. */
 export async function completeClaudeCatalog(discovered: ProviderModel[], configDir = resolveClaudeConfigDir(), version?: string): Promise<ProviderModel[]> {
   const observed = new Set(discovered.map((model) => findClaudeModel(model.id)?.id ?? model.id));
@@ -28,7 +36,7 @@ export async function completeClaudeCatalog(discovered: ProviderModel[], configD
       contextWindowMaxTokens: entry.contextWindowMaxTokens, thinkingOptions, defaultThinkingOptionId });
   }
   for (const model of discovered) {
-    const known = findClaudeModel(model.id);
+    const known = findClaudeModel(model.id) ?? findDiscoveredFableModel(model);
     if (version && known?.minimumClaudeCodeVersion && !supportsVersion(version, known.minimumClaudeCodeVersion)) continue;
     const curated = models.get(model.id) ?? (known ? models.get(known.id) : undefined);
     models.set(model.id, { ...curated, ...model, ...(curated?.thinkingOptions ? {

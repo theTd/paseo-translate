@@ -2285,11 +2285,73 @@ describe("translate claude provider extended protocol", () => {
     expect(config).toMatchObject({ config: { mode: "acceptEdits" } });
   });
 
-  it("applies the fast mode toggle live and reports it in the config state", async () => {
+  it.each([
+    { name: "new Opus 5.5", model: "claude-opus-5-5", fastMode: false, persistence: undefined, history: "skip" },
+    { name: "new Fable 5.2", model: "claude-fable-5-2", fastMode: false, persistence: undefined, history: "skip" },
+    {
+      name: "resumed Fable 5.2 alias",
+      model: "fable",
+      fastMode: true,
+      persistence: { version: 1, data: { claudeSessionId: "cs-fast" } },
+      history: "replay",
+    },
+  ] as const)("publishes Fast before a $name session is ready", async ({ model, fastMode, persistence, history }) => {
+    const configDir = await fsp.mkdtemp(pathP.join(osP.tmpdir(), "claude-fast-"));
+    resetCatalogModelsCacheForTests();
+    const { fake, events, send, registration } = await createHarness({ claudeConfigDir: configDir });
+    fake.state.supportedModels = [{ value: "fable", displayName: "Fable 5.2" }];
+    try {
+      if (persistence !== undefined) {
+        const projectDir = claudeProjectDirOf(configDir, configDir);
+        await fsp.mkdir(projectDir, { recursive: true });
+        await fsp.writeFile(pathP.join(projectDir, "cs-fast.jsonl"), JSON.stringify({
+          type: "assistant",
+          message: { content: [{ type: "text", text: "Previous reply" }] },
+        }) + "\n");
+      }
+      await send({
+        ...openInput,
+        config: {
+          ...openInput.config,
+          cwd: configDir,
+          model,
+          settings: { fast_mode: fastMode },
+        },
+        ...(persistence === undefined ? {} : { persistence }),
+        history,
+      });
+
+      const ready = events.findIndex((event) => event.type === "session.ready");
+      expect(ready).toBeGreaterThanOrEqual(0);
+      const beforeReady = events.slice(0, ready);
+      expect(beforeReady).toContainEqual(expect.objectContaining({
+        type: "session.config",
+        config: expect.objectContaining({
+          controls: expect.arrayContaining([expect.objectContaining({ type: "toggle", key: "fast_mode", icon: "Zap" })]),
+          providerOptions: { fast_mode: fastMode },
+          settings: expect.arrayContaining([expect.objectContaining({ type: "toggle", id: "fast_mode", value: fastMode })]),
+        }),
+      }));
+      if (persistence !== undefined) {
+        expect(beforeReady).toContainEqual(expect.objectContaining({
+          type: "timeline.item",
+          item: expect.objectContaining({ type: "assistant_message", text: "Previous reply" }),
+        }));
+      }
+    } finally {
+      await registration.close();
+      await fsp.rm(configDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["settings", "providerOptions"] as const)("applies the fast mode toggle live via %s", async (field) => {
+    resetCatalogModelsCacheForTests();
     const { fake, events, send } = await createHarness();
+    fake.state.supportedModels = [{ value: "fable", displayName: "Fable 5.2" }];
+    await send({ type: "catalog", requestId: "fable-catalog" });
     await send({
       ...openInput,
-      config: { ...openInput.config, model: "claude-opus-4-7" },
+      config: { ...openInput.config, model: "fable" },
     });
     fake.use(async function* () {
       yield resultSuccess("cs-1", "ok");
@@ -2298,13 +2360,13 @@ describe("translate claude provider extended protocol", () => {
     await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
     const config = events.filter((event) => event.type === "session.config").pop();
     expect(config).toMatchObject({
-      config: { settings: [{ type: "toggle", id: "fast_mode", value: false }] },
+      config: { settings: expect.arrayContaining([expect.objectContaining({ type: "toggle", id: "fast_mode", value: false })]) },
     });
     await send({
       type: "session.configure",
       requestId: "r-fast",
       sessionId: "s",
-      changes: { settings: { fast_mode: true } },
+      changes: { [field]: { fast_mode: true } },
     });
     await waitFor(
       events,
@@ -2313,14 +2375,28 @@ describe("translate claude provider extended protocol", () => {
         event.config.settings[0]?.id === "fast_mode" &&
         event.config.settings[0]?.value === true,
     );
+    expect(events.filter((event) => event.type === "session.config").pop()).toMatchObject({
+      config: { providerOptions: { fast_mode: true } },
+    });
     expect(fake.state.applyFlagSettingsCalls).toContainEqual({ fastMode: true });
+
+    await send({
+      type: "session.configure",
+      requestId: "r-fast-reset",
+      sessionId: "s",
+      changes: { [field]: { fast_mode: null } },
+    });
+    expect(events.filter((event) => event.type === "session.config").pop()).toMatchObject({
+      config: { providerOptions: { fast_mode: false } },
+    });
+    expect(fake.state.applyFlagSettingsCalls).toContainEqual({ fastMode: false });
   });
 
-  it("starts rebuilt queries with fast mode when the toggle was on", async () => {
+  it.each(["settings", "providerOptions"] as const)("starts queries with Fast saved in %s", async (field) => {
     const { fake, events, send } = await createHarness();
     await send({
       ...openInput,
-      config: { ...openInput.config, model: "claude-opus-4-7", settings: { fast_mode: true } },
+      config: { ...openInput.config, model: "claude-fable-5-2", [field]: { fast_mode: true } },
     });
     fake.use(async function* () {
       yield resultSuccess("cs-1", "ok");
@@ -2328,6 +2404,61 @@ describe("translate claude provider extended protocol", () => {
     await send(promptInput("Hi"));
     await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
     expect(fake.state.options?.settings).toMatchObject({ fastMode: true });
+  });
+
+  it("keeps Fast hidden when the discovered fable alias points to Fable 5.1", async () => {
+    resetCatalogModelsCacheForTests();
+    const { fake, events, send, registration } = await createHarness();
+    fake.state.supportedModels = [{ value: "fable", displayName: "Fable 5.1" }];
+    try {
+      await send({ ...openInput, config: { ...openInput.config, model: "fable" } });
+      expect(events.find((event) => event.type === "session.config")).toMatchObject({
+        config: { controls: [], settings: [] },
+      });
+    } finally {
+      await registration.close();
+    }
+  });
+
+  it("keeps saved Fast when workspace alias discovery temporarily fails", async () => {
+    const { fake, events, send, registration } = await createHarness();
+    fake.state.supportedModels = [{ value: "fable", displayName: "Fable 5.1" }];
+    await send({ type: "catalog", requestId: "preexisting-catalog" });
+    fake.state.supportedModelsFailures = 1;
+    try {
+      await send({ ...openInput, config: { ...openInput.config, cwd: "/workspace/fable",
+        model: "fable", env: { CLAUDE_CONFIG_DIR: "/account/config" }, settings: { fast_mode: true } } });
+      expect(fake.state.options).toMatchObject({ cwd: "/workspace/fable", env: { CLAUDE_CONFIG_DIR: "/account/config" },
+        settingSources: ["user", "project", "local"], settings: { disableAllHooks: true } });
+      expect(events.filter((event) => event.type === "session.config").pop()).toMatchObject({
+        config: { controls: [], providerOptions: { fast_mode: true } },
+      });
+      fake.state.supportedModels = [{ value: "fable", displayName: "Fable 5.2" }];
+      fake.use(async function* () { yield resultSuccess("cs-1", "ok"); });
+      await send(promptInput("Rediscover the model before sending"));
+      expect(fake.state.options?.settings).toMatchObject({ fastMode: true });
+      expect(events.filter((event) => event.type === "session.config").pop()).toMatchObject({ config: {
+        controls: expect.arrayContaining([expect.objectContaining({ key: "fast_mode", icon: "Zap" })]), providerOptions: { fast_mode: true },
+      } });
+    } finally { await registration.close(); }
+  });
+
+  it("starts with Fast off even when SDK settings request it", async () => {
+    const { fake, events, send } = await createHarness();
+    await send({
+      ...openInput,
+      config: {
+        ...openInput.config,
+        model: "claude-opus-5-5",
+        providerOptions: { settings: { fastMode: true }, fast_mode: false },
+      },
+    });
+    fake.use(async function* () {
+      yield resultSuccess("cs-1", "ok");
+    });
+    await send(promptInput("Hi"));
+    await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
+    expect(fake.state.options?.settings).toMatchObject({ fastMode: false });
   });
 
   it("passes mcp servers, provider options and tool policy to the SDK", async () => {
@@ -4054,7 +4185,7 @@ describe("Claude fork coordination", () => {
     expect(restarted.fake.state.options?.model).toBe("claude-opus-4-6");
     expect(restarted.fake.state.options?.permissionMode).toBe("plan");
     expect(restarted.fake.state.options?.env?.CLAUDE_CONFIG_DIR).toBe("E:/test-claude-storage");
-    expect(restarted.fake.state.options?.settings ?? {}).not.toHaveProperty("fastMode");
+    expect(restarted.fake.state.options?.settings).toMatchObject({ fastMode: false });
     expect(restarted.fake.state.options?.systemPrompt).toMatchObject({ append: "DE(Keep the source instructions)" });
     expect(restarted.fake.state.options?.env?.CUSTOM_ENV).toBe("keep");
     expect(restarted.fake.state.options?.env?.PASEO_AGENT_ID).toBe("new-agent");
@@ -4208,6 +4339,19 @@ it("does not re-add a discovered known model excluded by the CLI version", async
   const { tmpdir } = await import("node:os");
   const models = await completeClaudeCatalog([{ id: "claude-sonnet-5-5", label: "Sonnet 5.5" }], join(tmpdir(), randomUUID()), "2.1.280 (Claude Code)");
   expect(models.some((model) => model.id === "claude-sonnet-5-5")).toBe(false);
+});
+
+it.each([
+  { version: "2.1.320", supported: false },
+  { version: "2.1.321", supported: true },
+])("lists Fable 5.2 on Claude Code $version only when supported", async ({ version, supported }) => {
+  const id = "claude-fable-5-2";
+  const configDir = pathP.join(osP.tmpdir(), randomUUID());
+  const models = await completeClaudeCatalog([{ id: "fable", label: "Fable 5.2" }], configDir, version);
+  expect(models.some((model) => model.id === id)).toBe(supported);
+  const alias = models.find((model) => model.id === "fable");
+  if (supported) expect(alias).toMatchObject({ defaultThinkingOptionId: "medium" });
+  else expect(alias).toBeUndefined();
 });
 
 
