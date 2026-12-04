@@ -13,7 +13,6 @@ import type {
 import {
   negotiateProviderCapabilities,
   requireProviderCapabilities,
-  type ProviderCommand,
   type ProviderConnection,
   type ProviderEvent,
   type ProviderInput,
@@ -49,6 +48,7 @@ import {
 } from "./question";
 import { ClaudeSubagentTracker, flattenSubagentItemForParent } from "./claude-subagents";
 import { ClaudeMessageInput } from "./claude-message-input";
+import { createClaudeCommandDiscovery, normalizeClaudeCommands } from "./claude-commands";
 import { ClaudeMessageStream } from "./claude-message-stream";
 import { ClaudeToolStream } from "./claude-tool-stream";
 import { assertClaudeMode, claudeModeCatalog, isClaudeMode } from "./claude-permission-modes";
@@ -86,6 +86,7 @@ export interface CommandInfoLike {
 /** Minimal SDK Query surface this provider uses; test fakes implement the same. */
 export interface ClaudeQueryHandle {
   interrupt(): Promise<unknown>;
+  close?(): void;
   cancelAsyncMessage?(uuid: string): Promise<boolean>;
   [Symbol.asyncIterator](): AsyncIterator<SDKMessage>;
   supportedModels?(): Promise<readonly ModelInfoLike[]>;
@@ -376,6 +377,7 @@ export function createTranslateClaudeProvider(deps: ClaudeProviderDeps): Provide
     sessions,
     translator,
     queryFactory,
+    discoverCommands: createClaudeCommandDiscovery(queryFactory),
     catalogProbeTiming: deps.catalogProbeTiming ?? DEFAULT_CATALOG_PROBE_TIMING,
     resolveVersion: deps.resolveVersion ?? (async (executable) => {
       try {
@@ -465,6 +467,7 @@ interface DispatchContext {
   sessions: Map<string, ClaudeSession>;
   translator: ReturnType<typeof createTranslator>;
   queryFactory: ClaudeQueryFactory;
+  discoverCommands: ReturnType<typeof createClaudeCommandDiscovery>;
   resolveVersion(executable: string | null): Promise<string | undefined>;
   forkClaudeSession: (
     sessionId: string,
@@ -942,9 +945,26 @@ async function openSession(
   if (configDirChanged && session.claudeSessionId !== null) {
     context.emit({ type: "session.persistence", sessionId: session.id, persistence: claudePersistence(session) });
   }
-  context.emit({ type: "session.commands", sessionId: session.id, commands: [{ name: "rewind",
-    description: "Rewind tracked files to a previous user message", argumentHint: "[user_message_uuid]" }] });
-  await replayHistory(session, input.history, context);
+  const executable = values.claudeExecutablePath || resolvePathClaude();
+  const { spread, settings } = resolveProviderOptions(session);
+  const enabledPlugins = settings.enabledPlugins;
+  const [commands] = await Promise.all([
+    context.discoverCommands({
+      cwd: session.config.cwd,
+      env: omitTranslationBridgeEnv(session.config.env),
+      executable,
+      model: session.desiredModel,
+      additionalDirectories: spread.additionalDirectories,
+      pluginDir: spread.extraArgs?.["plugin-dir"] ?? undefined,
+      enabledPlugins: enabledPlugins && typeof enabledPlugins === "object" && !Array.isArray(enabledPlugins)
+        ? Object.fromEntries(Object.entries(enabledPlugins).filter(([, enabled]) =>
+          typeof enabled === "boolean" || (enabled !== null && typeof enabled === "object")))
+        : undefined,
+    }),
+    replayHistory(session, input.history, context),
+  ]);
+  if (session.closed) throw new Error("Claude session closed while discovering commands");
+  context.emit({ type: "session.commands", sessionId: session.id, commands });
   context.emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
   context.emit({
     type: "session.config",
@@ -1870,34 +1890,22 @@ function captureStderr(session: ClaudeSession, data: string): void {
  * discoverability, never a turn blocker.
  */
 async function publishCommands(session: ClaudeSession, context: DispatchContext): Promise<void> {
-  if (session.commandsPublished || session.query?.supportedCommands === undefined || session.closed) {
+  const query = session.query;
+  if (session.commandsPublished || query?.supportedCommands === undefined || session.closed) {
     return;
   }
   try {
     const commands = await withTimeout(
-      session.query.supportedCommands(),
+      query.supportedCommands(),
       10_000,
       "command probe timed out",
     );
-    if (session.closed) return;
+    if (session.closed || session.query !== query || session.commandsPublished || commands.length === 0) return;
     session.commandsPublished = true;
-    const seen = new Map<string, ProviderCommand>([["rewind", { name: "rewind", description: "Rewind tracked files to a previous user message", argumentHint: "[user_message_uuid]" }]]);
-    for (const command of commands) {
-      if (command === null || typeof command !== "object") continue;
-      const info = command as { name?: unknown; description?: unknown; argumentHint?: unknown };
-      if (typeof info.name !== "string" || info.name.length === 0 || seen.has(info.name)) continue;
-      seen.set(info.name, {
-        name: info.name,
-        description: typeof info.description === "string" ? info.description : "",
-        ...(typeof info.argumentHint === "string" && info.argumentHint.length > 0
-          ? { argumentHint: info.argumentHint }
-          : {}),
-      });
-    }
     context.emit({
       type: "session.commands",
       sessionId: session.id,
-      commands: [...seen.values()],
+      commands: normalizeClaudeCommands(commands),
     });
   } catch {
     // Retry on the next turn or init frame.

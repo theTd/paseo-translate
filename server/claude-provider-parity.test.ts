@@ -83,6 +83,10 @@ async function harness(settings: Partial<TranslateSettingsValues> = {}, deps: Pa
   const values = translateSettings.schema.parse({ translatePrompts: false, translationContextEnabled: false, ...settings });
   const provider = createTranslateClaudeProvider({ loadConfig: async () => values, ...deps,
     queryFactory: ({ prompt, options }) => {
+      // The temporary command probe is outside the foreground process under test.
+      if (options.strictMcpConfig && options.permissionMode === "dontAsk") {
+        return { async interrupt() {}, async *[Symbol.asyncIterator]() { for await (const _ of prompt) {} } };
+      }
       const query = new ControlledQuery(prompt, options, consume);
       runs.push(query);
       prepareQuery?.(query, runs.length - 1);
