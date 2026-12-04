@@ -55791,6 +55791,7 @@ var ClaudeMessageInput = class {
 // server/claude-commands.ts
 var import_node_crypto5 = require("node:crypto");
 var PROBE_TIMEOUT_MS = 12e3;
+var QUEUE_TIMEOUT_MS = 12e3;
 var EXIT_GRACE_MS = 6e4;
 var CACHE_TTL_MS = 6e4;
 var CACHE_LIMIT = 32;
@@ -55831,13 +55832,12 @@ function createClaudeCommandDiscovery(queryFactory) {
   const pending = /* @__PURE__ */ new Map();
   const running = /* @__PURE__ */ new Set();
   async function runProbe(options) {
-    const deadline = Date.now() + PROBE_TIMEOUT_MS;
+    const deadline = Date.now() + QUEUE_TIMEOUT_MS;
     while (running.size >= CONCURRENT_PROBES) {
       const exited = await beforeTimeout(Promise.race(running).then(() => true), deadline - Date.now());
       if (!exited) return null;
     }
-    const remaining = deadline - Date.now();
-    return remaining > 0 ? probeCommands(queryFactory, options, remaining, running) : null;
+    return probeCommands(queryFactory, options, running);
   }
   return (options) => {
     const env = { ...process.env, ...options.env };
@@ -55868,7 +55868,7 @@ function createClaudeCommandDiscovery(queryFactory) {
     return request;
   };
 }
-async function probeCommands(queryFactory, options, timeoutMs, running) {
+async function probeCommands(queryFactory, options, running) {
   const input2 = new ClaudeMessageInput();
   try {
     const query = queryFactory({ prompt: input2.iterable, options: {
@@ -55891,13 +55891,18 @@ async function probeCommands(queryFactory, options, timeoutMs, running) {
       }
     })().catch(() => void 0);
     running.add(ended);
-    const closeTimer = setTimeout(() => query.close?.(), timeoutMs + EXIT_GRACE_MS);
+    const closeTimer = setTimeout(() => {
+      try {
+        query.close?.();
+      } catch {
+      }
+    }, PROBE_TIMEOUT_MS + EXIT_GRACE_MS);
     closeTimer.unref();
     void ended.then(() => {
       running.delete(ended);
       clearTimeout(closeTimer);
     });
-    const commands = await beforeTimeout(query.supportedCommands?.(), timeoutMs);
+    const commands = await beforeTimeout(query.supportedCommands?.(), PROBE_TIMEOUT_MS);
     return commands?.length ? normalizeClaudeCommands(commands) : null;
   } catch {
     return null;
@@ -58006,16 +58011,17 @@ function captureStderr(session, data) {
 ${line}`.slice(-4e3);
 }
 async function publishCommands(session, context) {
-  if (session.commandsPublished || session.query?.supportedCommands === void 0 || session.closed) {
+  const query = session.query;
+  if (session.commandsPublished || query?.supportedCommands === void 0 || session.closed) {
     return;
   }
   try {
     const commands = await withTimeout(
-      session.query.supportedCommands(),
+      query.supportedCommands(),
       1e4,
       "command probe timed out"
     );
-    if (session.closed) return;
+    if (session.closed || session.query !== query || session.commandsPublished || commands.length === 0) return;
     session.commandsPublished = true;
     context.emit({
       type: "session.commands",

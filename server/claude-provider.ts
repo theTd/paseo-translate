@@ -1890,16 +1890,17 @@ function captureStderr(session: ClaudeSession, data: string): void {
  * discoverability, never a turn blocker.
  */
 async function publishCommands(session: ClaudeSession, context: DispatchContext): Promise<void> {
-  if (session.commandsPublished || session.query?.supportedCommands === undefined || session.closed) {
+  const query = session.query;
+  if (session.commandsPublished || query?.supportedCommands === undefined || session.closed) {
     return;
   }
   try {
     const commands = await withTimeout(
-      session.query.supportedCommands(),
+      query.supportedCommands(),
       10_000,
       "command probe timed out",
     );
-    if (session.closed) return;
+    if (session.closed || session.query !== query || session.commandsPublished || commands.length === 0) return;
     session.commandsPublished = true;
     context.emit({
       type: "session.commands",

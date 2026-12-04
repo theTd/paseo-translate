@@ -5,6 +5,7 @@ import type { ClaudeQueryFactory, CommandInfoLike } from "./claude-provider";
 import { ClaudeMessageInput } from "./claude-message-input";
 
 const PROBE_TIMEOUT_MS = 12_000;
+const QUEUE_TIMEOUT_MS = 12_000;
 const EXIT_GRACE_MS = 60_000;
 const CACHE_TTL_MS = 60_000;
 const CACHE_LIMIT = 32;
@@ -57,13 +58,12 @@ export function createClaudeCommandDiscovery(queryFactory: ClaudeQueryFactory) {
   const running = new Set<Promise<void>>();
 
   async function runProbe(options: CommandProbeOptions) {
-    const deadline = Date.now() + PROBE_TIMEOUT_MS;
+    const deadline = Date.now() + QUEUE_TIMEOUT_MS;
     while (running.size >= CONCURRENT_PROBES) {
       const exited = await beforeTimeout(Promise.race(running).then(() => true), deadline - Date.now());
       if (!exited) return null;
     }
-    const remaining = deadline - Date.now();
-    return remaining > 0 ? probeCommands(queryFactory, options, remaining, running) : null;
+    return probeCommands(queryFactory, options, running);
   }
 
   return (options: CommandProbeOptions): Promise<ComposerCommand[]> => {
@@ -99,7 +99,6 @@ export function createClaudeCommandDiscovery(queryFactory: ClaudeQueryFactory) {
 async function probeCommands(
   queryFactory: ClaudeQueryFactory,
   options: CommandProbeOptions,
-  timeoutMs: number,
   running: Set<Promise<void>>,
 ) {
   const input = new ClaudeMessageInput();
@@ -124,13 +123,15 @@ async function probeCommands(
     })().catch(() => undefined);
     running.add(ended);
     // Finish stdin first so the CLI can finish writing a refreshed OAuth token.
-    const closeTimer = setTimeout(() => query.close?.(), timeoutMs + EXIT_GRACE_MS);
+    const closeTimer = setTimeout(() => {
+      try { query.close?.(); } catch { /* Cleanup must not crash the plugin worker. */ }
+    }, PROBE_TIMEOUT_MS + EXIT_GRACE_MS);
     closeTimer.unref();
     void ended.then(() => {
       running.delete(ended);
       clearTimeout(closeTimer);
     });
-    const commands = await beforeTimeout(query.supportedCommands?.(), timeoutMs);
+    const commands = await beforeTimeout(query.supportedCommands?.(), PROBE_TIMEOUT_MS);
     return commands?.length ? normalizeClaudeCommands(commands) : null;
   } catch {
     return null;

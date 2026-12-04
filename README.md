@@ -324,6 +324,11 @@ the app after each turn.
   never goes through prompt translation or the model. Without a UUID it tries the newest
   available user checkpoints. Archive/unarchive stay capability-gated off; the daemon handles their absence
   gracefully. The default catalog entry uses the CLI's default model.
+- The `/` menu loads Claude commands and skills before the first message in
+  drafts and restored sessions. The first lookup can take a few seconds.
+  MCP-provided commands are discovered after the real session starts. If the
+  first lookup times out, Paseo may cache the fallback `/rewind` list until the
+  menu query refreshes.
 
 ## Direct Codex provider
 

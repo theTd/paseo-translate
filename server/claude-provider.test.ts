@@ -91,7 +91,7 @@ function createFakeFactory() {
     }> | null,
     commandProbeOptions: [] as Options[],
     commandProbeHangs: false,
-    commandProbeGate: Promise.resolve(),
+    commandProbeDelayMs: 0,
     supportedModelsFailures: 0,
     supportedModels: null as
       | Array<{
@@ -115,7 +115,9 @@ function createFakeFactory() {
       return {
         async interrupt() {},
         async supportedCommands() {
-          await state.commandProbeGate;
+          if (state.commandProbeDelayMs > 0) {
+            await new Promise<void>((resolve) => setTimeout(resolve, state.commandProbeDelayMs));
+          }
           if (state.commandProbeHangs) return new Promise<never>(() => {});
           if (state.supportedCommands === null) throw new Error("command probe failed");
           return state.supportedCommands;
@@ -3301,6 +3303,19 @@ describe("translate claude provider extended protocol", () => {
     }
   });
 
+  it("keeps the discovered commands when the live query returns an empty list", async () => {
+    const { fake, events, send } = await createHarness();
+    fake.state.supportedCommands = [{ name: "review" }];
+    await send(openInput);
+    fake.state.supportedCommands = [];
+    fake.use(async function* () { yield resultSuccess("cs-1", "ok"); });
+    await send(promptInput("Hi"));
+    await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
+    expect(events.filter((event) => event.type === "session.commands").at(-1)).toMatchObject({
+      commands: expect.arrayContaining([expect.objectContaining({ name: "review" })]),
+    });
+  });
+
   it("keeps command discovery scoped to the configured Claude plugins", async () => {
     const { fake, send } = await createHarness();
     fake.state.supportedCommands = [{ name: "plugin:review" }];
@@ -3338,24 +3353,27 @@ describe("translate claude provider extended protocol", () => {
   });
 
   it("waits for a temporary query to exit before probing another directory", async () => {
-    const { fake, events, send } = await createHarness();
-    let release!: () => void;
-    fake.state.commandProbeGate = new Promise<void>((resolve) => { release = resolve; });
-    fake.state.supportedCommands = [{ name: "review" }];
-    const opens = Array.from({ length: 5 }, (_, index) => send({
-      ...openInput, sessionId: `session-${index}`, requestId: `open-${index}`,
-      config: { ...openInput.config, cwd: `/repo-${index}` },
-    }));
+    vi.useFakeTimers();
     try {
-      await vi.waitFor(() => expect(fake.state.commandProbeOptions).toHaveLength(4));
+      const { fake, events, send } = await createHarness();
+      fake.state.commandProbeDelayMs = 9_000;
+      fake.state.supportedCommands = [{ name: "review" }];
+      const opens = Array.from({ length: 5 }, (_, index) => send({
+        ...openInput, sessionId: `session-${index}`, requestId: `open-${index}`,
+        config: { ...openInput.config, cwd: `/repo-${index}` },
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.state.commandProbeOptions).toHaveLength(4);
       expect(events.some((event) => event.type === "session.ready")).toBe(false);
-    } finally {
-      release();
+      await vi.advanceTimersByTimeAsync(18_000);
+
       await Promise.all(opens);
+      expect(fake.state.commandProbeOptions).toHaveLength(5);
+      expect(events.filter((event) => event.type === "session.commands" &&
+        event.commands.some((command) => command.name === "review"))).toHaveLength(5);
+    } finally {
+      vi.useRealTimers();
     }
-    expect(fake.state.commandProbeOptions).toHaveLength(5);
-    expect(events.filter((event) => event.type === "session.commands" &&
-      event.commands.some((command) => command.name === "review"))).toHaveLength(5);
   });
 
   it("rewinds files from a replayed user message revertToken", async () => {
