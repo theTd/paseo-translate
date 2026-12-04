@@ -91,6 +91,7 @@ function createFakeFactory() {
     }> | null,
     commandProbeOptions: [] as Options[],
     commandProbeHangs: false,
+    commandProbeGate: Promise.resolve(),
     supportedModelsFailures: 0,
     supportedModels: null as
       | Array<{
@@ -114,6 +115,7 @@ function createFakeFactory() {
       return {
         async interrupt() {},
         async supportedCommands() {
+          await state.commandProbeGate;
           if (state.commandProbeHangs) return new Promise<never>(() => {});
           if (state.supportedCommands === null) throw new Error("command probe failed");
           return state.supportedCommands;
@@ -3333,6 +3335,27 @@ describe("translate claude provider extended protocol", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("waits for a temporary query to exit before probing another directory", async () => {
+    const { fake, events, send } = await createHarness();
+    let release!: () => void;
+    fake.state.commandProbeGate = new Promise<void>((resolve) => { release = resolve; });
+    fake.state.supportedCommands = [{ name: "review" }];
+    const opens = Array.from({ length: 5 }, (_, index) => send({
+      ...openInput, sessionId: `session-${index}`, requestId: `open-${index}`,
+      config: { ...openInput.config, cwd: `/repo-${index}` },
+    }));
+    try {
+      await vi.waitFor(() => expect(fake.state.commandProbeOptions).toHaveLength(4));
+      expect(events.some((event) => event.type === "session.ready")).toBe(false);
+    } finally {
+      release();
+      await Promise.all(opens);
+    }
+    expect(fake.state.commandProbeOptions).toHaveLength(5);
+    expect(events.filter((event) => event.type === "session.commands" &&
+      event.commands.some((command) => command.name === "review"))).toHaveLength(5);
   });
 
   it("rewinds files from a replayed user message revertToken", async () => {

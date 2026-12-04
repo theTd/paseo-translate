@@ -54,6 +54,18 @@ interface CommandProbeOptions {
 export function createClaudeCommandDiscovery(queryFactory: ClaudeQueryFactory) {
   const cached = new Map<string, { until: number; commands: ComposerCommand[] }>();
   const pending = new Map<string, Promise<ComposerCommand[]>>();
+  const running = new Set<Promise<void>>();
+
+  async function runProbe(options: CommandProbeOptions) {
+    const deadline = Date.now() + PROBE_TIMEOUT_MS;
+    while (running.size >= CONCURRENT_PROBES) {
+      const exited = await beforeTimeout(Promise.race(running).then(() => true), deadline - Date.now());
+      if (!exited) return null;
+    }
+    const remaining = deadline - Date.now();
+    return remaining > 0 ? probeCommands(queryFactory, options, remaining, running) : null;
+  }
+
   return (options: CommandProbeOptions): Promise<ComposerCommand[]> => {
     const env = { ...process.env, ...options.env };
     delete env.PASEO_AGENT_ID;
@@ -66,13 +78,10 @@ export function createClaudeCommandDiscovery(queryFactory: ClaudeQueryFactory) {
     if (hit && hit.until > Date.now()) return Promise.resolve(hit.commands);
     const existing = pending.get(key);
     if (existing) return existing;
-    const fallback = () => hit && hit.until + CACHE_TTL_MS > Date.now() ? hit.commands : [REWIND];
-    if (pending.size >= CONCURRENT_PROBES) return Promise.resolve(fallback());
-
-    const request = probeCommands(queryFactory, { ...options, env }).then((commands) => {
+    const request = runProbe({ ...options, env }).then((commands) => {
       if (commands === null) {
         // Prefer a recent catalog over losing suggestions on a transient refresh failure.
-        return fallback();
+        return hit && hit.until + CACHE_TTL_MS > Date.now() ? hit.commands : [REWIND];
       }
       cached.delete(key);
       if (cached.size >= CACHE_LIMIT) {
@@ -87,9 +96,13 @@ export function createClaudeCommandDiscovery(queryFactory: ClaudeQueryFactory) {
   };
 }
 
-async function probeCommands(queryFactory: ClaudeQueryFactory, options: CommandProbeOptions) {
+async function probeCommands(
+  queryFactory: ClaudeQueryFactory,
+  options: CommandProbeOptions,
+  timeoutMs: number,
+  running: Set<Promise<void>>,
+) {
   const input = new ClaudeMessageInput();
-  let timer: NodeJS.Timeout | undefined;
   try {
     const query = queryFactory({ prompt: input.iterable, options: {
       cwd: options.cwd,
@@ -109,19 +122,32 @@ async function probeCommands(queryFactory: ClaudeQueryFactory, options: CommandP
     const ended = (async () => {
       for await (const _ of query) { /* Drain the temporary query until it exits. */ }
     })().catch(() => undefined);
+    running.add(ended);
     // Finish stdin first so the CLI can finish writing a refreshed OAuth token.
-    const closeTimer = setTimeout(() => query.close?.(), PROBE_TIMEOUT_MS + EXIT_GRACE_MS);
+    const closeTimer = setTimeout(() => query.close?.(), timeoutMs + EXIT_GRACE_MS);
     closeTimer.unref();
-    void ended.then(() => clearTimeout(closeTimer));
-    const commands = await Promise.race([
-      query.supportedCommands?.(),
-      new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), PROBE_TIMEOUT_MS); }),
-    ]);
+    void ended.then(() => {
+      running.delete(ended);
+      clearTimeout(closeTimer);
+    });
+    const commands = await beforeTimeout(query.supportedCommands?.(), timeoutMs);
     return commands?.length ? normalizeClaudeCommands(commands) : null;
   } catch {
     return null;
   } finally {
-    clearTimeout(timer);
     input.close();
+  }
+}
+
+async function beforeTimeout<T>(promise: Promise<T> | undefined, duration: number): Promise<T | undefined> {
+  if (!promise) return undefined;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), duration); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
 }

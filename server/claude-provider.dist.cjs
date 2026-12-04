@@ -55829,6 +55829,16 @@ function normalizeClaudeCommands(commands) {
 function createClaudeCommandDiscovery(queryFactory) {
   const cached2 = /* @__PURE__ */ new Map();
   const pending = /* @__PURE__ */ new Map();
+  const running = /* @__PURE__ */ new Set();
+  async function runProbe(options) {
+    const deadline = Date.now() + PROBE_TIMEOUT_MS;
+    while (running.size >= CONCURRENT_PROBES) {
+      const exited = await beforeTimeout(Promise.race(running).then(() => true), deadline - Date.now());
+      if (!exited) return null;
+    }
+    const remaining = deadline - Date.now();
+    return remaining > 0 ? probeCommands(queryFactory, options, remaining, running) : null;
+  }
   return (options) => {
     const env = { ...process.env, ...options.env };
     delete env.PASEO_AGENT_ID;
@@ -55842,11 +55852,9 @@ function createClaudeCommandDiscovery(queryFactory) {
     if (hit && hit.until > Date.now()) return Promise.resolve(hit.commands);
     const existing = pending.get(key);
     if (existing) return existing;
-    const fallback = () => hit && hit.until + CACHE_TTL_MS > Date.now() ? hit.commands : [REWIND];
-    if (pending.size >= CONCURRENT_PROBES) return Promise.resolve(fallback());
-    const request = probeCommands(queryFactory, { ...options, env }).then((commands) => {
+    const request = runProbe({ ...options, env }).then((commands) => {
       if (commands === null) {
-        return fallback();
+        return hit && hit.until + CACHE_TTL_MS > Date.now() ? hit.commands : [REWIND];
       }
       cached2.delete(key);
       if (cached2.size >= CACHE_LIMIT) {
@@ -55860,9 +55868,8 @@ function createClaudeCommandDiscovery(queryFactory) {
     return request;
   };
 }
-async function probeCommands(queryFactory, options) {
+async function probeCommands(queryFactory, options, timeoutMs, running) {
   const input2 = new ClaudeMessageInput();
-  let timer;
   try {
     const query = queryFactory({ prompt: input2.iterable, options: {
       cwd: options.cwd,
@@ -55883,21 +55890,33 @@ async function probeCommands(queryFactory, options) {
       for await (const _3 of query) {
       }
     })().catch(() => void 0);
-    const closeTimer = setTimeout(() => query.close?.(), PROBE_TIMEOUT_MS + EXIT_GRACE_MS);
+    running.add(ended);
+    const closeTimer = setTimeout(() => query.close?.(), timeoutMs + EXIT_GRACE_MS);
     closeTimer.unref();
-    void ended.then(() => clearTimeout(closeTimer));
-    const commands = await Promise.race([
-      query.supportedCommands?.(),
-      new Promise((resolve6) => {
-        timer = setTimeout(() => resolve6(void 0), PROBE_TIMEOUT_MS);
-      })
-    ]);
+    void ended.then(() => {
+      running.delete(ended);
+      clearTimeout(closeTimer);
+    });
+    const commands = await beforeTimeout(query.supportedCommands?.(), timeoutMs);
     return commands?.length ? normalizeClaudeCommands(commands) : null;
   } catch {
     return null;
   } finally {
-    clearTimeout(timer);
     input2.close();
+  }
+}
+async function beforeTimeout(promise2, duration3) {
+  if (!promise2) return void 0;
+  let timer;
+  try {
+    return await Promise.race([
+      promise2,
+      new Promise((resolve6) => {
+        timer = setTimeout(() => resolve6(void 0), duration3);
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
