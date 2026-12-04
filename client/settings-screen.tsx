@@ -33,6 +33,7 @@ interface Draft {
   endpointApiKey: string;
   endpointModel: string;
   endpointProtocol: TranslateSettingsValues["endpointProtocol"];
+  endpointFastMode: boolean;
   reasoningEffort: TranslateSettingsValues["translationReasoningEffort"];
   systemPrompt: string;
   domainContext: string;
@@ -64,6 +65,7 @@ function draftFrom(settings: ReadySettings): Draft {
     endpointApiKey: values.endpointApiKey,
     endpointModel: values.endpointModel,
     endpointProtocol: values.endpointProtocol,
+    endpointFastMode: values.endpointFastMode ?? false,
     reasoningEffort: values.translationReasoningEffort,
     systemPrompt: values.translationSystemPrompt,
     domainContext: values.translationDomainContext,
@@ -189,6 +191,10 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
   const changeModel = useCallback((endpointModel: string) => patch({ endpointModel }), [patch]);
   const changeEndpointProtocol = useCallback(
     (endpointProtocol: Draft["endpointProtocol"]) => patch({ endpointProtocol }),
+    [patch],
+  );
+  const changeEndpointFastMode = useCallback(
+    (endpointFastMode: boolean) => patch({ endpointFastMode }),
     [patch],
   );
   const changeReasoningEffort = useCallback(
@@ -326,6 +332,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
         endpointApiKey: active.endpointApiKey,
         endpointModel: active.endpointModel,
         endpointProtocol: active.endpointProtocol,
+        endpointFastMode: active.endpointFastMode,
         translationReasoningEffort: active.reasoningEffort,
         // An unedited copy of the seeded built-in template resolves to the
         // same prompt, but saved verbatim it would stop following built-in
@@ -477,6 +484,13 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
             ]}
             disabled={settings.saving}
             onValueChange={changeEndpointProtocol}
+          />
+          <SettingsSwitch
+            label={t("endpointFastMode")}
+            hint={t("endpointFastModeHint")}
+            value={active.endpointFastMode}
+            onValueChange={changeEndpointFastMode}
+            disabled={settings.saving}
           />
           <SettingsSelect
             label={t("reasoningEffort")}
