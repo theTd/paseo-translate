@@ -75,29 +75,25 @@ export async function loadInheritedClaudeFeatures(
   const processConfigDir = resolve(resolveClaudeConfigDir());
   const launchConfigDir = resolve(config.cwd, config.env.CLAUDE_CONFIG_DIR || resolveClaudeConfigDir());
   const customUserSettings = launchConfigDir !== processConfigDir;
-  try {
-    // The SDK resolves project, local and managed settings without changing the
-    // daemon environment. Supply the user layer separately for a custom home.
-    const [user, resolved] = await Promise.all([
-      customUserSettings ? readUserFeatures(launchConfigDir) : {},
-      resolveSettings({
-        cwd: config.cwd,
-        ...(customUserSettings ? { settingSources: ["project", "local"] } : {}),
-      }),
-    ]);
-    const sdk = readSdkFeatures(resolved.effective);
-    const inherited = { ...user, ...sdk, ...inline };
-    // Managed settings still take precedence over SDK launch flags.
-    if (resolved.provenance.fastMode?.source === "managed" && sdk.fast_mode !== undefined) {
-      inherited.fast_mode = sdk.fast_mode;
-    }
-    if (resolved.provenance.ultracode?.source === "managed" && sdk.ultracode !== undefined) {
-      inherited.ultracode = sdk.ultracode;
-    }
-    return inherited;
-  } catch {
-    return inline;
+  // The SDK resolves project, local and managed settings without changing the
+  // daemon environment. Supply the user layer separately for a custom home.
+  const [user, resolved] = await Promise.all([
+    customUserSettings ? readUserFeatures(launchConfigDir) : {},
+    resolveSettings({
+      cwd: config.cwd,
+      ...(customUserSettings ? { settingSources: ["project", "local"] } : {}),
+    }).catch(() => undefined),
+  ]);
+  const sdk = readSdkFeatures(resolved?.effective);
+  const inherited = { ...user, ...sdk, ...inline };
+  // Managed settings still take precedence over SDK launch flags.
+  if (resolved?.provenance.fastMode?.source === "managed" && sdk.fast_mode !== undefined) {
+    inherited.fast_mode = sdk.fast_mode;
   }
+  if (resolved?.provenance.ultracode?.source === "managed" && sdk.ultracode !== undefined) {
+    inherited.ultracode = sdk.ultracode;
+  }
+  return inherited;
 }
 
 async function readUserFeatures(configDir: string): Promise<ClaudeFeatureValues> {

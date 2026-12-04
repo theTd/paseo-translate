@@ -71,6 +71,21 @@ it("keeps inline booleans when Claude settings resolution fails", async () => {
   })).resolves.toEqual({ ultracode: false });
 });
 
+it("keeps the custom user settings when SDK resolution fails", async () => {
+  const customDir = await mkdtemp(join(tmpdir(), "translate-claude-feature-settings-"));
+  try {
+    await writeFile(join(customDir, "settings.json"), JSON.stringify({ fastMode: true, ultracode: true }));
+    vi.mocked(resolveSettings).mockRejectedValue(new Error("settings not readable"));
+    const config = { cwd: customDir, env: { CLAUDE_CONFIG_DIR: customDir } };
+    await expect(loadInheritedClaudeFeatures(config)).resolves.toEqual({ fast_mode: true, ultracode: true });
+    await expect(loadInheritedClaudeFeatures({
+      ...config, providerOptions: { settings: { ultracode: false } },
+    })).resolves.toEqual({ fast_mode: true, ultracode: false });
+  } finally {
+    await rm(customDir, { recursive: true, force: true });
+  }
+});
+
 it("retains managed feature values over conflicting inline settings", async () => {
   vi.mocked(resolveSettings).mockResolvedValue({
     effective: { fastMode: false, ultracode: true },

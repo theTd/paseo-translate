@@ -2990,8 +2990,11 @@ function handleSdkMessage(
       emit({ type: "session.persistence", sessionId: session.id, persistence: claudePersistence(session) });
     }
     if (message.model) {
-      if (session.runtimeModel !== null && session.runtimeModel !== message.model) session.cacheInvalidate?.();
-      if (session.runtimeModel !== message.model) session.refreshModelCapabilities = true;
+      if (session.runtimeModel !== message.model) {
+        if (session.runtimeModel !== null) session.cacheInvalidate?.();
+        session.fastRuntime = undefined;
+        session.refreshModelCapabilities = true;
+      }
       session.runtimeModel = message.model;
       session.contextWindowMaxTokens = findClaudeModel(message.model)?.contextWindowMaxTokens ?? session.contextWindowMaxTokens;
     }

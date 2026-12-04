@@ -55134,26 +55134,22 @@ async function loadInheritedClaudeFeatures(config2) {
   const processConfigDir = (0, import_node_path4.resolve)(resolveClaudeConfigDir());
   const launchConfigDir = (0, import_node_path4.resolve)(config2.cwd, config2.env.CLAUDE_CONFIG_DIR || resolveClaudeConfigDir());
   const customUserSettings = launchConfigDir !== processConfigDir;
-  try {
-    const [user, resolved] = await Promise.all([
-      customUserSettings ? readUserFeatures(launchConfigDir) : {},
-      OGt({
-        cwd: config2.cwd,
-        ...customUserSettings ? { settingSources: ["project", "local"] } : {}
-      })
-    ]);
-    const sdk = readSdkFeatures(resolved.effective);
-    const inherited = { ...user, ...sdk, ...inline };
-    if (resolved.provenance.fastMode?.source === "managed" && sdk.fast_mode !== void 0) {
-      inherited.fast_mode = sdk.fast_mode;
-    }
-    if (resolved.provenance.ultracode?.source === "managed" && sdk.ultracode !== void 0) {
-      inherited.ultracode = sdk.ultracode;
-    }
-    return inherited;
-  } catch {
-    return inline;
+  const [user, resolved] = await Promise.all([
+    customUserSettings ? readUserFeatures(launchConfigDir) : {},
+    OGt({
+      cwd: config2.cwd,
+      ...customUserSettings ? { settingSources: ["project", "local"] } : {}
+    }).catch(() => void 0)
+  ]);
+  const sdk = readSdkFeatures(resolved?.effective);
+  const inherited = { ...user, ...sdk, ...inline };
+  if (resolved?.provenance.fastMode?.source === "managed" && sdk.fast_mode !== void 0) {
+    inherited.fast_mode = sdk.fast_mode;
   }
+  if (resolved?.provenance.ultracode?.source === "managed" && sdk.ultracode !== void 0) {
+    inherited.ultracode = sdk.ultracode;
+  }
+  return inherited;
 }
 async function readUserFeatures(configDir) {
   try {
@@ -59660,8 +59656,11 @@ function handleSdkMessage(session, message, context) {
       emit({ type: "session.persistence", sessionId: session.id, persistence: claudePersistence(session) });
     }
     if (message.model) {
-      if (session.runtimeModel !== null && session.runtimeModel !== message.model) session.cacheInvalidate?.();
-      if (session.runtimeModel !== message.model) session.refreshModelCapabilities = true;
+      if (session.runtimeModel !== message.model) {
+        if (session.runtimeModel !== null) session.cacheInvalidate?.();
+        session.fastRuntime = void 0;
+        session.refreshModelCapabilities = true;
+      }
       session.runtimeModel = message.model;
       session.contextWindowMaxTokens = findClaudeModel(message.model)?.contextWindowMaxTokens ?? session.contextWindowMaxTokens;
     }

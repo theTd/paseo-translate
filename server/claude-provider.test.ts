@@ -2702,6 +2702,21 @@ describe("translate claude provider extended protocol", () => {
       expect(events.filter((event) => event.type === "session.notice")).toEqual([
         expect.objectContaining({ notice: expect.objectContaining({ title: "Claude Fast is unavailable" }) }),
       ]);
+      const previousEvents = events.length;
+      fake.use(async function* () {
+        yield { ...claudeTurnInit(), model: "claude-opus-4-8" };
+        yield resultSuccess("cs-1", "ok");
+      });
+      await send(promptInput("Continue after the SDK reports another model", "m-other-model"));
+      await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed"
+        && events.indexOf(event) >= previousEvents);
+      expect(events.findLast((event) => event.type === "session.config")?.config).toMatchObject({
+        model: "claude-opus-4-8",
+        providerOptions: { fast_mode: true },
+        controls: expect.arrayContaining([
+          expect.objectContaining({ key: "fast_mode", description: expect.not.stringMatching(/standard speed/i) }),
+        ]),
+      });
     } finally { await registration.close(); }
   });
 
