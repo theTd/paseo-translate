@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { Options, Settings } from "@anthropic-ai/claude-agent-sdk";
 import type { ProviderCommand } from "@getpaseo/plugin/server/provider";
 import type { ClaudeQueryFactory, CommandInfoLike } from "./claude-provider";
 import { ClaudeMessageInput } from "./claude-message-input";
@@ -7,6 +8,7 @@ const PROBE_TIMEOUT_MS = 12_000;
 const EXIT_GRACE_MS = 60_000;
 const CACHE_TTL_MS = 60_000;
 const CACHE_LIMIT = 32;
+const CONCURRENT_PROBES = 4;
 
 // Match native Paseo's Claude composer classification. The SDK reports a flat list.
 const ROOT_COMMANDS = new Set([
@@ -41,10 +43,12 @@ export function normalizeClaudeCommands(commands: readonly CommandInfoLike[]): C
 
 interface CommandProbeOptions {
   cwd: string;
-  env: NonNullable<import("@anthropic-ai/claude-agent-sdk").Options["env"]>;
+  env: NonNullable<Options["env"]>;
   executable: string | null;
   model: string | null;
   additionalDirectories?: string[];
+  pluginDir?: string;
+  enabledPlugins?: Settings["enabledPlugins"];
 }
 
 export function createClaudeCommandDiscovery(queryFactory: ClaudeQueryFactory) {
@@ -54,18 +58,27 @@ export function createClaudeCommandDiscovery(queryFactory: ClaudeQueryFactory) {
     const env = { ...process.env, ...options.env };
     delete env.PASEO_AGENT_ID;
     delete env.PASEO_AGENT_CWD;
+    delete env.PASEO_WORKSPACE_ID;
     const key = createHash("sha256").update(JSON.stringify({
       ...options, env: Object.entries(env).sort(([a], [b]) => a.localeCompare(b)),
     })).digest("hex");
     const hit = cached.get(key);
     if (hit && hit.until > Date.now()) return Promise.resolve(hit.commands);
-    cached.delete(key);
     const existing = pending.get(key);
     if (existing) return existing;
+    const fallback = () => hit && hit.until + CACHE_TTL_MS > Date.now() ? hit.commands : [REWIND];
+    if (pending.size >= CONCURRENT_PROBES) return Promise.resolve(fallback());
 
     const request = probeCommands(queryFactory, { ...options, env }).then((commands) => {
-      if (commands === null) return [REWIND];
-      if (cached.size >= CACHE_LIMIT) cached.delete(cached.keys().next().value!);
+      if (commands === null) {
+        // Prefer a recent catalog over losing suggestions on a transient refresh failure.
+        return fallback();
+      }
+      cached.delete(key);
+      if (cached.size >= CACHE_LIMIT) {
+        const oldest = cached.keys().next();
+        if (!oldest.done) cached.delete(oldest.value);
+      }
       cached.set(key, { until: Date.now() + CACHE_TTL_MS, commands });
       return commands;
     }).finally(() => pending.delete(key));
@@ -85,7 +98,8 @@ async function probeCommands(queryFactory: ClaudeQueryFactory, options: CommandP
       additionalDirectories: options.additionalDirectories,
       pathToClaudeCodeExecutable: options.executable ?? undefined,
       settingSources: ["user", "project", "local"],
-      settings: { disableAllHooks: true },
+      settings: { disableAllHooks: true, ...(options.enabledPlugins && { enabledPlugins: options.enabledPlugins }) },
+      ...(options.pluginDir && { extraArgs: { "plugin-dir": options.pluginDir } }),
       persistSession: false,
       tools: [],
       mcpServers: {},

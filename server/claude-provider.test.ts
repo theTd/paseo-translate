@@ -3287,6 +3287,7 @@ describe("translate claude provider extended protocol", () => {
     await Promise.all([
       send({ ...openInput, requestId: "draft", sessionId: "draft" }),
       send({ ...openInput, requestId: "resume", sessionId: "resume", history: "replay",
+        config: { ...openInput.config, env: { ...openInput.config.env, PASEO_WORKSPACE_ID: "workspace" } },
         persistence: { version: 1, data: { claudeSessionId: "cs-resume" } } }),
     ]);
     await send({ ...openInput, requestId: "warm", sessionId: "warm" });
@@ -3296,6 +3297,25 @@ describe("translate claude provider extended protocol", () => {
       expect(events).toContainEqual(expect.objectContaining({ type: "session.commands", sessionId,
         commands: expect.arrayContaining([expect.objectContaining({ name: "review", kind: "skill" })]) }));
     }
+  });
+
+  it("keeps command discovery scoped to the configured Claude plugins", async () => {
+    const { fake, send } = await createHarness();
+    fake.state.supportedCommands = [{ name: "plugin:review" }];
+    for (const pluginDir of ["/plugins/one", "/plugins/two"]) {
+      await send({ ...openInput, requestId: pluginDir, sessionId: pluginDir, config: {
+        ...openInput.config, providerOptions: {
+          extraArgs: { "plugin-dir": pluginDir, "dangerously-skip-permissions": null },
+          settings: { enabledPlugins: { "reviews@examples": true }, disableAllHooks: false },
+        },
+      } });
+    }
+    expect(fake.state.commandProbeOptions.map(({ extraArgs, settings }) => ({ extraArgs, settings }))).toEqual(
+      ["/plugins/one", "/plugins/two"].map((pluginDir) => ({
+        extraArgs: { "plugin-dir": pluginDir },
+        settings: { enabledPlugins: { "reviews@examples": true }, disableAllHooks: true },
+      })),
+    );
   });
 
   it("opens the session with rewind if command discovery exceeds its deadline", async () => {

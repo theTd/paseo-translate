@@ -946,18 +946,24 @@ async function openSession(
     context.emit({ type: "session.persistence", sessionId: session.id, persistence: claudePersistence(session) });
   }
   const executable = values.claudeExecutablePath || resolvePathClaude();
-  const { additionalDirectories } = resolveProviderOptions(session).spread;
+  const { spread, settings } = resolveProviderOptions(session);
+  const enabledPlugins = settings.enabledPlugins;
   const [commands] = await Promise.all([
     context.discoverCommands({
       cwd: session.config.cwd,
       env: omitTranslationBridgeEnv(session.config.env),
       executable,
       model: session.desiredModel,
-      additionalDirectories,
+      additionalDirectories: spread.additionalDirectories,
+      pluginDir: spread.extraArgs?.["plugin-dir"] ?? undefined,
+      enabledPlugins: enabledPlugins && typeof enabledPlugins === "object" && !Array.isArray(enabledPlugins)
+        ? Object.fromEntries(Object.entries(enabledPlugins).filter(([, enabled]) =>
+          typeof enabled === "boolean" || (enabled !== null && typeof enabled === "object")))
+        : undefined,
     }),
     replayHistory(session, input.history, context),
   ]);
-  if (session.closed) return;
+  if (session.closed) throw new Error("Claude session closed while discovering commands");
   context.emit({ type: "session.commands", sessionId: session.id, commands });
   context.emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
   context.emit({

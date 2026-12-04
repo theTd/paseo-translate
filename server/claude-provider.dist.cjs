@@ -55794,6 +55794,7 @@ var PROBE_TIMEOUT_MS = 12e3;
 var EXIT_GRACE_MS = 6e4;
 var CACHE_TTL_MS = 6e4;
 var CACHE_LIMIT = 32;
+var CONCURRENT_PROBES = 4;
 var ROOT_COMMANDS = /* @__PURE__ */ new Set([
   "clear",
   "compact",
@@ -55832,18 +55833,26 @@ function createClaudeCommandDiscovery(queryFactory) {
     const env = { ...process.env, ...options.env };
     delete env.PASEO_AGENT_ID;
     delete env.PASEO_AGENT_CWD;
+    delete env.PASEO_WORKSPACE_ID;
     const key = (0, import_node_crypto5.createHash)("sha256").update(JSON.stringify({
       ...options,
       env: Object.entries(env).sort(([a], [b]) => a.localeCompare(b))
     })).digest("hex");
     const hit = cached2.get(key);
     if (hit && hit.until > Date.now()) return Promise.resolve(hit.commands);
-    cached2.delete(key);
     const existing = pending.get(key);
     if (existing) return existing;
+    const fallback = () => hit && hit.until + CACHE_TTL_MS > Date.now() ? hit.commands : [REWIND];
+    if (pending.size >= CONCURRENT_PROBES) return Promise.resolve(fallback());
     const request = probeCommands(queryFactory, { ...options, env }).then((commands) => {
-      if (commands === null) return [REWIND];
-      if (cached2.size >= CACHE_LIMIT) cached2.delete(cached2.keys().next().value);
+      if (commands === null) {
+        return fallback();
+      }
+      cached2.delete(key);
+      if (cached2.size >= CACHE_LIMIT) {
+        const oldest = cached2.keys().next();
+        if (!oldest.done) cached2.delete(oldest.value);
+      }
       cached2.set(key, { until: Date.now() + CACHE_TTL_MS, commands });
       return commands;
     }).finally(() => pending.delete(key));
@@ -55862,7 +55871,8 @@ async function probeCommands(queryFactory, options) {
       additionalDirectories: options.additionalDirectories,
       pathToClaudeCodeExecutable: options.executable ?? void 0,
       settingSources: ["user", "project", "local"],
-      settings: { disableAllHooks: true },
+      settings: { disableAllHooks: true, ...options.enabledPlugins && { enabledPlugins: options.enabledPlugins } },
+      ...options.pluginDir && { extraArgs: { "plugin-dir": options.pluginDir } },
       persistSession: false,
       tools: [],
       mcpServers: {},
@@ -57204,18 +57214,21 @@ async function openSession(input2, context, capabilities) {
     context.emit({ type: "session.persistence", sessionId: session.id, persistence: claudePersistence(session) });
   }
   const executable = values.claudeExecutablePath || resolvePathClaude();
-  const { additionalDirectories } = resolveProviderOptions(session).spread;
+  const { spread, settings } = resolveProviderOptions(session);
+  const enabledPlugins = settings.enabledPlugins;
   const [commands] = await Promise.all([
     context.discoverCommands({
       cwd: session.config.cwd,
       env: omitTranslationBridgeEnv(session.config.env),
       executable,
       model: session.desiredModel,
-      additionalDirectories
+      additionalDirectories: spread.additionalDirectories,
+      pluginDir: spread.extraArgs?.["plugin-dir"] ?? void 0,
+      enabledPlugins: enabledPlugins && typeof enabledPlugins === "object" && !Array.isArray(enabledPlugins) ? Object.fromEntries(Object.entries(enabledPlugins).filter(([, enabled]) => typeof enabled === "boolean" || enabled !== null && typeof enabled === "object")) : void 0
     }),
     replayHistory(session, input2.history, context)
   ]);
-  if (session.closed) return;
+  if (session.closed) throw new Error("Claude session closed while discovering commands");
   context.emit({ type: "session.commands", sessionId: session.id, commands });
   context.emit({ type: "session.ready", requestId: input2.requestId, sessionId: input2.sessionId });
   context.emit({
