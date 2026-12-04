@@ -50,6 +50,16 @@ export const CLAUDE_MODEL_MANIFEST: readonly ClaudeManifestModel[] = [
     effortLevels: CLAUDE_EFFORT_LEVELS.xhigh,
   },
   {
+    id: "claude-fable-5-2",
+    label: "Fable 5.2",
+    description: "Fable 5.2 · Most powerful model",
+    minimumClaudeCodeVersion: "2.1.321",
+    defaultThinkingOption: "medium",
+    contextWindowMaxTokens: 1_000_000,
+    effortLevels: CLAUDE_EFFORT_LEVELS.xhigh,
+    supportsFastMode: true,
+  },
+  {
     id: "claude-fable-5-1",
     label: "Fable 5.1",
     description: "Fable 5.1 · Most powerful model",
@@ -189,8 +199,4 @@ export function findClaudeModel(modelId: string | null | undefined): ClaudeManif
   const withoutDate = /^(\S+)-\d{8}$/.exec(normalized);
   if (withoutDate !== null) return findClaudeModel(withoutDate[1]);
   return null;
-}
-
-export function claudeModelSupportsFastMode(modelId: string | null | undefined): boolean {
-  return findClaudeModel(modelId)?.supportsFastMode === true;
 }
