@@ -404,6 +404,25 @@ describe("translate service", () => {
     expect(calls).toEqual([{ responses: false }, { responses: true }]);
   });
 
+  it("uses the saved Fast preference for fresh translations and keeps cached results", async () => {
+    const calls: Captured[] = [];
+    let current = values;
+    const translator = createTranslator({
+      loadConfig: async () => current,
+      fetchFn: translatingFetch(calls, (text) => `T:${text}`),
+    });
+    await expect(translator.translate("Hello", "user-to-agent")).resolves.toBe("T:Hello");
+    current = { ...values, endpointFastMode: true };
+    await expect(translator.translate("Hello", "user-to-agent")).resolves.toBe("T:Hello");
+    await expect(translator.translate("Guten Tag", "agent-to-user")).resolves.toBe("T:Guten Tag");
+    current = { ...values, endpointFastMode: false };
+    await expect(translator.translate("Goodbye", "user-to-agent")).resolves.toBe("T:Goodbye");
+    expect(calls).toHaveLength(3);
+    expect(calls[0].body).not.toHaveProperty("service_tier");
+    expect(calls[1].body).toHaveProperty("service_tier", "fast");
+    expect(calls[2].body).not.toHaveProperty("service_tier");
+  });
+
   it("passes blank fragments through without calling the endpoint", async () => {
     const translator = createTranslator({
       loadConfig: async () => values,

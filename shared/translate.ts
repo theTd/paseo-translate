@@ -124,6 +124,8 @@ export const translateSettings = defineSettings({
      * when the endpoint has no /responses route.
      */
     endpointProtocol: z.enum(["responses", "chat-completions"]).default("responses"),
+    /** Opt in to Fast processing. Unset leaves the endpoint's default tier intact. */
+    endpointFastMode: z.boolean().optional(),
     /**
      * Reasoning effort sent with each translation request (OpenAI-compatible).
      * "default" omits the parameter; "none" sends reasoning_effort "none" to

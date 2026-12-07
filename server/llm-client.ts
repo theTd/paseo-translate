@@ -28,6 +28,7 @@ export interface LlmEndpointConfig {
   /** OpenAI-compatible reasoning effort; omit or "default" to send none. */
   reasoningEffort?: string;
   protocol: LlmEndpointProtocol;
+  fastMode?: boolean;
   /**
    * `prompt_cache_key`: an affinity key the endpoint uses to route requests
    * of one conversation to the same prompt cache. Omitted sends nothing, so
@@ -119,11 +120,10 @@ export function createLlmClient(
       timer = setTimeout(() => controller.abort(), config.timeoutMs);
     };
     try {
-      const payload = JSON.stringify(
-        config.protocol === "responses"
-          ? buildResponsesBody(config, messages, stream)
-          : buildChatBody(config, messages, stream),
-      );
+      const body = config.protocol === "responses"
+        ? buildResponsesBody(config, messages, stream)
+        : buildChatBody(config, messages, stream);
+      const payload = JSON.stringify(config.fastMode === true ? { ...body, service_tier: "fast" } : body);
       // Request-size marker: a runaway *input* (an agent pasting a huge tool
       // result into a prompt) is visible here before the endpoint answers, and
       // a normal translation prompt stays far below the first magnitude.

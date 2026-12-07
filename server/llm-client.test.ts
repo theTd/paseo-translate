@@ -61,6 +61,23 @@ function sseData(content: string): string {
 }
 
 describe("translation endpoint client", () => {
+  it.each(["responses", "chat-completions"] as const)("only requests the Fast tier when enabled on %s", async (protocol) => {
+    const calls: CapturedCall[] = [];
+    const reply = protocol === "responses"
+      ? { output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }] }
+      : { choices: [{ message: { content: "ok" } }] };
+    for (const fastMode of [undefined, false, true]) {
+      const client = createLlmClient(
+        { baseUrl: "https://llm.example/v1", apiKey: "", model: "mt", timeoutMs: 5_000, protocol, fastMode },
+        { fetchFn: capturingFetch(calls, () => jsonResponse(reply)) },
+      );
+      await expect(client.complete([{ role: "user", content: "Hello" }])).resolves.toBe("ok");
+    }
+    expect(requestBody(calls[0])).not.toHaveProperty("service_tier");
+    expect(requestBody(calls[1])).not.toHaveProperty("service_tier");
+    expect(requestBody(calls[2])).toHaveProperty("service_tier", "fast");
+  });
+
   it("posts an OpenAI-compatible completion and returns the message text", async () => {
     const calls: CapturedCall[] = [];
     const client = createLlmClient(
