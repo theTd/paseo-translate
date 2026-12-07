@@ -89,6 +89,9 @@ function createFakeFactory() {
       description?: string;
       argumentHint?: string;
     }> | null,
+    commandProbeOptions: [] as Options[],
+    commandProbeHangs: false,
+    commandProbeDelayMs: 0,
     supportedModelsFailures: 0,
     supportedModels: null as
       | Array<{
@@ -107,6 +110,21 @@ function createFakeFactory() {
   };
   let script: PromptScript = async function* () {};
   const factory = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => {
+    if (params.options.strictMcpConfig && params.options.permissionMode === "dontAsk") {
+      state.commandProbeOptions.push(params.options);
+      return {
+        async interrupt() {},
+        async supportedCommands() {
+          if (state.commandProbeDelayMs > 0) {
+            await new Promise<void>((resolve) => setTimeout(resolve, state.commandProbeDelayMs));
+          }
+          if (state.commandProbeHangs) return new Promise<never>(() => {});
+          if (state.supportedCommands === null) throw new Error("command probe failed");
+          return state.supportedCommands;
+        },
+        async *[Symbol.asyncIterator]() { for await (const _ of params.prompt) {} },
+      };
+    }
     state.spawnCount += 1;
     state.options = params.options;
     state.allOptions.push(params.options);
@@ -3227,8 +3245,135 @@ describe("translate claude provider extended protocol", () => {
     await waitFor(events, (event) => event.type === "session.commands" && event.commands.some((command) => command.name === "review"));
     expect(events.filter((event) => event.type === "session.commands").at(-1)).toMatchObject({
       sessionId: "s",
-      commands: expect.arrayContaining([{ name: "review", description: "Review code" }, expect.objectContaining({ name: "rewind" })]),
+      commands: expect.arrayContaining([{ name: "review", description: "Review code", kind: "skill" }, expect.objectContaining({ name: "rewind" })]),
     });
+  });
+
+  it("publishes native command and skill suggestions before the session is ready", async () => {
+    const { fake, events, send } = await createHarness();
+    fake.state.supportedCommands = [
+      { name: "plugin:review", argumentHint: "[file]" },
+      { name: "__remote-workflow" },
+      { name: "compact" },
+      { name: "plugin:review", description: "duplicate" },
+    ];
+    await send(openInput);
+    const ready = events.findIndex((event) => event.type === "session.ready");
+    expect(ready).toBeGreaterThan(0);
+    expect(events.slice(0, ready)).toContainEqual(expect.objectContaining({
+      type: "session.commands",
+      commands: [
+        { name: "compact", description: "", kind: "command" },
+        { name: "plugin:review", description: "", argumentHint: "[file]", kind: "skill" },
+        expect.objectContaining({ name: "rewind" }),
+      ],
+    }));
+    expect(fake.state.spawnCount).toBe(0);
+    expect(fake.state.received).toHaveLength(0);
+    expect(fake.state.commandProbeOptions[0]).toMatchObject({
+      cwd: openInput.config.cwd, persistSession: false, tools: [], mcpServers: {},
+      settings: { disableAllHooks: true },
+    });
+
+    fake.state.supportedCommands = [{ name: "mcp:review" }];
+    fake.use(async function* () { yield resultSuccess("cs-1", "ok"); });
+    await send(promptInput("Hi"));
+    await waitFor(events, (event) => event.type === "session.commands" && event.commands.some((command) => command.name === "mcp:review"));
+    expect(fake.state.spawnCount).toBe(1);
+  });
+
+  it("retries failed discovery and shares successful results across draft and resumed sessions", async () => {
+    const { fake, events, send } = await createHarness();
+    await send(openInput);
+    expect(events).toContainEqual(expect.objectContaining({ type: "session.commands",
+      commands: [expect.objectContaining({ name: "rewind" })] }));
+    fake.state.supportedCommands = [{ name: "review" }];
+    await Promise.all([
+      send({ ...openInput, requestId: "draft", sessionId: "draft" }),
+      send({ ...openInput, requestId: "resume", sessionId: "resume", history: "replay",
+        config: { ...openInput.config, env: { ...openInput.config.env, PASEO_WORKSPACE_ID: "workspace" } },
+        persistence: { version: 1, data: { claudeSessionId: "cs-resume" } } }),
+    ]);
+    await send({ ...openInput, requestId: "warm", sessionId: "warm" });
+    expect(fake.state.commandProbeOptions).toHaveLength(2);
+    expect(fake.state.commandProbeOptions.every((options) => options.resume === undefined)).toBe(true);
+    for (const sessionId of ["draft", "resume", "warm"]) {
+      expect(events).toContainEqual(expect.objectContaining({ type: "session.commands", sessionId,
+        commands: expect.arrayContaining([expect.objectContaining({ name: "review", kind: "skill" })]) }));
+    }
+  });
+
+  it("keeps the discovered commands when the live query returns an empty list", async () => {
+    const { fake, events, send } = await createHarness();
+    fake.state.supportedCommands = [{ name: "review" }];
+    await send(openInput);
+    fake.state.supportedCommands = [];
+    fake.use(async function* () { yield resultSuccess("cs-1", "ok"); });
+    await send(promptInput("Hi"));
+    await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
+    expect(events.filter((event) => event.type === "session.commands").at(-1)).toMatchObject({
+      commands: expect.arrayContaining([expect.objectContaining({ name: "review" })]),
+    });
+  });
+
+  it("keeps command discovery scoped to the configured Claude plugins", async () => {
+    const { fake, send } = await createHarness();
+    fake.state.supportedCommands = [{ name: "plugin:review" }];
+    for (const pluginDir of ["/plugins/one", "/plugins/two"]) {
+      await send({ ...openInput, requestId: pluginDir, sessionId: pluginDir, config: {
+        ...openInput.config, providerOptions: {
+          extraArgs: { "plugin-dir": pluginDir, "dangerously-skip-permissions": null },
+          settings: { enabledPlugins: { "reviews@examples": true }, disableAllHooks: false },
+        },
+      } });
+    }
+    expect(fake.state.commandProbeOptions.map(({ extraArgs, settings }) => ({ extraArgs, settings }))).toEqual(
+      ["/plugins/one", "/plugins/two"].map((pluginDir) => ({
+        extraArgs: { "plugin-dir": pluginDir },
+        settings: { enabledPlugins: { "reviews@examples": true }, disableAllHooks: true },
+      })),
+    );
+  });
+
+  it("opens the session with rewind if command discovery exceeds its deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fake, events, send } = await createHarness();
+      fake.state.commandProbeHangs = true;
+      const opened = send(openInput);
+      await vi.advanceTimersByTimeAsync(12_000);
+      await opened;
+      expect(events).toContainEqual(expect.objectContaining({ type: "session.commands",
+        commands: [expect.objectContaining({ name: "rewind" })] }));
+      expect(events).toContainEqual(expect.objectContaining({ type: "session.ready" }));
+      expect(fake.state.spawnCount).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits for a temporary query to exit before probing another directory", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fake, events, send } = await createHarness();
+      fake.state.commandProbeDelayMs = 9_000;
+      fake.state.supportedCommands = [{ name: "review" }];
+      const opens = Array.from({ length: 5 }, (_, index) => send({
+        ...openInput, sessionId: `session-${index}`, requestId: `open-${index}`,
+        config: { ...openInput.config, cwd: `/repo-${index}` },
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.state.commandProbeOptions).toHaveLength(4);
+      expect(events.some((event) => event.type === "session.ready")).toBe(false);
+      await vi.advanceTimersByTimeAsync(18_000);
+
+      await Promise.all(opens);
+      expect(fake.state.commandProbeOptions).toHaveLength(5);
+      expect(events.filter((event) => event.type === "session.commands" &&
+        event.commands.some((command) => command.name === "review"))).toHaveLength(5);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("rewinds files from a replayed user message revertToken", async () => {
