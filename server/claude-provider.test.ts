@@ -5,6 +5,7 @@ import * as pathP from "node:path";
 import { claudeProjectDir as claudeProjectDirOf } from "./claude-project-dir";
 import { describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
+import { resolveSettings } from "@anthropic-ai/claude-agent-sdk";
 import type { Options, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
   PROVIDER_CAPABILITIES,
@@ -15,6 +16,7 @@ import {
   createTranslateClaudeProvider,
   resetCatalogModelsCacheForTests,
   type CatalogProbeTiming,
+  type ModelInfoLike,
 } from "./claude-provider";
 import { ClaudeForkCoordinator } from "./claude-fork-coordinator";
 import { EMIT_BATCH_SIZE } from "./provider-emit-pacing";
@@ -28,6 +30,11 @@ import {
   unwrapTranslationInput,
   type TranslateSettingsValues,
 } from "../shared/translate";
+
+vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@anthropic-ai/claude-agent-sdk")>(),
+  resolveSettings: vi.fn(async () => ({ effective: {}, provenance: {}, sources: [] })),
+}));
 
 const values: TranslateSettingsValues = {
   endpointBaseUrl: "https://llm.example/v1",
@@ -97,18 +104,10 @@ function createFakeFactory() {
     commandProbeHangs: false,
     commandProbeDelayMs: 0,
     supportedModelsFailures: 0,
-    supportedModels: null as
-      | Array<{
-          value: string;
-          resolvedModel?: string;
-          displayName?: string;
-          description?: string;
-          supportsFastMode?: boolean;
-          supportsEffort?: boolean;
-          supportedEffortLevels?: string[];
-          supportsAdaptiveThinking?: boolean;
-        }>
-      | null,
+    supportedModels: null as ModelInfoLike[] | null,
+    supportedModelsCalls: [] as Options[],
+    onSupportedModels: undefined as ((options: Options) => Promise<readonly ModelInfoLike[]>) | undefined,
+    drainedModelProbes: [] as Options[],
     rewindFilesCalls: [] as Array<{ userMessageId: string; dryRun?: boolean }>,
     rewindFilesResult: { canRewind: true, filesChanged: ["a.txt"], insertions: 2, deletions: 1 } as
       | { canRewind: boolean; error?: string; filesChanged?: string[]; insertions?: number; deletions?: number }
@@ -170,6 +169,7 @@ function createFakeFactory() {
           aborted.then(() => "aborted" as const),
         ]);
         if (next === "aborted" || next.done) {
+          if (next !== "aborted" && params.options.strictMcpConfig) state.drainedModelProbes.push(params.options);
           finished = true;
           return { done: true as const, value: undefined };
         }
@@ -187,6 +187,8 @@ function createFakeFactory() {
         return undefined;
       },
       async supportedModels() {
+        state.supportedModelsCalls.push(params.options);
+        if (state.onSupportedModels) return state.onSupportedModels(params.options);
         if (state.supportedModelsFailures > 0) {
           state.supportedModelsFailures -= 1;
           throw new Error("model probe failed");
@@ -1078,8 +1080,7 @@ describe("translate claude provider", () => {
     ]);
     expect(opus.thinkingOptions?.find((option) => option.id === "xhigh")?.label).toBe("Extra high");
     expect(models.find((model) => model.id === "claude-haiku-4-5")?.thinkingOptions?.map((option) => option.id)).toEqual(["default"]);
-    // The probe query is discarded immediately.
-    expect(fake.state.options?.abortController?.signal.aborted).toBe(true);
+    expect(fake.state.options?.abortController?.signal.aborted).toBe(false);
   });
 
   it("retries a failed model probe instead of caching a degraded list", async () => {
@@ -1100,6 +1101,172 @@ describe("translate claude provider", () => {
     const catalogEvent = events.find((event) => event.type === "catalog");
     if (catalogEvent?.type !== "catalog") throw new Error("catalog event missing");
     expect(catalogEvent.catalog.models.map((model) => model.id)).toContain("claude-squad-only");
+  });
+
+  it("shares a successful default model probe across concurrent and subsequent opens and drains it without aborting", async () => {
+    const { fake, events, send, registration } = await createHarness();
+    const model = { value: "default", resolvedModel: "claude-opus-5-5", supportsFastMode: true };
+    let finish!: (models: ModelInfoLike[]) => void;
+    const models = new Promise<ModelInfoLike[]>((resolve) => { finish = resolve; });
+    fake.state.onSupportedModels = () => models;
+    const open = (sessionId: string, env = {}) => send({ ...openInput, requestId: `open-${sessionId}`, sessionId,
+      config: { ...openInput.config, model: "default", env: { ...env, [TRANSLATE_AGENT_ID_ENV]: sessionId } } });
+    const concurrent = Promise.all([open("first"), open("second")]);
+    try {
+      await vi.waitFor(() => expect(fake.state.supportedModelsCalls).toHaveLength(1));
+      finish([model]);
+      await concurrent;
+      await open("warm");
+      expect(fake.state.supportedModelsCalls).toHaveLength(1);
+      const [probe] = fake.state.supportedModelsCalls;
+      expect(probe.abortController?.signal.aborted).toBe(false);
+      expect(fake.state.drainedModelProbes).toEqual([probe]);
+      expect(events.filter((event) => event.type === "session.config")).toHaveLength(3);
+      for (const event of events.filter((event) => event.type === "session.config")) {
+        expect(event.config.controls).toEqual(expect.arrayContaining([expect.objectContaining({ key: "fast_mode" })]));
+      }
+      await open("isolated", { ANTHROPIC_MODEL: "another-account-model" });
+      expect(fake.state.supportedModelsCalls).toHaveLength(2);
+    } finally {
+      finish([model]);
+      await concurrent;
+      await registration.close();
+    }
+  });
+
+  it("reuses a compatible workspace catalog probe for the draft model", async () => {
+    const { fake, events, send, registration } = await createHarness();
+    try {
+      fake.state.supportedModels = [{ value: "custom", resolvedModel: "claude-opus-5-5", supportsFastMode: true }];
+      await send({ type: "catalog", requestId: "workspace-models", cwd: openInput.config.cwd });
+      await send({ ...openInput, config: { ...openInput.config, model: "custom" } });
+      expect(fake.state.supportedModelsCalls).toHaveLength(1);
+      expect(events.findLast((event) => event.type === "session.config")?.config.controls)
+        .toEqual(expect.arrayContaining([expect.objectContaining({ key: "fast_mode" })]));
+    } finally { await registration.close(); }
+  });
+
+  it("aborts a timed-out session model probe and retries instead of caching the failure or an empty list", async () => {
+    vi.useFakeTimers();
+    const { fake, events, send, registration } = await createHarness();
+    try {
+      const open = (sessionId: string) => send({ ...openInput, requestId: `open-${sessionId}`, sessionId,
+        config: { ...openInput.config, model: "default" } });
+      fake.state.onSupportedModels = () => new Promise<never>(() => {});
+      const timedOut = open("timeout");
+      await vi.advanceTimersByTimeAsync(0);
+      const [probe] = fake.state.supportedModelsCalls;
+      expect(probe.abortController?.signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await timedOut;
+      expect(probe.abortController?.signal.aborted).toBe(true);
+      expect(events).toContainEqual(expect.objectContaining({ type: "session.ready", sessionId: "timeout" }));
+
+      fake.state.onSupportedModels = undefined;
+      fake.state.supportedModels = [];
+      await open("empty");
+      fake.state.supportedModels = [{ value: "default", resolvedModel: "claude-opus-5-5", supportsFastMode: true }];
+      await open("recovered");
+      expect(fake.state.supportedModelsCalls).toHaveLength(3);
+      expect(fake.state.supportedModelsCalls[1].abortController?.signal.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      await registration.close();
+    }
+  });
+
+  it.each(["model probe", "settings", "command discovery"] as const)("closes an opening session waiting on %s", async (stage) => {
+    vi.useFakeTimers();
+    const { fake, events, send, registration } = await createHarness();
+    const waitForever = () => new Promise<never>(() => {});
+    try {
+      if (stage === "model probe") fake.state.onSupportedModels = waitForever;
+      if (stage === "settings") vi.mocked(resolveSettings).mockImplementationOnce(waitForever);
+      if (stage === "command discovery") fake.state.commandProbeHangs = true;
+      const opened = send({ ...openInput, config: { ...openInput.config,
+        model: stage === "model probe" ? "default" : "claude-opus-5-5" } });
+      await vi.advanceTimersByTimeAsync(0);
+      if (stage === "model probe") expect(fake.state.supportedModelsCalls).toHaveLength(1);
+      if (stage === "command discovery") expect(fake.state.commandProbeOptions).toHaveLength(1);
+      await send({ type: "session.close", requestId: "close-opening", sessionId: openInput.sessionId });
+      await vi.advanceTimersByTimeAsync(12_000);
+      await opened;
+      const types = events.map((event) => event.type);
+      // Only discovery runs after `session.opened`; the model probe and
+      // settings phases are still pre-registration.
+      expect(types.includes("session.opened")).toBe(stage === "command discovery");
+      expect(types).toContain("session.closed");
+      expect(events.find((event) => event.type === "request.failed")).toMatchObject({
+        requestId: openInput.requestId,
+      });
+      // Nothing may be published after the close, and no turn may survive it.
+      expect(types).not.toContain("session.commands");
+      expect(types).not.toContain("session.config");
+      expect(types).not.toContain("session.ready");
+      await expect(send(promptInput("Closed session"))).rejects.toThrow("Unknown session");
+      fake.state.commandProbeHangs = false;
+      await send(openInput);
+      expect(events).toContainEqual(expect.objectContaining({ type: "session.ready", sessionId: openInput.sessionId }));
+    } finally {
+      vi.useRealTimers();
+      await registration.close();
+    }
+  });
+
+  it("finishes an open promptly when the session closes during command discovery", async () => {
+    vi.useFakeTimers();
+    const { fake, events, send, registration } = await createHarness();
+    try {
+      fake.state.commandProbeHangs = true;
+      const opened = send(openInput);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(events).toContainEqual(expect.objectContaining({ type: "session.opened", sessionId: "s" }));
+      expect(fake.state.commandProbeOptions).toHaveLength(1);
+
+      const closed = send({ type: "session.close", requestId: "close-probe", sessionId: "s" });
+      // No timer advance: the open must not wait out the probe's 12s deadline.
+      await closed;
+      await opened;
+      expect(events.some((event) => event.type === "session.ready")).toBe(false);
+      expect(events).toContainEqual(expect.objectContaining({ type: "session.closed", sessionId: "s" }));
+      expect(events.find((event) => event.type === "request.failed")).toMatchObject({
+        requestId: openInput.requestId,
+      });
+    } finally {
+      fake.state.commandProbeHangs = false;
+      vi.useRealTimers();
+      await registration.close();
+    }
+  });
+
+  it("fails soft when inherited settings hang during open and feature reset", async () => {
+    vi.useFakeTimers();
+    const { events, send, registration } = await createHarness();
+    const hang = () => new Promise<never>(() => {});
+    try {
+      vi.mocked(resolveSettings).mockImplementationOnce(hang);
+      const opened = send({ ...openInput, config: { ...openInput.config, model: "claude-opus-5-5",
+        providerOptions: { fast_mode: false, settings: { fastMode: true } } } });
+      await vi.advanceTimersByTimeAsync(2_499);
+      expect(events).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      await opened;
+      expect(events).toContainEqual(expect.objectContaining({ type: "session.ready" }));
+      expect(events.findLast((event) => event.type === "session.config")?.config.providerOptions)
+        .toMatchObject({ fast_mode: false });
+
+      vi.mocked(resolveSettings).mockImplementationOnce(hang);
+      const reset = send({ type: "session.configure", requestId: "reset-fast", sessionId: openInput.sessionId,
+        changes: { providerOptions: { fast_mode: null } } });
+      await vi.advanceTimersByTimeAsync(2_500);
+      await reset;
+      expect(events.at(-1)).toMatchObject({ type: "request.completed", requestId: "reset-fast" });
+      expect(events.findLast((event) => event.type === "session.config")?.config.providerOptions)
+        .toMatchObject({ fast_mode: true, translateClaudeInheritedOptions: { fast_mode: true } });
+    } finally {
+      vi.useRealTimers();
+      await registration.close();
+    }
   });
 
   it("reuses the last good model list when every probe attempt fails", async () => {
@@ -2424,7 +2591,7 @@ describe("translate claude provider extended protocol", () => {
       events,
       (event) =>
         event.type === "session.config" &&
-        event.config.settings[0]?.id === "fast_mode" &&
+        event.config.settings?.[0]?.id === "fast_mode" &&
         event.config.settings[0]?.value === true,
     );
     expect(events.filter((event) => event.type === "session.config").pop()).toMatchObject({
@@ -2628,6 +2795,73 @@ describe("translate claude provider extended protocol", () => {
     }
   });
 
+  it.each(["timeout", "failure", "empty"] as const)("backs off live model discovery after %s", async (result) => {
+    vi.useFakeTimers();
+    const { fake, events, send, registration } = await createHarness();
+    try {
+      await send({ ...openInput, config: { ...openInput.config, model: "claude-opus-5-5" } });
+      fake.state.onSupportedModels = async () => {
+        if (result === "timeout") return new Promise<never>(() => {});
+        if (result === "failure") throw new Error("model discovery failed");
+        return [];
+      };
+      fake.use(async function* () { yield claudeTurnInit(); yield resultSuccess("cs-1", "ok"); });
+      const first = send(promptInput("First prompt"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.state.supportedModelsCalls).toHaveLength(1);
+      if (result === "timeout") await vi.advanceTimersByTimeAsync(3_000);
+      await first;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.state.supportedModelsCalls).toHaveLength(1);
+      expect(events.filter((event) => event.type === "session.turn" && event.state === "completed")).toHaveLength(1);
+
+      const second = send(promptInput("Second prompt", "m-second"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.state.supportedModelsCalls).toHaveLength(1);
+      expect(events.filter((event) => event.type === "session.turn" && event.state === "completed")).toHaveLength(2);
+      await second;
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      fake.state.onSupportedModels = undefined;
+      fake.state.supportedModels = [{ value: "claude-opus-5-5" }];
+      const third = send(promptInput("Retry after cooldown", "m-third"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.state.supportedModelsCalls).toHaveLength(2);
+      await third;
+    } finally {
+      vi.useRealTimers();
+      await registration.close();
+    }
+  });
+
+  it("replaces a query whose capability-driven flag update hangs and sends the turn with the selected flags", async () => {
+    vi.useFakeTimers();
+    const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
+    try {
+      await send({ ...openInput, config: { ...openInput.config, model: "fable", providerOptions: { fast_mode: true } } });
+      fake.state.supportedModels = [{ value: "fable", resolvedModel: "claude-fable-5-2", supportsFastMode: true }];
+      fake.state.onApplyFlagSettings = () => new Promise<never>(() => {});
+      fake.use(async function* () { yield resultSuccess("cs-1", "ok"); });
+      const prompt = send(promptInput("Apply Fast and start"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.state.applyFlagSettingsCalls).toEqual([{ fastMode: true }]);
+      const stalled = fake.state.options;
+      expect(fake.state.received).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await prompt;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stalled?.abortController?.signal.aborted).toBe(true);
+      expect(fake.state.options?.settings).toMatchObject({ fastMode: true });
+      expect(fake.state.received).toHaveLength(1);
+      expect(events).toContainEqual(expect.objectContaining({ type: "session.turn", state: "completed" }));
+      expect(events.findLast((event) => event.type === "session.config")?.config.providerOptions)
+        .toMatchObject({ fast_mode: true });
+    } finally {
+      vi.useRealTimers();
+      await registration.close();
+    }
+  });
+
   it.each(["at startup", "during the session"])("applies explicit Off %s even if model capabilities are unknown", async (when) => {
     const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
     const off = { fast_mode: false, ultracode: false };
@@ -2792,6 +3026,32 @@ describe("translate claude provider extended protocol", () => {
     } finally { await registration.close(); }
   });
 
+  it("rejects unknown live provider options before applying any of the requested changes", async () => {
+    const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
+    try {
+      await send({ ...openInput, config: { ...openInput.config, model: "claude-opus-5-5", mode: "acceptEdits",
+        providerOptions: { fast_mode: true, ultracode: false } } });
+      fake.use(async function* () { yield resultSuccess("cs-1", "ok"); });
+      await send(promptInput("Start the live query"));
+      await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
+      const before = events.findLast((event) => event.type === "session.config")?.config;
+
+      await send({ type: "session.configure", requestId: "unknown-option", sessionId: openInput.sessionId,
+        changes: { model: "claude-sonnet-4-6", mode: "plan",
+          providerOptions: { fast_mode: false, ultracode: true, unknown_option: true } } });
+
+      expect(events.at(-1)).toMatchObject({ type: "request.failed", requestId: "unknown-option",
+        error: { message: "Unsupported Claude provider option: unknown_option" } });
+      const after = events.findLast((event) => event.type === "session.config")?.config;
+      expect(after).toEqual(before);
+      expect(after).toMatchObject({ model: "claude-opus-5-5", mode: "acceptEdits",
+        providerOptions: { fast_mode: true, ultracode: false } });
+      expect(fake.state.setModelCalls).toEqual([]);
+      expect(fake.state.setPermissionModeCalls).toEqual([]);
+      expect(fake.state.applyFlagSettingsCalls).toEqual([]);
+    } finally { await registration.close(); }
+  });
+
   it("restores committed options before the next turn when updating Fast and Ultracode fails", async () => {
     const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
     try {
@@ -2810,6 +3070,37 @@ describe("translate claude provider extended protocol", () => {
       expect(fake.state.spawnCount).toBe(before + 1);
       expect(fake.state.options?.settings ?? {}).not.toHaveProperty("fastMode");
       expect(fake.state.options?.settings ?? {}).not.toHaveProperty("ultracode");
+    } finally { await registration.close(); }
+  });
+
+  it("times out a wedged live feature update, closes the query and releases the config lock", async () => {
+    const { fake, events, send, registration } = await createHarness({ claudeVersion: "2.1.322" });
+    try {
+      await send({ ...openInput, config: { ...openInput.config, model: "claude-opus-5-5" } });
+      fake.use(async function* () { yield resultSuccess("cs-1", "ok"); });
+      await send(promptInput("Open a live query"));
+      await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
+      const spawned = fake.state.spawnCount;
+
+      fake.state.onApplyFlagSettings = () => new Promise<never>(() => {});
+      await send({ type: "session.configure", requestId: "wedged-flags", sessionId: "s",
+        changes: { settings: { fast_mode: true, ultracode: true } } });
+      expect(events.find((event) => event.type === "request.failed" && event.requestId === "wedged-flags"))
+        .toMatchObject({ error: { message: "Claude feature update timed out" } });
+      // Nothing uncommitted is published as the session's config.
+      expect(events.findLast((event) => event.type === "session.config")?.config.providerOptions)
+        .not.toMatchObject({ fast_mode: true, ultracode: true });
+
+      // The wedged query was closed and the exclusive config lock released:
+      // a later configure and the next turn both proceed instead of hanging.
+      fake.state.onApplyFlagSettings = undefined;
+      await send({ type: "session.configure", requestId: "after-wedge", sessionId: "s",
+        changes: { settings: { fast_mode: false } } });
+      expect(events).toContainEqual(expect.objectContaining({
+        type: "request.completed", requestId: "after-wedge",
+      }));
+      await send(promptInput("Again", "m-after-wedge"));
+      expect(fake.state.spawnCount).toBe(spawned + 1);
     } finally { await registration.close(); }
   });
 
@@ -2909,7 +3200,7 @@ describe("translate claude provider extended protocol", () => {
       });
 
       await send({ type: "session.configure", requestId: "disable-features", sessionId: "s",
-        changes: { providerOptions: { fast_mode: false, ultracode: false } } as Extract<ProviderInput, { type: "session.configure" }>["changes"] });
+        changes: { providerOptions: { fast_mode: false, ultracode: false } } });
       expect(fake.state.applyFlagSettingsCalls).toContainEqual({ fastMode: false, ultracode: false });
       await send({ type: "session.configure", requestId: "inherit-features", sessionId: "s",
         changes: { settings: { fast_mode: null, ultracode: null } } });
@@ -2927,9 +3218,7 @@ describe("translate claude provider extended protocol", () => {
     try {
       const config = { ...openInput.config, model: "claude-opus-5-5" };
       await initial.send({ ...openInput, config: { ...config, providerOptions: { settings: { fastMode: true, ultracode: true } } } });
-      const published = initial.events.findLast((event) => event.type === "session.config")?.config as
-        | { providerOptions?: Record<string, unknown> }
-        | undefined;
+      const published = initial.events.findLast((event) => event.type === "session.config")?.config;
       expect(published?.providerOptions).toMatchObject({ fast_mode: true, ultracode: true });
 
       await restored.send({ ...openInput, config: {
@@ -3874,6 +4163,9 @@ describe("translate claude provider extended protocol", () => {
     await send(openInput);
     const ready = events.findIndex((event) => event.type === "session.ready");
     expect(ready).toBeGreaterThan(0);
+    expect(events.slice(0, ready + 1).map((event) => event.type)).toEqual([
+      "session.opened", "session.commands", "session.config", "session.ready",
+    ]);
     expect(events.slice(0, ready)).toContainEqual(expect.objectContaining({
       type: "session.commands",
       commands: [

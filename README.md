@@ -164,7 +164,7 @@ cannot reject them.
 
 ## Install
 
-Requires Paseo >= 0.8.0 with plugins enabled (`pluginsEnabled: true` in the
+Requires Paseo >= 0.17.0 with plugins enabled (`pluginsEnabled: true` in the
 daemon config, then `paseo reload`). Plugins are trusted, unsandboxed code; the
 provider spawns the inner agent command you configure. The API key is stored in
 host-scoped plugin settings on the daemon machine.
@@ -179,6 +179,10 @@ Then open the plugin's **Translate** settings screen in the app and configure:
 - **Endpoint protocol** — **Responses** (`/v1/responses`, the default; the
   current OpenAI API) or **Chat Completions** (`/v1/chat/completions`, the
   lowest common denominator). Switch if your gateway has no Responses route
+- **API Fast** (`endpointFastMode`) is off by default. Enable it for OpenAI or
+  compatible endpoints that support `service_tier: "fast"`. The plugin sends
+  that field on Responses and Chat Completions requests when enabled.
+  Gateways that lack support may return HTTP 400, which the plugin surfaces.
 - **Reasoning effort** — thinking depth sent with each translation request (Default/minimal/low/medium/high; Default omits the parameter). Low or minimal keeps prompt translation fast since it sits on the fail-closed path of every turn
 - **Your language** and **Agent language** — e.g. `en` and `de`
 - **Inner agent command** — the ACP-speaking command to wrap for **Translate (ACP)**. The settings screen lists the daemon's providers and fills the command automatically where an ACP mode is verified: custom `extends: "acp"` providers use the command configured on the daemon, and CLIs shipping an ACP subcommand (`copilot --acp`, `cursor-agent acp`, `omp acp`, `opencode acp`) use their configured override or the built-in default. Claude Code and Codex still appear as ACP adapter presets (`cmd /c npx …` on Windows) for the ACP wrapper; prefer the direct **Translate (Claude Code)** / **Translate (Codex)** providers when you want native protocol support. Providers marked unknown may still ship an ACP mode the picker cannot detect — if the CLI has one, enter it manually (arguments are split on spaces; on Windows avoid `.cmd` shims or prefix them with `cmd /c`).
@@ -296,7 +300,7 @@ the app after each turn.
   are opened through Paseo's session list or the fork operation's retry, and
   excluded from generic Claude session import to prevent duplicate writers.
   Forking uses the installed Paseo CLI against the
-  daemon's home and requires Paseo 0.11.2 or newer; no daemon patch is needed.
+  daemon's home and works with the Paseo version required above.
 - Root turns follow Claude's main-session lifecycle like the native provider:
   background child output and job heartbeats keep their timelines updating
   without opening a root turn. When Claude wakes to process a result, its
@@ -308,8 +312,11 @@ the app after each turn.
 - Session identity, runtime model and mode are captured from Claude init/status
   events, so a first-turn crash can resume the session. Rejected live settings
   changes report failure rather than claiming they were applied. Thinking
-  changes take effect on the next query; Max uses the SDK session effort and
-  supported models offer Off and Ultra Code.
+  changes take effect on the next query: options follow the model's effort
+  levels, including Off where the model allows it and Max through the SDK
+  session effort. Models that report Fast support also get a **Fast** control,
+  and Claude Code 2.1.284 and newer gets an independent **Ultra Code** toggle
+  next to Extra high, where older CLIs keep it as a reasoning option instead.
 - Text and thinking stream incrementally in root and child panes. Child panes
   include observed model/effort and final token usage; live usage uses the host
   usage events. Completed workflows show their bounded result-file output.
@@ -324,11 +331,12 @@ the app after each turn.
   never goes through prompt translation or the model. Without a UUID it tries the newest
   available user checkpoints. Archive/unarchive stay capability-gated off; the daemon handles their absence
   gracefully. The default catalog entry uses the CLI's default model.
-- The `/` menu loads Claude commands and skills before the first message in
-  drafts and restored sessions. The first lookup can take a few seconds.
-  MCP-provided commands are discovered after the real session starts. If the
-  first lookup times out, Paseo may cache the fallback `/rewind` list until the
-  menu query refreshes.
+- The `/` menu loads Claude commands and skills in drafts and restored
+  sessions as soon as the session opens, in parallel with the history replay,
+  so a slow lookup no longer delays the session itself. The first lookup can
+  take a few seconds. MCP-provided commands are discovered after the real
+  session starts. If the first lookup times out, Paseo may cache the fallback
+  `/rewind` list until the menu query refreshes.
 
 ## Direct Codex provider
 

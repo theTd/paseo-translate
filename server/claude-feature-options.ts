@@ -3,6 +3,9 @@ import { join, resolve } from "node:path";
 import { resolveSettings } from "@anthropic-ai/claude-agent-sdk";
 import type { ProviderSessionConfig } from "@getpaseo/plugin/server/provider";
 import { resolveClaudeConfigDir } from "./claude-project-dir";
+import { withTimeout } from "./with-timeout";
+
+const SETTINGS_TIMEOUT_MS = 2_500;
 
 export const CLAUDE_FEATURE_KEYS = ["fast_mode", "ultracode"] as const;
 export type ClaudeFeatureKey = (typeof CLAUDE_FEATURE_KEYS)[number];
@@ -78,11 +81,12 @@ export async function loadInheritedClaudeFeatures(
   // The SDK resolves project, local and managed settings without changing the
   // daemon environment. Supply the user layer separately for a custom home.
   const [user, resolved] = await Promise.all([
-    customUserSettings ? readUserFeatures(launchConfigDir) : {},
-    resolveSettings({
+    customUserSettings ? withTimeout(readUserFeatures(launchConfigDir), SETTINGS_TIMEOUT_MS,
+      "Claude user settings timed out").catch(() => ({})) : {},
+    withTimeout(resolveSettings({
       cwd: config.cwd,
       ...(customUserSettings ? { settingSources: ["project", "local"] } : {}),
-    }).catch(() => undefined),
+    }), SETTINGS_TIMEOUT_MS, "Claude settings resolution timed out").catch(() => undefined),
   ]);
   const sdk = readSdkFeatures(resolved?.effective);
   const inherited = { ...user, ...sdk, ...inline };

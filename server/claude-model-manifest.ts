@@ -1,4 +1,4 @@
-/** Curated capabilities and availability rules aligned with Paseo 0.11.2. */
+/** Curated capabilities and availability rules aligned with Paseo >= 0.17.0 (plugin SDK 0.20.1). */
 type ClaudeEffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface ClaudeManifestModel {

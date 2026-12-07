@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { PluginRpcContract } from "@getpaseo/plugin";
-import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { ZodType } from "zod";
 import { createProvidersHandler } from "./server/providers";
 import { createTranslateProvider } from "./server/provider";
 // Pre-bundled: keeps the claude-agent-sdk (and its defensive type fallbacks)
@@ -67,10 +67,7 @@ function handleTraced<InputSchema extends ZodType, OutputSchema extends ZodType>
   server: PluginServerContext,
   step: StepTracer,
   contract: PluginRpcContract<InputSchema, OutputSchema>,
-  handler: (
-    input: ZodOutput<InputSchema>,
-    context: PluginHandlerContext,
-  ) => ZodInput<OutputSchema> | Promise<ZodInput<OutputSchema>>,
+  handler: Parameters<typeof server.handle<InputSchema, OutputSchema>>[1],
 ): void {
   server.handle(contract, async (input, context) => {
     const done = step.start(`rpc.${contract.name}`);

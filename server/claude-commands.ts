@@ -17,16 +17,14 @@ const ROOT_COMMANDS = new Set([
   "init", "loop", "schedule", "usage",
 ]);
 
-// Older Paseo SDK types omit kind. Newer hosts read it, while older hosts ignore it.
-type ComposerCommand = ProviderCommand & { kind: "command" | "skill" };
-const REWIND: ComposerCommand = {
+const REWIND: ProviderCommand = {
   name: "rewind",
   description: "Rewind tracked files to a previous user message",
   argumentHint: "[user_message_uuid]",
   kind: "command",
 };
 
-export function normalizeClaudeCommands(commands: readonly CommandInfoLike[]): ComposerCommand[] {
+export function normalizeClaudeCommands(commands: readonly CommandInfoLike[]): ProviderCommand[] {
   const seen = new Map([[REWIND.name, REWIND]]);
   for (const command of commands) {
     if (!command || typeof command.name !== "string" || !command.name ||
@@ -53,8 +51,8 @@ interface CommandProbeOptions {
 }
 
 export function createClaudeCommandDiscovery(queryFactory: ClaudeQueryFactory) {
-  const cached = new Map<string, { until: number; commands: ComposerCommand[] }>();
-  const pending = new Map<string, Promise<ComposerCommand[]>>();
+  const cached = new Map<string, { until: number; commands: ProviderCommand[] }>();
+  const pending = new Map<string, Promise<ProviderCommand[]>>();
   const running = new Set<Promise<void>>();
 
   async function runProbe(options: CommandProbeOptions) {
@@ -66,7 +64,7 @@ export function createClaudeCommandDiscovery(queryFactory: ClaudeQueryFactory) {
     return probeCommands(queryFactory, options, running);
   }
 
-  return (options: CommandProbeOptions): Promise<ComposerCommand[]> => {
+  return (options: CommandProbeOptions): Promise<ProviderCommand[]> => {
     const env = { ...process.env, ...options.env };
     delete env.PASEO_AGENT_ID;
     delete env.PASEO_AGENT_CWD;

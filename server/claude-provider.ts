@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -13,7 +13,9 @@ import type {
 import {
   negotiateProviderCapabilities,
   requireProviderCapabilities,
+  type ProviderCommand,
   type ProviderConfigChanges,
+  type ProviderConfigState,
   type ProviderConnection,
   type ProviderEvent,
   type ProviderInput,
@@ -89,6 +91,7 @@ import {
 } from "../shared/translate";
 import { createStepTracer } from "./memory-probe";
 import { createClaudeHiddenTranslationBackendFactory } from "./claude-translation-backend";
+import { withTimeout } from "./with-timeout";
 
 const streamStep = createStepTracer();
 
@@ -162,6 +165,15 @@ const DEFAULT_CATALOG_PROBE_TIMING: CatalogProbeTiming = {
   attemptTimeoutsMs: [10_000, 20_000, 30_000],
   retryDelaysMs: [2_000, 5_000],
 };
+const MODEL_DISCOVERY_TIMEOUT_MS = 3_000;
+const MODEL_DISCOVERY_TTL_MS = 60_000;
+const MODEL_PROBE_CACHE_LIMIT = 32;
+const MODEL_PROBE_EXIT_GRACE_MS = 60_000;
+/**
+ * Every live SDK control call waits on the CLI. Bounding them keeps the
+ * per-session `configUpdates` lock from being held forever by a wedged query.
+ */
+const CONFIG_CONTROL_TIMEOUT_MS = 3_000;
 
 const CAPABILITIES = [
   "prompt.message",
@@ -298,7 +310,7 @@ interface ClaudeSession {
   /** Missing entries are still unknown, even if the session already has a query. */
   featureSupport: ClaudeFeatureValues;
   sdkModels: ClaudeDiscoveredModel[];
-  refreshModelCapabilities: boolean;
+  refreshModelCapabilitiesAt: number;
   independentUltracode: boolean;
   toolNames: Map<string, string>;
   toolInputs: Map<string, unknown>;
@@ -369,7 +381,7 @@ export function createTranslateClaudeProvider(deps: ClaudeProviderDeps): Provide
       const session = sessions.get(sessionKey);
       if (session === undefined) throw new Error("Claude translation session is not open");
       const values = session.config;
-      const providerOptions = resolveProviderOptions(session);
+      const providerOptions = resolveProviderOptions(session.config);
       const options: Options = {
         cwd: values.cwd,
         env: { ...process.env, ...omitTranslationBridgeEnv(values.env) },
@@ -399,6 +411,9 @@ export function createTranslateClaudeProvider(deps: ClaudeProviderDeps): Provide
   const versionCache = new Map<string | null, { until: number; value: Promise<string | undefined> }>();
   const context: DispatchContext = {
     sessions,
+    openingSessions: new Map(),
+    modelProbeCache: new Map(),
+    pendingModelProbes: new Map(),
     translator,
     queryFactory,
     discoverCommands: createClaudeCommandDiscovery(queryFactory),
@@ -455,6 +470,7 @@ export function createTranslateClaudeProvider(deps: ClaudeProviderDeps): Provide
         capabilities,
         async send(input) {
           if (connectionClosed) throw new Error("Translate Claude provider connection is closed");
+          if (input.type === "session.close") context.openingSessions.get(input.sessionId)?.abort();
           const session = "sessionId" in input ? sessions.get(input.sessionId) : undefined;
           if (session && deps.forkCoordinator && input.type !== "session.prompt" && input.type !== "session.interrupt" && input.type !== "session.permission") {
             await deps.forkCoordinator.exclusive(session.contextKey, () => dispatch(input, context, capabilities));
@@ -467,6 +483,7 @@ export function createTranslateClaudeProvider(deps: ClaudeProviderDeps): Provide
         async close() {
           if (connectionClosed) return;
           connectionClosed = true;
+          for (const opening of context.openingSessions.values()) opening.abort();
           for (const session of sessions.values()) session.cacheUnregister?.();
           for (const session of sessions.values()) {
             const close = async () => {
@@ -495,6 +512,9 @@ interface DispatchContext {
   hiddenBackends: Map<string, import("./translation-backend").TranslationBackend>;
   unregisterForks: Map<string, () => void>;
   sessions: Map<string, ClaudeSession>;
+  openingSessions: Map<string, AbortController>;
+  modelProbeCache: Map<string, { until: number; models: ClaudeDiscoveredModel[] }>;
+  pendingModelProbes: Map<string, Promise<ProbeAttempt>>;
   translator: ReturnType<typeof createTranslator>;
   queryFactory: ClaudeQueryFactory;
   discoverCommands: ReturnType<typeof createClaudeCommandDiscovery>;
@@ -514,14 +534,28 @@ async function dispatch(
 ): Promise<void> {
   switch (input.type) {
     case "catalog": {
-      const catalog = await probeCatalog(context);
+      const catalog = await probeCatalog(context, input.cwd);
       context.emit({ type: "catalog", requestId: input.requestId, catalog });
       return;
     }
-    case "session.open":
+    case "session.open": {
       requireProviderCapabilities(capabilities, input);
-      await openSession(input, context, capabilities);
+      if (context.sessions.has(input.sessionId) || context.openingSessions.has(input.sessionId)) {
+        throw new Error(`Session already exists: ${input.sessionId}`);
+      }
+      const opening = new AbortController();
+      context.openingSessions.set(input.sessionId, opening);
+      try {
+        await openSession(input, context, capabilities, opening.signal);
+      } catch (error) {
+        if (!opening.signal.aborted) throw error;
+        context.emit({ type: "request.failed", requestId: input.requestId,
+          error: { message: "Claude session closed while opening" } });
+      } finally {
+        context.openingSessions.delete(input.sessionId);
+      }
       return;
+    }
     case "session.prompt":
       requireProviderCapabilities(capabilities, input);
       await promptSession(input, context);
@@ -554,7 +588,6 @@ async function dispatch(
       requireProviderCapabilities(capabilities, input);
       const session = context.sessions.get(input.sessionId);
       if (session === undefined) throw new Error(`Unknown session: ${input.sessionId}`);
-      context.cacheCoordinator?.invalidate(session.contextKey);
       try { await applyConfigChanges(session, input.changes, context); }
       catch (error) {
         context.emit({ type: "session.config", sessionId: session.id, config: configStateFor(session) });
@@ -774,10 +807,11 @@ async function openSession(
   input: Extract<ProviderInput, { type: "session.open" }>,
   context: DispatchContext,
   capabilities: readonly string[],
+  signal: AbortSignal,
 ): Promise<void> {
-  if (context.sessions.has(input.sessionId)) {
-    throw new Error(`Session already exists: ${input.sessionId}`);
-  }
+  const checkOpen = () => {
+    if (signal.aborted) throw new Error("Claude session closed while opening");
+  };
   const storedConfigDir = readStoredConfigDir(input.persistence);
   const importConfig = readStoredForkConfiguration(input.persistence);
   if (storedConfigDir || importConfig) {
@@ -795,6 +829,7 @@ async function openSession(
   // setting, then CLAUDE_CONFIG_DIR, then ~/.claude. Persisting the resolved
   // value makes the session self-describing across daemon restarts.
   const values = await context.loadValues();
+  checkOpen();
   const configuredConfigDir = resolveConfiguredClaudeConfigDir(values.claudeConfigDir);
   const declaredConfigDir = (input.config.env["CLAUDE_CONFIG_DIR"] ?? "").trim();
   const storedSessionId = readStoredSessionId(input.persistence);
@@ -807,6 +842,7 @@ async function openSession(
     const located = await findClaudeTranscriptConfigDir(input.config.cwd, storedSessionId, [
       effectiveConfigDir, configuredConfigDir, resolveClaudeConfigDir(), path.join(homedir(), ".claude"),
     ]);
+    checkOpen();
     // Adopt only a genuinely different directory. A match that resolves to
     // the declared path keeps it verbatim (a relative CLAUDE_CONFIG_DIR is
     // legal), so an already-correct install sees no change at all.
@@ -825,9 +861,10 @@ async function openSession(
         translatedSystemPrompt = await context.translator.translate(
           input.config.systemPrompt,
           "user-to-agent",
-          { contextKey, priority: true },
+          { contextKey, priority: true, signal },
         );
       } catch (error) {
+        checkOpen();
         context.emit({
           type: "request.failed",
           requestId: input.requestId,
@@ -841,6 +878,7 @@ async function openSession(
       translatedSystemPrompt = input.config.systemPrompt;
     }
   }
+  checkOpen();
   const executable = values.claudeExecutablePath || resolvePathClaude();
   const [version, sdkModels, inheritedFeatures] = await Promise.all([
     context.resolveVersion(executable).catch(() => undefined),
@@ -851,6 +889,7 @@ async function openSession(
       : [],
     loadInheritedClaudeFeatures(input.config),
   ]);
+  checkOpen();
   const selectedModel = resolveClaudeModelCapabilities(input.config.model, sdkModels);
   const independentUltracode = supportsIndependentClaudeUltracode(version);
   const featureSupport = claudeFeatureSupport(selectedModel, independentUltracode);
@@ -890,7 +929,7 @@ async function openSession(
     detached: false,
     featureSupport,
     sdkModels,
-    refreshModelCapabilities: true,
+    refreshModelCapabilitiesAt: 0,
     independentUltracode,
     toolNames: new Map(),
     toolInputs: new Map(),
@@ -910,6 +949,22 @@ async function openSession(
     supportsSubsessions: capabilities.includes("session.subsession"),
     commandsPublished: false,
   };
+  const { spread, settings } = resolveProviderOptions(session.config);
+  const enabledPlugins = settings.enabledPlugins;
+  // Building the probe request is cheap; the probe itself starts only after
+  // `session.opened`, in parallel with the history replay.
+  const discoverCommands = () => context.discoverCommands({
+    cwd: session.config.cwd,
+    env: omitTranslationBridgeEnv(session.config.env),
+    executable,
+    model: session.desiredModel,
+    additionalDirectories: spread.additionalDirectories,
+    pluginDir: spread.extraArgs?.["plugin-dir"] ?? undefined,
+    enabledPlugins: enabledPlugins && typeof enabledPlugins === "object" && !Array.isArray(enabledPlugins)
+      ? Object.fromEntries(Object.entries(enabledPlugins).filter(([, enabled]) =>
+        typeof enabled === "boolean" || (enabled !== null && typeof enabled === "object")))
+      : undefined,
+  });
   session.subagents = new ClaudeSubagentTracker(
     session.id,
     session.config.cwd,
@@ -988,32 +1043,26 @@ async function openSession(
     title: input.config.title,
     cwd: input.config.cwd,
   });
+  checkOpen();
   // A resume normally keeps the stored handle as-is; report the corrected
   // directory explicitly so later opens do not depend on the old setting or
   // on the directory a wrapper has already migrated away from.
   if (configDirChanged && session.claudeSessionId !== null) {
     context.emit({ type: "session.persistence", sessionId: session.id, persistence: claudePersistence(session) });
   }
-  const { spread, settings } = resolveProviderOptions(session);
-  const enabledPlugins = settings.enabledPlugins;
   const [commands] = await Promise.all([
-    context.discoverCommands({
-      cwd: session.config.cwd,
-      env: omitTranslationBridgeEnv(session.config.env),
-      executable,
-      model: session.desiredModel,
-      additionalDirectories: spread.additionalDirectories,
-      pluginDir: spread.extraArgs?.["plugin-dir"] ?? undefined,
-      enabledPlugins: enabledPlugins && typeof enabledPlugins === "object" && !Array.isArray(enabledPlugins)
-        ? Object.fromEntries(Object.entries(enabledPlugins).filter(([, enabled]) =>
-          typeof enabled === "boolean" || (enabled !== null && typeof enabled === "object")))
-        : undefined,
-    }),
-    replayHistory(session, input.history, context),
+    // Discovery is a spawned CLI probe of up to 12 s + 12 s; replaying history
+    // waits on transcript I/O. They are independent, so the app gets the
+    // session as soon as one finishes rather than after both add up.
+    untilSessionClose(discoverCommands(), session),
+    replayHistory(session, input.history, context, signal),
   ]);
-  if (session.closed) throw new Error("Claude session closed while discovering commands");
+  if (session.closed || session.abort.signal.aborted || signal.aborted) {
+    // A close during discovery or replay must not publish anything after
+    // `session.closed`, and must never leave a zombie session behind.
+    throw new Error("Claude session closed while opening");
+  }
   context.emit({ type: "session.commands", sessionId: session.id, commands });
-  // Paseo reads the draft's controls as soon as the session is ready.
   context.emit({
     type: "session.config",
     sessionId: input.sessionId,
@@ -1022,13 +1071,44 @@ async function openSession(
   context.emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
   // The ring denominator is known from the model manifest before any turn:
   // emit it so the app can render a ratio as soon as used tokens arrive.
-  if (session.contextWindowMaxTokens !== null) {
+  if (!signal.aborted && session.contextWindowMaxTokens !== null) {
     context.emit({
       type: "session.usage",
       sessionId: input.sessionId,
       usage: { contextWindowMaxTokens: session.contextWindowMaxTokens },
     });
   }
+}
+
+/**
+ * Settles `promise` with the session's close instead of the work's own
+ * deadlines: a `session.close` that lands while command discovery is still
+ * probing answers immediately rather than waiting up to 12 s + 12 s. The work
+ * behind the promise keeps running to its natural end on its own and its
+ * result is dropped, so the probe's timing is unchanged for every other caller.
+ */
+function untilSessionClose<T>(promise: Promise<T>, session: ClaudeSession): Promise<T> {
+  const signal = session.abort.signal;
+  const closedError = () => new Error("Claude session closed while opening");
+  // The probe cannot be canceled; observing its outcome keeps a late rejection
+  // from surfacing as an unhandled rejection once the close wins the race.
+  const discard = () => { promise.catch(() => undefined); };
+  if (session.closed || signal.aborted) {
+    discard();
+    return Promise.reject(closedError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener("abort", onAbort);
+      discard();
+      reject(closedError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => { signal.removeEventListener("abort", onAbort); resolve(value); },
+      (error) => { signal.removeEventListener("abort", onAbort); reject(error); },
+    );
+  });
 }
 
 /**
@@ -1073,28 +1153,32 @@ async function replayHistory(
   session: ClaudeSession,
   history: "replay" | "skip",
   context: DispatchContext,
+  signal?: AbortSignal,
 ): Promise<void> {
-  if (history !== "replay" || session.claudeSessionId === null || session.closed) return;
+  const shouldStop = () => session.closed || signal?.aborted === true;
+  if (history !== "replay" || session.claudeSessionId === null || shouldStop()) return;
   const restore = await buildReplayRestore(context, session.contextKey);
+  if (shouldStop()) return;
   const replay = await readClaudeReplay(session.config.cwd, session.claudeSessionId, restore, session.config.env["CLAUDE_CONFIG_DIR"]);
-  const pacer = createEmitPacer({ shouldStop: () => session.closed });
+  const pacer = createEmitPacer({ shouldStop });
   const emit = async (event: ProviderEvent): Promise<void> => {
+    if (shouldStop()) return;
     context.emit(event);
     await pacer.afterEmit();
   };
   for (const item of replay.rootItems) {
-    if (session.closed) return;
+    if (shouldStop()) return;
     if (item.type === "user_message" && typeof item.revertToken === "string") session.rewindUserMessageIds.push(item.revertToken);
     await emit(replayTimelineEvent(session.id, item));
   }
   for (const child of orderReplayedChildren(replay.children)) {
-    if (session.closed) return;
+    if (shouldStop()) return;
     if (!session.supportsSubsessions) {
       // Same degradation as the live tracker: no child sessions, child
       // content flattened into the parent timeline (see
       // flattenSubagentItemForParent).
       for (const item of child.items) {
-        if (session.closed) return;
+        if (shouldStop()) return;
         await emit(replayTimelineEvent(session.id, {
           ...flattenSubagentItemForParent(child.title ?? "Subagent", item), timestamp: item.timestamp,
         }));
@@ -1124,7 +1208,7 @@ async function replayHistory(
     });
     await emit({ type: "session.turn", sessionId: providerId, turnId, state: "started" });
     for (const item of child.items) {
-      if (session.closed) return;
+      if (shouldStop()) return;
       await emit(replayTimelineEvent(providerId, item));
     }
     if (child.totalTokens !== undefined) {
@@ -1233,7 +1317,7 @@ async function buildReplayRestore(
   };
 }
 
-function configStateFor(session: ClaudeSession) {
+function configStateFor(session: ClaudeSession): ProviderConfigState {
   const model = session.runtimeModel ?? session.desiredModel;
   const requestedFast = session.featureOverrides.fast_mode ?? session.inheritedFeatures.fast_mode;
   let fastDescription = "Lower latency responses at higher token cost";
@@ -1261,7 +1345,7 @@ function configStateFor(session: ClaudeSession) {
       } as const] : []),
   ];
   const providerOptions = presentClaudeFeatures(session.featureOverrides, session.inheritedFeatures);
-  // Paseo before 0.15 reads settings. Newer versions use controls and providerOptions.
+  // Mirror the controls for consumers of the legacy settings field.
   const settings: ProviderSetting[] = controls.map(({ type, key, label, description }) => ({
     type, id: key, label, description, value: providerOptions[key] ?? false,
   }));
@@ -1763,7 +1847,7 @@ async function prepareClaudeQuery(session: ClaudeSession, context: DispatchConte
     values.claudeExecutablePath.length > 0 ? values.claudeExecutablePath : resolvePathClaude();
   const permissionMode = session.desiredMode ?? "default";
   assertClaudeMode(permissionMode, { ...process.env, ...session.config.env });
-  const providerOptions = resolveProviderOptions(session);
+  const providerOptions = resolveProviderOptions(session.config);
   validateThinking(session.desiredThinking, session.desiredModel,
     resolveClaudeModelCapabilities(session.desiredModel, session.sdkModels));
   const thinking = thinkingStartOptions(session.desiredThinking);
@@ -1849,7 +1933,7 @@ async function prepareClaudeQuery(session: ClaudeSession, context: DispatchConte
   const query = context.queryFactory({ prompt: session.sink.iterable, options });
   session.query = query;
   session.pump = pumpQuery(session, query, context);
-  session.refreshModelCapabilities = true;
+  session.refreshModelCapabilitiesAt = 0;
   await refreshClaudeModelCapabilities(session, query, context);
 }
 
@@ -1908,17 +1992,17 @@ function toolPolicyAllowedTools(toolPolicy: ProviderSessionConfig["toolPolicy"])
  * SDK option fragments. Fail-soft on every malformed field: a bad option
  * degrades to "not applied" instead of breaking the session.
  */
-function resolveProviderOptions(session: ClaudeSession): {
+function resolveProviderOptions(config: ProviderSessionConfig): {
   spread: Pick<Options, "allowedTools" | "disallowedTools" | "sandbox" | "additionalDirectories" | "extraArgs">;
   settings: Record<string, unknown>;
 } {
-  const allowedTools = toolPolicyAllowedTools(session.config.toolPolicy);
+  const allowedTools = toolPolicyAllowedTools(config.toolPolicy);
   const disallowedTools: string[] = [];
   const additionalDirectories: string[] = [];
   const settings: Record<string, unknown> = {};
   let sandbox: unknown;
   const extraArgs: Record<string, string | null> = {};
-  const raw = session.config.providerOptions;
+  const raw = config.providerOptions;
   if (typeof raw === "object" && raw !== null) {
     for (const key of ["allowedTools", "disallowedTools", "additionalDirectories"] as const) {
       const list = (raw as Record<string, unknown>)[key];
@@ -2028,7 +2112,7 @@ function validateThinking(
 /** Validate the whole request before applying it to the live query. */
 function applyConfigChanges(
   session: ClaudeSession,
-  changes: ProviderConfigChanges & { providerOptions?: ProviderConfigChanges["settings"] },
+  changes: ProviderConfigChanges,
   context: DispatchContext,
 ): Promise<void> {
   return context.configUpdates.exclusive(session.id, () => configureClaudeSession(session, changes, context));
@@ -2036,9 +2120,14 @@ function applyConfigChanges(
 
 async function configureClaudeSession(
   session: ClaudeSession,
-  changes: ProviderConfigChanges & { providerOptions?: ProviderConfigChanges["settings"] },
+  changes: ProviderConfigChanges,
   context: DispatchContext,
 ): Promise<void> {
+  for (const key of Object.keys(changes.providerOptions ?? {})) {
+    if (!CLAUDE_FEATURE_KEYS.some((supported) => supported === key)) {
+      throw new Error(`Unsupported Claude provider option: ${key}`);
+    }
+  }
   const changeModel = Object.hasOwn(changes, "model");
   const nextModel = changeModel ? readConfigured(changes.model ?? undefined) : session.desiredModel;
   const changeThinking = Object.hasOwn(changes, "thinkingOption");
@@ -2095,14 +2184,23 @@ async function configureClaudeSession(
 
   const query = session.query;
   const flags = claudeFeatureChanges(session.featureOverrides, session.featureSupport, overrides, support);
+  context.cacheCoordinator?.invalidate(session.contextKey);
   if (query) {
     const changeFlags = Object.keys(flags).length > 0;
     if (changeModel && !query.setModel) throw new Error("Claude does not support live model changes");
     if (mode !== undefined && !query.setPermissionMode) throw new Error("Claude does not support live permission-mode changes");
     if (changeFlags && !query.applyFlagSettings) throw new Error("Claude does not support live Fast or Ultracode changes");
     try {
-      if (changeModel) await query.setModel!(nextModel ?? undefined);
-      if (changeFlags) await query.applyFlagSettings!(flags);
+      // Each call is bounded: a wedged SDK request must release the config lock
+      // instead of deadlocking every later configure or turn on this session.
+      if (changeModel) {
+        await withTimeout(query.setModel!(nextModel ?? undefined), CONFIG_CONTROL_TIMEOUT_MS,
+          "Claude model update timed out");
+      }
+      if (changeFlags) {
+        await withTimeout(query.applyFlagSettings!(flags), CONFIG_CONTROL_TIMEOUT_MS,
+          "Claude feature update timed out");
+      }
       if (mode !== undefined) await changeClaudePermissionMode(session, query, mode, context);
     } catch (error) {
       // A rejected call can leave the model or feature flags partially applied.
@@ -2119,7 +2217,7 @@ async function configureClaudeSession(
     session.runtimeModel = null;
     session.sdkModels = sdkModels;
     session.featureSupport = support;
-    session.refreshModelCapabilities = true;
+    session.refreshModelCapabilitiesAt = 0;
     session.contextWindowMaxTokens = selected?.contextWindowMaxTokens ?? null;
     session.fastRuntime = undefined;
   }
@@ -2143,7 +2241,8 @@ async function changeClaudePermissionMode(
   const previousMode = session.desiredMode ?? "default";
   const previousPlanResumeMode = session.planResumeMode;
   try {
-    await query.setPermissionMode!(mode);
+    await withTimeout(query.setPermissionMode!(mode), CONFIG_CONTROL_TIMEOUT_MS,
+      "Claude permission-mode update timed out");
   } catch (error) {
     if (session.query === query) {
       try {
@@ -2220,29 +2319,27 @@ function claudeFeatureChanges(
 async function discoverQueryModels(query: ClaudeQueryHandle): Promise<ClaudeDiscoveredModel[] | undefined> {
   if (!query.supportedModels) return undefined;
   try {
-    const infos = await withTimeout(query.supportedModels(), 3_000, "Claude model discovery timed out");
+    const infos = await withTimeout(query.supportedModels(), MODEL_DISCOVERY_TIMEOUT_MS, "Claude model discovery timed out");
     return infos.length > 0 ? infos.map(modelInfoToProviderModel) : undefined;
   } catch { return undefined; }
 }
 
-/** Reuse the current SDK process. Query discovery can fail and will retry next turn. */
+/** Keep using the current SDK process and back off when its model list is unavailable. */
 async function refreshClaudeModelCapabilities(
   session: ClaudeSession,
   query: ClaudeQueryHandle,
   context: DispatchContext,
 ): Promise<void> {
-  if (!session.refreshModelCapabilities) return;
+  if (Date.now() < session.refreshModelCapabilitiesAt) return;
   const model = session.desiredModel;
   const discovered = await discoverQueryModels(query);
   if (session.query !== query || session.closed || session.desiredModel !== model) return;
   const sdkModels = discovered ?? session.sdkModels;
   const selected = resolveClaudeModelCapabilities(model, sdkModels)
     ?? (session.runtimeModel === null ? null : resolveClaudeModelCapabilities(session.runtimeModel, sdkModels));
-  const retryDiscovery = discovered === undefined && query.supportedModels !== undefined;
-  if (!selected) {
-    session.refreshModelCapabilities = retryDiscovery;
-    return;
-  }
+  session.refreshModelCapabilitiesAt = discovered === undefined && query.supportedModels !== undefined
+    ? Date.now() + MODEL_DISCOVERY_TTL_MS : Infinity;
+  if (!selected) return;
 
   const support = claudeFeatureSupport(selected, session.independentUltracode);
   const overrides = { ...session.featureOverrides };
@@ -2251,7 +2348,7 @@ async function refreshClaudeModelCapabilities(
   let needsRestart = thinking !== session.desiredThinking;
   if (!needsRestart && Object.keys(flags).length > 0) {
     if (query.applyFlagSettings) {
-      try { await query.applyFlagSettings(flags); }
+      try { await withTimeout(query.applyFlagSettings(flags), CONFIG_CONTROL_TIMEOUT_MS, "Claude feature update timed out"); }
       catch { needsRestart = true; }
     } else needsRestart = true;
   }
@@ -2264,27 +2361,78 @@ async function refreshClaudeModelCapabilities(
   session.desiredThinking = thinking;
   session.queryRestartNeeded ||= needsRestart;
   session.contextWindowMaxTokens = selected.contextWindowMaxTokens ?? session.contextWindowMaxTokens;
-  session.refreshModelCapabilities = retryDiscovery;
   if (changed) context.emit({ type: "session.config", sessionId: session.id, config: configStateFor(session) });
 }
 
 /** Last catalog mapped from the CLI; reused for session.config states. */
 let catalogModelsCache: ProviderModel[] | null = null;
 
+type ModelProbeOptions = Pick<Options, "cwd" | "env" | "settingSources" | "additionalDirectories" | "extraArgs">
+  & { settings?: Extract<Options["settings"], object> };
+
+function modelProbeKey(executable: string | null, options: ModelProbeOptions): string {
+  return createHash("sha256").update(JSON.stringify({ executable, ...options,
+    env: Object.entries(options.env ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+    settings: options.settings && { ...options.settings,
+      env: Object.entries(options.settings.env ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+    },
+  })).digest("hex");
+}
+
+function rememberModelProbe(context: DispatchContext, key: string, models: ClaudeDiscoveredModel[]): void {
+  const cache = context.modelProbeCache;
+  cache.delete(key);
+  const oldest = cache.keys().next();
+  if (cache.size >= MODEL_PROBE_CACHE_LIMIT && !oldest.done) cache.delete(oldest.value);
+  cache.set(key, { until: Date.now() + MODEL_DISCOVERY_TTL_MS, models });
+}
+
+function startModelProbe(
+  context: DispatchContext,
+  key: string,
+  executable: string | null,
+  options: ModelProbeOptions,
+  timeoutMs: number,
+): Promise<ProbeAttempt> {
+  const pending = probeModelsOnce(context, executable, options, timeoutMs).then((attempt) => {
+    if (attempt.kind === "ok") rememberModelProbe(context, key, attempt.models);
+    return attempt;
+  }).finally(() => context.pendingModelProbes.delete(key));
+  context.pendingModelProbes.set(key, pending);
+  return pending;
+}
+
+function workspaceModelProbeOptions(cwd: string, sessionEnv: Readonly<Record<string, string>>): ModelProbeOptions {
+  const env = { ...process.env, ...omitTranslationBridgeEnv(sessionEnv) };
+  delete env.PASEO_AGENT_CWD;
+  delete env.PASEO_WORKSPACE_ID;
+  return { cwd, env, settingSources: ["user", "project", "local"] };
+}
+
 async function probeSessionModels(
   config: ProviderSessionConfig,
   context: DispatchContext,
   executable: string | null,
 ): Promise<ClaudeDiscoveredModel[]> {
-  const env = { ...process.env, ...omitTranslationBridgeEnv(config.env) };
-  const sdkSettings = config.providerOptions?.settings as Extract<Options["settings"], object> | undefined;
-  const attempt = await probeModelsOnce(context, executable, {
-    cwd: config.cwd, env, settingSources: ["user", "project", "local"],
-    ...(sdkSettings?.env ? { settings: { env: sdkSettings.env } } : {}),
-  }, 3_000);
-  if (attempt.kind === "ok") return attempt.models;
+  const { spread, settings } = resolveProviderOptions(config);
+  const { env: settingsEnv, model } = settings as Extract<Options["settings"], object>;
+  const pluginDir = spread.extraArgs?.["plugin-dir"];
+  const options: ModelProbeOptions = {
+    ...workspaceModelProbeOptions(config.cwd, config.env),
+    additionalDirectories: spread.additionalDirectories,
+    ...(pluginDir ? { extraArgs: { "plugin-dir": pluginDir } } : {}),
+    ...(settingsEnv || model ? { settings: { env: settingsEnv, model } } : {}),
+  };
+  const key = modelProbeKey(executable, options);
+  const cached = context.modelProbeCache.get(key);
+  if (cached && Date.now() < cached.until) return cached.models;
+  const pending = context.pendingModelProbes.get(key);
+  const attempt = pending
+    ? await withTimeout(pending, MODEL_DISCOVERY_TIMEOUT_MS, "Claude model discovery timed out").catch(() => undefined)
+    : await startModelProbe(context, key, executable, options, MODEL_DISCOVERY_TIMEOUT_MS);
+  if (attempt?.kind === "ok") return attempt.models;
   // Older wrappers can declare a concrete alias without exposing model discovery.
-  const override = sdkSettings?.env?.ANTHROPIC_DEFAULT_FABLE_MODEL ?? env.ANTHROPIC_DEFAULT_FABLE_MODEL;
+  const override = settingsEnv?.ANTHROPIC_DEFAULT_FABLE_MODEL ?? options.env?.ANTHROPIC_DEFAULT_FABLE_MODEL;
   return typeof override === "string" && override.trim() && config.model === "fable"
     ? [{ id: "fable", label: "Fable", resolvedModel: override.trim() }]
     : [];
@@ -2299,12 +2447,12 @@ export function resetCatalogModelsCacheForTests(): void {
  * Probes the CLI for its real model list (same data the native provider
  * surface shows) through a throwaway query, then discards the process.
  */
-async function probeCatalog(context: DispatchContext): Promise<{
+async function probeCatalog(context: DispatchContext, cwd?: string): Promise<{
   models: ProviderModel[];
   modes: ProviderMode[];
   defaultMode: string;
 }> {
-  const models = await probeModels(context);
+  const models = await probeModels(context, cwd);
   return { models, ...claudeModeCatalog(process.env) };
 }
 
@@ -2321,49 +2469,54 @@ type ProbeAttempt =
  * never erase model choices, and the daemon caches whatever catalog it gets
  * until a forced refresh.
  */
-async function probeModels(context: DispatchContext): Promise<ProviderModel[]> {
+async function probeModels(context: DispatchContext, cwd?: string): Promise<ProviderModel[]> {
   const values = await context.loadValues();
   const executable =
     values.claudeExecutablePath.length > 0 ? values.claudeExecutablePath : resolvePathClaude();
   const version = context.resolveVersion(executable).catch(() => undefined);
   const configDir = resolveConfiguredClaudeConfigDir(values.claudeConfigDir);
+  const options: ModelProbeOptions = cwd ? workspaceModelProbeOptions(cwd, { CLAUDE_CONFIG_DIR: configDir }) : {
+    cwd: process.env.USERPROFILE ?? process.env.HOME ?? process.cwd(),
+    env: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
+    settingSources: ["user"],
+  };
+  const key = modelProbeKey(executable, options);
   const { attemptTimeoutsMs, retryDelaysMs } = context.catalogProbeTiming;
   const attempts = Math.max(1, attemptTimeoutsMs.length);
   let failed = false;
   for (let index = 0; index < attempts; index += 1) {
     if (index > 0) await sleep(retryDelaysMs[index - 1] ?? retryDelaysMs.at(-1) ?? 0);
     const timeoutMs = attemptTimeoutsMs[index] ?? attemptTimeoutsMs.at(-1) ?? 10_000;
-    const attempt = await probeModelsOnce(context, executable, {
-      cwd: process.env.USERPROFILE ?? process.env.HOME ?? process.cwd(),
-      env: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
-      settingSources: ["user"],
-    }, timeoutMs);
+    const attempt = await (context.pendingModelProbes.get(key) ?? startModelProbe(context, key, executable, options, timeoutMs));
     // A CLI without the model surface will not grow one between attempts.
     if (attempt.kind === "unsupported") break;
     if (attempt.kind === "ok") {
       if (index > 0) {
         console.warn(`[translate-claude] model probe succeeded on attempt ${index + 1}/${attempts}`);
       }
-      return rememberCatalog(await completeClaudeCatalog(attempt.models, configDir, await version));
+      const catalog = await completeClaudeCatalog(attempt.models, configDir, await version);
+      return cwd ? catalog : rememberCatalog(catalog);
     }
     failed = true;
     console.warn(
       `[translate-claude] model probe attempt ${index + 1}/${attempts} failed: ${attempt.reason}`,
     );
   }
-  if (failed && catalogModelsCache !== null) {
+  if (failed && !cwd && catalogModelsCache !== null) {
     console.warn("[translate-claude] model probe failed on every attempt; reusing the last good model list");
     return catalogModelsCache;
   }
   // Curated plus configured models, exactly what a CLI without model
   // discovery shows.
-  return rememberCatalog(await completeClaudeCatalog([], configDir, await version));
+  const lastGood = failed ? context.modelProbeCache.get(key)?.models : undefined;
+  const catalog = await completeClaudeCatalog(lastGood ?? [], configDir, await version);
+  return cwd ? catalog : rememberCatalog(catalog);
 }
 
 async function probeModelsOnce(
   context: DispatchContext,
   executable: string | null,
-  options: Pick<Options, "cwd" | "env" | "settingSources"> & { settings?: Extract<Options["settings"], object> },
+  options: ModelProbeOptions,
   timeoutMs: number,
 ): Promise<ProbeAttempt> {
   const abort = new AbortController();
@@ -2375,6 +2528,17 @@ async function probeModelsOnce(
       settings: { ...options.settings, disableAllHooks: true },
       ...(executable !== null ? { pathToClaudeCodeExecutable: executable } : {}),
     } });
+    // End input after discovery and let the CLI exit naturally so it can
+    // finish writing any refreshed credentials. A stuck exit has a grace period.
+    const exitTimer = setTimeout(() => {
+      try { query.close?.(); } catch { /* Best-effort cleanup. */ }
+    }, timeoutMs + MODEL_PROBE_EXIT_GRACE_MS);
+    exitTimer.unref();
+    void (async () => {
+      try { for await (const _ of query) { /* Drain the temporary query. */ } }
+      catch { /* The control request reports discovery errors. */ }
+      finally { clearTimeout(exitTimer); }
+    })();
     if (!query.supportedModels) return { kind: "unsupported" };
     const infos = await withTimeout(
       query.supportedModels(),
@@ -2385,10 +2549,10 @@ async function probeModelsOnce(
     if (models.length === 0) return { kind: "failed", reason: "the CLI reported no models" };
     return { kind: "ok", models };
   } catch (error) {
+    abort.abort();
     return { kind: "failed", reason: describe(error) };
   } finally {
     sink.close();
-    abort.abort();
   }
 }
 
@@ -2444,19 +2608,6 @@ function labelForEffort(level: string): string {
   return level === "xhigh" ? "Extra high" : level === "max" ? "Max" : level[0].toUpperCase() + level.slice(1);
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), timeoutMs) as unknown as NodeJS.Timeout;
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
 
 interface CanUseToolOptions {
   signal: AbortSignal;
@@ -3000,7 +3151,7 @@ function handleSdkMessage(
       if (session.runtimeModel !== message.model) {
         if (session.runtimeModel !== null) session.cacheInvalidate?.();
         session.fastRuntime = undefined;
-        session.refreshModelCapabilities = true;
+        if (session.refreshModelCapabilitiesAt === Infinity) session.refreshModelCapabilitiesAt = 0;
       }
       session.runtimeModel = message.model;
       session.contextWindowMaxTokens = findClaudeModel(message.model)?.contextWindowMaxTokens ?? session.contextWindowMaxTokens;
