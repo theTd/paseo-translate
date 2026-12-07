@@ -13,6 +13,7 @@ import type {
 import {
   negotiateProviderCapabilities,
   requireProviderCapabilities,
+  type ProviderConfigChanges,
   type ProviderConnection,
   type ProviderEvent,
   type ProviderInput,
@@ -26,8 +27,23 @@ import {
   type ProviderUsage,
 } from "@getpaseo/plugin/server/provider";
 import { createTranslator, type TranslatorDeps } from "./translate";
-import { completeClaudeCatalog } from "./claude-model-catalog";
-import { claudeModelSupportsFastMode, findClaudeModel } from "./claude-model-manifest";
+import {
+  completeClaudeCatalog,
+  parseClaudeCodeVersion,
+  resolveClaudeModelCapabilities,
+  supportsIndependentClaudeUltracode,
+  type ClaudeDiscoveredModel,
+} from "./claude-model-catalog";
+import { findClaudeModel } from "./claude-model-manifest";
+import {
+  CLAUDE_FEATURE_KEYS,
+  loadInheritedClaudeFeatures,
+  presentClaudeFeatures,
+  readClaudeFeatureOverrides,
+  serializeClaudeFeatureOverrides,
+  type ClaudeFeatureKey,
+  type ClaudeFeatureValues,
+} from "./claude-feature-options";
 import { translateSessionTitlesForDisplay } from "./session-titles";
 import { listClaudeTranscriptSummaries, markManagedClaudeFork } from "./claude-sessions";
 import { forkSession as sdkForkSession } from "./claude-rewind";
@@ -103,8 +119,10 @@ export interface ClaudeQueryHandle {
 /** Subset of the SDK's ModelInfo used for the dynamic catalog. */
 export interface ModelInfoLike {
   value: string;
+  resolvedModel?: string;
   displayName?: string;
   description?: string;
+  supportsFastMode?: boolean;
   supportsEffort?: boolean;
   supportedEffortLevels?: readonly string[];
   supportsAdaptiveThinking?: boolean;
@@ -277,8 +295,11 @@ interface ClaudeSession {
   closed: boolean;
   /** Set while the live query is being swapped out (rewind); the pump then settles silently. */
   detached: boolean;
-  /** Fast toggle availability: the desired model (or manifest default) allows it. */
-  fastModeSupported: boolean;
+  /** Missing entries are still unknown, even if the session already has a query. */
+  featureSupport: ClaudeFeatureValues;
+  sdkModels: ClaudeDiscoveredModel[];
+  refreshModelCapabilities: boolean;
+  independentUltracode: boolean;
   toolNames: Map<string, string>;
   toolInputs: Map<string, unknown>;
   /**
@@ -291,8 +312,9 @@ interface ClaudeSession {
   contextUsage: { usedTokens: number } | null;
   /** Ring denominator: manifest value at open, updated from `modelUsage`. */
   contextWindowMaxTokens: number | null;
-  /** Fast-mode toggle; only offered for models whose manifest row allows it. */
-  fastMode: boolean;
+  featureOverrides: ClaudeFeatureValues;
+  inheritedFeatures: ClaudeFeatureValues;
+  fastRuntime?: { state?: "on" | "off" | "cooldown"; reason?: string };
   /** Deduplicates the loading compaction card the CLI repeats every 30s. */
   compactionMarkerOpen: boolean;
   /** Mode to return to after a plan is approved (mirrors the native provider). */
@@ -373,16 +395,23 @@ export function createTranslateClaudeProvider(deps: ClaudeProviderDeps): Provide
     },
   } });
   const unregisterForks = new Map<string, () => void>();
+  // The installed binary can change, so keep one short-lived probe per path.
+  const versionCache = new Map<string | null, { until: number; value: Promise<string | undefined> }>();
   const context: DispatchContext = {
     sessions,
     translator,
     queryFactory,
     discoverCommands: createClaudeCommandDiscovery(queryFactory),
+    configUpdates: new ClaudeForkCoordinator(),
     catalogProbeTiming: deps.catalogProbeTiming ?? DEFAULT_CATALOG_PROBE_TIMING,
-    resolveVersion: deps.resolveVersion ?? (async (executable) => {
-      try {
-        return (await execCommand(executable ?? "claude", ["--version"], { shell: false, timeout: 5_000 })).stdout;
-      } catch { return undefined; }
+    resolveVersion: deps.resolveVersion ?? ((executable) => {
+      const cached = versionCache.get(executable);
+      if (cached && cached.until > Date.now()) return cached.value;
+      const value = execCommand(executable ?? "claude", ["--version"], { timeout: 5_000 })
+        .then(({ stdout, stderr }) => parseClaudeCodeVersion(`${stdout}\n${stderr}`))
+        .catch(() => undefined);
+      versionCache.set(executable, { until: Date.now() + 60_000, value });
+      return value;
     }),
     forkClaudeSession,
     forkCoordinator: deps.forkCoordinator,
@@ -460,6 +489,7 @@ export function createTranslateClaudeProvider(deps: ClaudeProviderDeps): Provide
 
 interface DispatchContext {
   catalogProbeTiming: CatalogProbeTiming;
+  configUpdates: ClaudeForkCoordinator;
   cacheCoordinator?: import("./claude-cache-compaction").ClaudeCacheCompactionCoordinator;
   forkCoordinator?: ClaudeForkCoordinator;
   hiddenBackends: Map<string, import("./translation-backend").TranslationBackend>;
@@ -525,7 +555,7 @@ async function dispatch(
       const session = context.sessions.get(input.sessionId);
       if (session === undefined) throw new Error(`Unknown session: ${input.sessionId}`);
       context.cacheCoordinator?.invalidate(session.contextKey);
-      try { await applyConfigChanges(session, input.changes); }
+      try { await applyConfigChanges(session, input.changes, context); }
       catch (error) {
         context.emit({ type: "session.config", sessionId: session.id, config: configStateFor(session) });
         context.emit({ type: "request.failed", requestId: input.requestId, error: { message: describe(error) } });
@@ -700,6 +730,7 @@ async function resetQuery(
   session: ClaudeSession,
   emit: (event: ProviderEvent) => void,
   preserveActive: ClaudeSession["active"] = null,
+  reason = "Superseded by a rewind",
 ): Promise<void> {
   if (session.cacheMaintenance) {
     session.cacheMaintenance = null;
@@ -718,12 +749,8 @@ async function resetQuery(
   session.mainTurnInFlight = false;
   session.compacting = false;
   session.pendingUserAnchors = [];
-  settleRootTools(session, emit, "canceled", "Superseded by a rewind");
-  for (const pending of session.pendingPermissions.values()) {
-    pending.cleanup();
-    pending.resolve({ behavior: "deny", message: "Superseded by a rewind" });
-  }
-  session.pendingPermissions.clear();
+  settleRootTools(session, emit, "canceled", reason);
+  denyPendingPermissions(session, emit, reason);
   const pump = session.pump;
   session.query = null;
   session.pump = null;
@@ -734,6 +761,9 @@ async function resetQuery(
   session.detached = false;
   if (active?.announced) {
     emit({ type: "session.turn", sessionId: session.id, turnId: active.turnId, state: "canceled" });
+  } else if (active) {
+    emit({ type: "session.prompt_result", sessionId: session.id,
+      clientMessageId: active.clientMessageId, result: { type: "failed", error: { message: reason } } });
   }
   // The torn-down query owns the autonomous turn; the rebuilt one cannot
   // close it, so settle it here like the foreground turn above.
@@ -811,6 +841,22 @@ async function openSession(
       translatedSystemPrompt = input.config.systemPrompt;
     }
   }
+  const executable = values.claudeExecutablePath || resolvePathClaude();
+  const [version, sdkModels, inheritedFeatures] = await Promise.all([
+    context.resolveVersion(executable).catch(() => undefined),
+    // Concrete manifest rows can make the draft usable immediately. The live
+    // query then supersedes the fallback with its own CLI capabilities.
+    input.config.model !== undefined && !findClaudeModel(input.config.model)
+      ? probeSessionModels(input.config, context, executable)
+      : [],
+    loadInheritedClaudeFeatures(input.config),
+  ]);
+  const selectedModel = resolveClaudeModelCapabilities(input.config.model, sdkModels);
+  const independentUltracode = supportsIndependentClaudeUltracode(version);
+  const featureSupport = claudeFeatureSupport(selectedModel, independentUltracode);
+  const featureOverrides = readClaudeFeatureOverrides(input.config.settings, input.config.providerOptions);
+  const thinking = readConfigured(input.config.thinkingOption);
+  const desiredThinking = migrateClaudeThinking(thinking, featureOverrides, selectedModel, independentUltracode);
   const session: ClaudeSession = {
     cacheMaintenance: null,
     cacheBackgroundTasks: new Set(),
@@ -822,7 +868,7 @@ async function openSession(
     desiredModel: input.config.model === "default" ? null : readConfigured(input.config.model),
     runtimeModel: null,
     desiredMode: readConfigured(input.config.mode) ?? claudeModeCatalog({ ...process.env, ...input.config.env }).defaultMode,
-    desiredThinking: readConfigured(input.config.thinkingOption),
+    desiredThinking,
     sink: new ClaudeMessageInput(),
     messages: new ClaudeMessageStream(),
     toolStream: new ClaudeToolStream(),
@@ -842,12 +888,16 @@ async function openSession(
     pendingInterruptedResults: 0,
     closed: false,
     detached: false,
-    fastModeSupported: claudeModelSupportsFastMode(input.config.model),
+    featureSupport,
+    sdkModels,
+    refreshModelCapabilities: true,
+    independentUltracode,
     toolNames: new Map(),
     toolInputs: new Map(),
     contextUsage: null,
-    contextWindowMaxTokens: findClaudeModel(input.config.model)?.contextWindowMaxTokens ?? null,
-    fastMode: input.config.settings?.["fast_mode"] === true,
+    contextWindowMaxTokens: selectedModel?.contextWindowMaxTokens ?? null,
+    featureOverrides,
+    inheritedFeatures,
     compactionMarkerOpen: false,
     planResumeMode: readConfigured(input.config.mode),
     rewindUserMessageIds: [],
@@ -916,14 +966,13 @@ async function openSession(
       // since this session opened; clone from the directory that holds it.
       const configDir = await findClaudeTranscriptConfigDir(session.config.cwd, session.claudeSessionId,
         [declared, configuredConfigDir, resolveClaudeConfigDir(), path.join(homedir(), ".claude")]) ?? declared;
+      const config = claudeSessionForkConfig(session);
       return { claudeSessionId: session.claudeSessionId,
         configDir,
-        config: { ...session.config,
-          ...(context.cacheCoordinator ? { providerOptions: { ...session.config.providerOptions,
+        config: { ...config,
+          ...(context.cacheCoordinator ? { providerOptions: { ...config.providerOptions,
             translateClaudeCache: context.cacheCoordinator.status(contextKey).preferences } } : {}),
-          model: session.desiredModel ?? undefined,
-          mode: session.desiredMode ?? undefined, thinkingOption: session.desiredThinking ?? undefined,
-          settings: { ...session.config.settings, fast_mode: session.fastMode } },
+        },
       };
     }));
   }
@@ -945,7 +994,6 @@ async function openSession(
   if (configDirChanged && session.claudeSessionId !== null) {
     context.emit({ type: "session.persistence", sessionId: session.id, persistence: claudePersistence(session) });
   }
-  const executable = values.claudeExecutablePath || resolvePathClaude();
   const { spread, settings } = resolveProviderOptions(session);
   const enabledPlugins = settings.enabledPlugins;
   const [commands] = await Promise.all([
@@ -965,12 +1013,13 @@ async function openSession(
   ]);
   if (session.closed) throw new Error("Claude session closed while discovering commands");
   context.emit({ type: "session.commands", sessionId: session.id, commands });
-  context.emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+  // Paseo reads the draft's controls as soon as the session is ready.
   context.emit({
     type: "session.config",
     sessionId: input.sessionId,
     config: configStateFor(session),
   });
+  context.emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
   // The ring denominator is known from the model manifest before any turn:
   // emit it so the app can render a ratio as soon as used tokens arrive.
   if (session.contextWindowMaxTokens !== null) {
@@ -1184,16 +1233,38 @@ async function buildReplayRestore(
   };
 }
 
-function configStateFor(session: ClaudeSession): {
-  model?: string;
-  mode?: string;
-  thinkingOption?: string;
-  models: ProviderModel[];
-  modes: ProviderMode[];
-  thinkingOptions: [];
-  settings: ProviderSetting[];
-} {
+function configStateFor(session: ClaudeSession) {
   const model = session.runtimeModel ?? session.desiredModel;
+  const requestedFast = session.featureOverrides.fast_mode ?? session.inheritedFeatures.fast_mode;
+  let fastDescription = "Lower latency responses at higher token cost";
+  if (session.fastRuntime?.state === "cooldown") {
+    fastDescription = "Claude Fast is cooling down. Claude is using standard speed.";
+  } else if (session.fastRuntime?.reason) {
+    fastDescription = "Claude reported that Fast is unavailable. Claude is using standard speed.";
+  } else if (session.fastRuntime?.state === "off" && requestedFast === true) {
+    fastDescription = "Fast is requested. Claude reported standard speed for the last turn.";
+  }
+  const controls = [
+    ...(session.featureSupport.fast_mode === true ? [{
+        type: "toggle",
+        key: "fast_mode",
+        label: "Fast",
+        description: fastDescription,
+        icon: "Zap",
+      } as const] : []),
+    ...(session.featureSupport.ultracode === true ? [{
+        type: "toggle",
+        key: "ultracode",
+        label: "Ultracode",
+        description: "Let Claude plan workflows for substantive tasks",
+        icon: "Workflow",
+      } as const] : []),
+  ];
+  const providerOptions = presentClaudeFeatures(session.featureOverrides, session.inheritedFeatures);
+  // Paseo before 0.15 reads settings. Newer versions use controls and providerOptions.
+  const settings: ProviderSetting[] = controls.map(({ type, key, label, description }) => ({
+    type, id: key, label, description, value: providerOptions[key] ?? false,
+  }));
   return {
     ...(model !== null ? { model } : {}),
     ...(session.desiredMode !== null ? { mode: session.desiredMode } : {}),
@@ -1201,18 +1272,9 @@ function configStateFor(session: ClaudeSession): {
     models: catalogModelsCache ?? [],
     modes: claudeModeCatalog({ ...process.env, ...session.config.env }).modes,
     thinkingOptions: [],
-    // The Fast toggle is offered only for models whose manifest row allows it.
-    settings: session.fastModeSupported
-      ? [
-          {
-            type: "toggle",
-            id: "fast_mode",
-            label: "Fast",
-            description: "Lower latency Opus responses at higher token cost",
-            value: session.fastMode,
-          },
-        ]
-      : [],
+    controls,
+    providerOptions,
+    settings,
   };
 }
 
@@ -1238,13 +1300,18 @@ function claudePersistence(session: ClaudeSession) {
   const configDir = session.config.env["CLAUDE_CONFIG_DIR"];
   return { version: 1, data: { claudeSessionId: session.claudeSessionId,
     ...(configDir ? { configDir } : {}),
-    ...(session.forkConfiguration ? { forkConfig: claudeForkConfiguration({ ...session.config,
-      model: session.desiredModel ?? undefined,
-      mode: session.desiredMode ?? undefined,
-      thinkingOption: session.desiredThinking ?? undefined,
-      settings: { ...session.config.settings, fast_mode: session.fastMode },
-    }) } : {}),
+    ...(session.forkConfiguration ? { forkConfig: claudeForkConfiguration(claudeSessionForkConfig(session)) } : {}),
   } };
+}
+
+function claudeSessionForkConfig(session: ClaudeSession): ProviderSessionConfig {
+  return {
+    ...session.config,
+    model: session.desiredModel ?? undefined,
+    mode: session.desiredMode ?? undefined,
+    thinkingOption: session.desiredThinking ?? undefined,
+    ...serializeClaudeFeatureOverrides(session.config.settings, session.config.providerOptions, session.featureOverrides),
+  };
 }
 
 function readStoredForkConfiguration(persistence: { data: unknown } | undefined) {
@@ -1667,12 +1734,24 @@ async function buildMessageBlocks(
   return blocks;
 }
 
-async function ensureQuery(session: ClaudeSession, context: DispatchContext, preparing?: NonNullable<ClaudeSession["active"]>): Promise<void> {
+function ensureQuery(session: ClaudeSession, context: DispatchContext, preparing?: NonNullable<ClaudeSession["active"]>): Promise<void> {
+  return context.configUpdates.exclusive(session.id, async () => {
+    await prepareClaudeQuery(session, context, preparing);
+    if (!session.queryRestartNeeded) return;
+    await prepareClaudeQuery(session, context, preparing);
+    if (session.queryRestartNeeded) throw new Error("Claude could not apply the selected model settings");
+  });
+}
+
+async function prepareClaudeQuery(session: ClaudeSession, context: DispatchContext, preparing?: NonNullable<ClaudeSession["active"]>): Promise<void> {
   if (session.queryRestartNeeded) {
     session.queryRestartNeeded = false;
-    if (session.query !== null) await resetQuery(session, context.emit, preparing ?? null);
+    if (session.query !== null) await resetQuery(session, context.emit, preparing ?? null, "Claude configuration changed");
   }
-  if (session.query !== null) return;
+  if (session.query !== null) {
+    await refreshClaudeModelCapabilities(session, session.query, context);
+    return;
+  }
   if (session.closed) throw new Error("Claude session is closed");
   session.subagents?.resetProcessTasks();
   const values = await context.loadValues();
@@ -1685,13 +1764,14 @@ async function ensureQuery(session: ClaudeSession, context: DispatchContext, pre
   const permissionMode = session.desiredMode ?? "default";
   assertClaudeMode(permissionMode, { ...process.env, ...session.config.env });
   const providerOptions = resolveProviderOptions(session);
-  validateThinking(session.desiredThinking, session.desiredModel);
+  validateThinking(session.desiredThinking, session.desiredModel,
+    resolveClaudeModelCapabilities(session.desiredModel, session.sdkModels));
   const thinking = thinkingStartOptions(session.desiredThinking);
   const settings: Record<string, unknown> = {
     ...providerOptions.settings,
     ...(typeof thinking.settings === "object" ? thinking.settings : {}),
 
-    ...(session.fastMode ? { fastMode: true } : {}),
+    ...claudeFeatureSettings(session.featureOverrides, session.featureSupport),
   };
   if (thinking.effort !== undefined) delete settings.effortLevel;
   const observeEffort = async (input: unknown): Promise<Record<string, never>> => {
@@ -1769,6 +1849,8 @@ async function ensureQuery(session: ClaudeSession, context: DispatchContext, pre
   const query = context.queryFactory({ prompt: session.sink.iterable, options });
   session.query = query;
   session.pump = pumpQuery(session, query, context);
+  session.refreshModelCapabilities = true;
+  await refreshClaudeModelCapabilities(session, query, context);
 }
 
 /**
@@ -1932,72 +2014,281 @@ function observePermissionMode(session: ClaudeSession, mode: string): void {
   } else session.planResumeMode = mode;
 }
 
-function validateThinking(thinking: string | null, model: string | null): void {
+function validateThinking(
+  thinking: string | null,
+  model: string | null,
+  capabilities = resolveClaudeModelCapabilities(model),
+): void {
   thinkingStartOptions(thinking);
-  if (thinking === "off" && findClaudeModel(model)?.supportsThinkingDisabled !== true) {
+  if (thinking === "off" && capabilities?.supportsThinkingDisabled !== true) {
     throw new Error(`Thinking cannot be disabled for model ${model ?? "default"}`);
   }
 }
 
-/** Commit each live setting only after the corresponding SDK call succeeds. */
-async function applyConfigChanges(
+/** Validate the whole request before applying it to the live query. */
+function applyConfigChanges(
   session: ClaudeSession,
-  changes: { model?: string | null; mode?: string | null; thinkingOption?: string | null; settings?: Readonly<Record<string, unknown>> },
+  changes: ProviderConfigChanges & { providerOptions?: ProviderConfigChanges["settings"] },
+  context: DispatchContext,
 ): Promise<void> {
-  const model = Object.hasOwn(changes, "model") ? readConfigured(changes.model ?? undefined) : session.desiredModel;
-  const nextModel = model === "default" ? null : model ?? null;
-  const thinking = Object.hasOwn(changes, "thinkingOption") ? readConfigured(changes.thinkingOption ?? undefined) : session.desiredThinking;
-  const nextThinking = thinking === "default" ? null : thinking ?? null;
-  if (Object.hasOwn(changes, "thinkingOption")) validateThinking(nextThinking, nextModel);
-  if (Object.hasOwn(changes, "mode")) assertClaudeMode(changes.mode ?? "default", { ...process.env, ...session.config.env });
-  if (Object.hasOwn(changes, "model")) {
-    if (session.query) {
-      if (!session.query.setModel) throw new Error("Claude does not support live model changes");
-      await session.query.setModel(nextModel ?? undefined);
+  return context.configUpdates.exclusive(session.id, () => configureClaudeSession(session, changes, context));
+}
+
+async function configureClaudeSession(
+  session: ClaudeSession,
+  changes: ProviderConfigChanges & { providerOptions?: ProviderConfigChanges["settings"] },
+  context: DispatchContext,
+): Promise<void> {
+  const changeModel = Object.hasOwn(changes, "model");
+  const nextModel = changeModel ? readConfigured(changes.model ?? undefined) : session.desiredModel;
+  const changeThinking = Object.hasOwn(changes, "thinkingOption");
+  const mode = Object.hasOwn(changes, "mode") ? changes.mode ?? "default" : undefined;
+  if (mode !== undefined) assertClaudeMode(mode, { ...process.env, ...session.config.env });
+
+  let sdkModels = session.sdkModels;
+  let selected = resolveClaudeModelCapabilities(nextModel, sdkModels);
+  if (changeModel && session.query && !selected) {
+    sdkModels = await discoverQueryModels(session.query) ?? sdkModels;
+    selected = resolveClaudeModelCapabilities(nextModel, sdkModels);
+  }
+  if (changeModel && !session.query && !selected) {
+    const values = await context.loadValues();
+    const executable = values.claudeExecutablePath || resolvePathClaude();
+    sdkModels = await probeSessionModels({ ...session.config, model: nextModel ?? undefined }, context, executable);
+    selected = resolveClaudeModelCapabilities(nextModel, sdkModels);
+  }
+  if (session.closed) throw new Error("Claude session is closed");
+
+  // Stage intent and capability state before touching the live query.
+  const support = changeModel
+    ? claudeFeatureSupport(selected, session.independentUltracode)
+    : session.featureSupport;
+  const options = { ...changes.settings, ...changes.providerOptions };
+  const overrides = { ...session.featureOverrides };
+  let restoreInheritance = false;
+  for (const key of CLAUDE_FEATURE_KEYS) {
+    if (!Object.hasOwn(options, key)) continue;
+    const value = options[key];
+    if (value != null && typeof value !== "boolean") throw new Error(`${key} must be a boolean`);
+    if (value === true && support[key] !== true) {
+      const label = key === "fast_mode" ? "Fast mode" : "Ultracode";
+      throw new Error(`${label} is unavailable for the selected Claude model`);
     }
+    if (typeof value === "boolean") overrides[key] = value;
+    else {
+      restoreInheritance ||= overrides[key] !== undefined;
+      delete overrides[key];
+    }
+  }
+
+  let nextThinking = changeThinking ? readConfigured(changes.thinkingOption ?? undefined) : session.desiredThinking;
+  if (changeThinking) validateThinking(nextThinking, nextModel, selected);
+  if (changeModel && nextThinking === "off" && selected?.supportsThinkingDisabled !== true) {
+    nextThinking = selected?.defaultThinkingOption ?? null;
+  }
+  if (!session.independentUltracode && changeThinking && nextThinking !== "ultracode") {
+    if (overrides.ultracode === true) delete overrides.ultracode;
+  }
+  nextThinking = migrateClaudeThinking(nextThinking, overrides, selected, session.independentUltracode);
+  const inheritedFeatures = restoreInheritance ? await loadInheritedClaudeFeatures(session.config) : session.inheritedFeatures;
+  if (session.closed) throw new Error("Claude session is closed");
+
+  const query = session.query;
+  const flags = claudeFeatureChanges(session.featureOverrides, session.featureSupport, overrides, support);
+  if (query) {
+    const changeFlags = Object.keys(flags).length > 0;
+    if (changeModel && !query.setModel) throw new Error("Claude does not support live model changes");
+    if (mode !== undefined && !query.setPermissionMode) throw new Error("Claude does not support live permission-mode changes");
+    if (changeFlags && !query.applyFlagSettings) throw new Error("Claude does not support live Fast or Ultracode changes");
+    try {
+      if (changeModel) await query.setModel!(nextModel ?? undefined);
+      if (changeFlags) await query.applyFlagSettings!(flags);
+      if (mode !== undefined) await changeClaudePermissionMode(session, query, mode, context);
+    } catch (error) {
+      // A rejected call can leave the model or feature flags partially applied.
+      // Close that query so it cannot continue under uncommitted settings.
+      if ((changeModel || changeFlags) && session.query === query) {
+        await resetQuery(session, context.emit, null, "Claude could not apply the requested settings");
+      }
+      throw error;
+    }
+  }
+
+  if (changeModel) {
     session.desiredModel = nextModel;
     session.runtimeModel = null;
-    session.fastModeSupported = claudeModelSupportsFastMode(nextModel);
-    session.contextWindowMaxTokens = findClaudeModel(nextModel)?.contextWindowMaxTokens ?? null;
-    if (session.desiredThinking === "off" && findClaudeModel(nextModel)?.supportsThinkingDisabled !== true) {
-      session.desiredThinking = findClaudeModel(nextModel)?.defaultThinkingOption ?? null;
-      session.queryRestartNeeded = true;
-    }
-    if (session.fastMode && !session.fastModeSupported) {
-      if (session.query) {
-        if (!session.query.applyFlagSettings) throw new Error("Claude does not support live fast-mode changes");
-        await session.query.applyFlagSettings({ fastMode: false });
+    session.sdkModels = sdkModels;
+    session.featureSupport = support;
+    session.refreshModelCapabilities = true;
+    session.contextWindowMaxTokens = selected?.contextWindowMaxTokens ?? null;
+    session.fastRuntime = undefined;
+  }
+  if (mode !== undefined) observePermissionMode(session, mode);
+  if (query && (restoreInheritance || nextThinking !== session.desiredThinking)) {
+    // Flag reset does not restore the value supplied to query() at startup.
+    session.queryRestartNeeded = true;
+  }
+  session.desiredThinking = nextThinking;
+  session.featureOverrides = overrides;
+  session.inheritedFeatures = inheritedFeatures;
+}
+
+/** Apply permission changes last and stop the live query if its mode cannot be restored. */
+async function changeClaudePermissionMode(
+  session: ClaudeSession,
+  query: ClaudeQueryHandle,
+  mode: string,
+  context: DispatchContext,
+): Promise<void> {
+  const previousMode = session.desiredMode ?? "default";
+  const previousPlanResumeMode = session.planResumeMode;
+  try {
+    await query.setPermissionMode!(mode);
+  } catch (error) {
+    if (session.query === query) {
+      try {
+        await withTimeout(query.setPermissionMode!(previousMode), 1_000, "Claude permission rollback timed out");
+      } catch {
+        await resetQuery(session, context.emit, null, "Claude could not restore the previous permission mode");
+      } finally {
+        session.desiredMode = previousMode;
+        session.planResumeMode = previousPlanResumeMode;
       }
-      session.fastMode = false;
     }
+    throw error;
   }
-  if (Object.hasOwn(changes, "mode")) {
-    const mode = changes.mode ?? "default";
-    if (session.query) {
-      if (!session.query.setPermissionMode) throw new Error("Claude does not support live permission-mode changes");
-      await session.query.setPermissionMode(mode);
-    }
-    observePermissionMode(session, mode);
+}
+
+type ClaudeCapabilities = ReturnType<typeof resolveClaudeModelCapabilities>;
+
+function claudeFeatureSupport(model: ClaudeCapabilities, independentUltracode: boolean): ClaudeFeatureValues {
+  return {
+    fast_mode: model?.supportsFastMode,
+    ultracode: independentUltracode ? model?.effortLevels?.includes("xhigh") : false,
+  };
+}
+
+function migrateClaudeThinking(
+  thinking: string | null,
+  overrides: ClaudeFeatureValues,
+  model: ClaudeCapabilities,
+  independentUltracode: boolean,
+): string | null {
+  if (!model?.effortLevels?.includes("xhigh")) return thinking;
+  if (independentUltracode && thinking === "ultracode") {
+    overrides.ultracode ??= true;
+    return "xhigh";
   }
-  if (Object.hasOwn(changes, "thinkingOption") && session.desiredThinking !== nextThinking) {
-    session.desiredThinking = nextThinking;
-    // Constructor-level thinking options must be rebuilt at the next turn;
-    // flag settings cannot override a query launched with thinking disabled.
-    session.queryRestartNeeded = session.query !== null;
+  if (!independentUltracode && overrides.ultracode === true) return "ultracode";
+  return thinking;
+}
+
+const CLAUDE_SDK_FEATURE_KEYS = { fast_mode: "fastMode", ultracode: "ultracode" } as const;
+type ClaudeFeatureSettings = Partial<Record<(typeof CLAUDE_SDK_FEATURE_KEYS)[ClaudeFeatureKey], boolean>>;
+
+function claudeFeatureSettings(overrides: ClaudeFeatureValues, support: ClaudeFeatureValues): ClaudeFeatureSettings {
+  const flags: ClaudeFeatureSettings = {};
+  for (const key of CLAUDE_FEATURE_KEYS) {
+    const value = claudeSdkFeatureOverride(overrides[key], support[key]);
+    if (value !== undefined) flags[CLAUDE_SDK_FEATURE_KEYS[key]] = value;
   }
-  if (changes.settings && Object.hasOwn(changes.settings, "fast_mode")) {
-    const enabled = changes.settings.fast_mode === true;
-    if (enabled && !session.fastModeSupported) throw new Error("Fast mode is unavailable for the selected Claude model");
-    if (session.query) {
-      if (!session.query.applyFlagSettings) throw new Error("Claude does not support live fast-mode changes");
-      await session.query.applyFlagSettings({ fastMode: enabled });
-    }
-    session.fastMode = enabled;
+  return flags;
+}
+
+function claudeSdkFeatureOverride(value: boolean | undefined, supported: boolean | undefined): boolean | undefined {
+  // Unknown capability must never make a saved Off inherit an On setting.
+  return supported === true || (supported === undefined && value === false) ? value : undefined;
+}
+
+function claudeFeatureChanges(
+  previous: ClaudeFeatureValues,
+  previousSupport: ClaudeFeatureValues,
+  next: ClaudeFeatureValues,
+  nextSupport: ClaudeFeatureValues,
+): ClaudeFeatureSettings {
+  const flags: ClaudeFeatureSettings = {};
+  for (const key of CLAUDE_FEATURE_KEYS) {
+    const old = claudeSdkFeatureOverride(previous[key], previousSupport[key]);
+    const value = claudeSdkFeatureOverride(next[key], nextSupport[key]);
+    if (value !== undefined && old !== value) flags[CLAUDE_SDK_FEATURE_KEYS[key]] = value;
+    // The live query keeps its flags when switching models, even before discovery succeeds.
+    if (old === true && nextSupport[key] !== true) flags[CLAUDE_SDK_FEATURE_KEYS[key]] = false;
   }
+  return flags;
+}
+
+async function discoverQueryModels(query: ClaudeQueryHandle): Promise<ClaudeDiscoveredModel[] | undefined> {
+  if (!query.supportedModels) return undefined;
+  try {
+    const infos = await withTimeout(query.supportedModels(), 3_000, "Claude model discovery timed out");
+    return infos.length > 0 ? infos.map(modelInfoToProviderModel) : undefined;
+  } catch { return undefined; }
+}
+
+/** Reuse the current SDK process. Query discovery can fail and will retry next turn. */
+async function refreshClaudeModelCapabilities(
+  session: ClaudeSession,
+  query: ClaudeQueryHandle,
+  context: DispatchContext,
+): Promise<void> {
+  if (!session.refreshModelCapabilities) return;
+  const model = session.desiredModel;
+  const discovered = await discoverQueryModels(query);
+  if (session.query !== query || session.closed || session.desiredModel !== model) return;
+  const sdkModels = discovered ?? session.sdkModels;
+  const selected = resolveClaudeModelCapabilities(model, sdkModels)
+    ?? (session.runtimeModel === null ? null : resolveClaudeModelCapabilities(session.runtimeModel, sdkModels));
+  const retryDiscovery = discovered === undefined && query.supportedModels !== undefined;
+  if (!selected) {
+    session.refreshModelCapabilities = retryDiscovery;
+    return;
+  }
+
+  const support = claudeFeatureSupport(selected, session.independentUltracode);
+  const overrides = { ...session.featureOverrides };
+  const thinking = migrateClaudeThinking(session.desiredThinking, overrides, selected, session.independentUltracode);
+  const flags = claudeFeatureChanges(session.featureOverrides, session.featureSupport, overrides, support);
+  let needsRestart = thinking !== session.desiredThinking;
+  if (!needsRestart && Object.keys(flags).length > 0) {
+    if (query.applyFlagSettings) {
+      try { await query.applyFlagSettings(flags); }
+      catch { needsRestart = true; }
+    } else needsRestart = true;
+  }
+  if (session.query !== query || session.closed || session.desiredModel !== model) return;
+  const changed = support.fast_mode !== session.featureSupport.fast_mode
+    || support.ultracode !== session.featureSupport.ultracode || thinking !== session.desiredThinking;
+  session.sdkModels = sdkModels;
+  session.featureSupport = support;
+  session.featureOverrides = overrides;
+  session.desiredThinking = thinking;
+  session.queryRestartNeeded ||= needsRestart;
+  session.contextWindowMaxTokens = selected.contextWindowMaxTokens ?? session.contextWindowMaxTokens;
+  session.refreshModelCapabilities = retryDiscovery;
+  if (changed) context.emit({ type: "session.config", sessionId: session.id, config: configStateFor(session) });
 }
 
 /** Last catalog mapped from the CLI; reused for session.config states. */
 let catalogModelsCache: ProviderModel[] | null = null;
+
+async function probeSessionModels(
+  config: ProviderSessionConfig,
+  context: DispatchContext,
+  executable: string | null,
+): Promise<ClaudeDiscoveredModel[]> {
+  const env = { ...process.env, ...omitTranslationBridgeEnv(config.env) };
+  const sdkSettings = config.providerOptions?.settings as Extract<Options["settings"], object> | undefined;
+  const attempt = await probeModelsOnce(context, executable, {
+    cwd: config.cwd, env, settingSources: ["user", "project", "local"],
+    ...(sdkSettings?.env ? { settings: { env: sdkSettings.env } } : {}),
+  }, 3_000);
+  if (attempt.kind === "ok") return attempt.models;
+  // Older wrappers can declare a concrete alias without exposing model discovery.
+  const override = sdkSettings?.env?.ANTHROPIC_DEFAULT_FABLE_MODEL ?? env.ANTHROPIC_DEFAULT_FABLE_MODEL;
+  return typeof override === "string" && override.trim() && config.model === "fable"
+    ? [{ id: "fable", label: "Fable", resolvedModel: override.trim() }]
+    : [];
+}
 
 /** Test seam: forget the last good model list between tests. */
 export function resetCatalogModelsCacheForTests(): void {
@@ -2018,7 +2309,7 @@ async function probeCatalog(context: DispatchContext): Promise<{
 }
 
 type ProbeAttempt =
-  | { kind: "ok"; models: ProviderModel[] }
+  | { kind: "ok"; models: ClaudeDiscoveredModel[] }
   | { kind: "unsupported" }
   | { kind: "failed"; reason: string };
 
@@ -2042,7 +2333,11 @@ async function probeModels(context: DispatchContext): Promise<ProviderModel[]> {
   for (let index = 0; index < attempts; index += 1) {
     if (index > 0) await sleep(retryDelaysMs[index - 1] ?? retryDelaysMs.at(-1) ?? 0);
     const timeoutMs = attemptTimeoutsMs[index] ?? attemptTimeoutsMs.at(-1) ?? 10_000;
-    const attempt = await probeModelsOnce(context, executable, configDir, timeoutMs);
+    const attempt = await probeModelsOnce(context, executable, {
+      cwd: process.env.USERPROFILE ?? process.env.HOME ?? process.cwd(),
+      env: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
+      settingSources: ["user"],
+    }, timeoutMs);
     // A CLI without the model surface will not grow one between attempts.
     if (attempt.kind === "unsupported") break;
     if (attempt.kind === "ok") {
@@ -2068,17 +2363,16 @@ async function probeModels(context: DispatchContext): Promise<ProviderModel[]> {
 async function probeModelsOnce(
   context: DispatchContext,
   executable: string | null,
-  configDir: string,
+  options: Pick<Options, "cwd" | "env" | "settingSources"> & { settings?: Extract<Options["settings"], object> },
   timeoutMs: number,
 ): Promise<ProbeAttempt> {
   const abort = new AbortController();
   const sink = new ClaudeMessageInput();
   try {
     const query = context.queryFactory({ prompt: sink.iterable, options: {
-      cwd: process.env.USERPROFILE ?? process.env.HOME ?? process.cwd(),
-      env: { ...process.env, CLAUDE_CONFIG_DIR: configDir }, abortController: abort,
+      ...options, abortController: abort,
       persistSession: false, tools: [], mcpServers: {}, strictMcpConfig: true,
-      settingSources: ["user"], settings: { disableAllHooks: true },
+      settings: { ...options.settings, disableAllHooks: true },
       ...(executable !== null ? { pathToClaudeCodeExecutable: executable } : {}),
     } });
     if (!query.supportedModels) return { kind: "unsupported" };
@@ -2107,12 +2401,17 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function modelInfoToProviderModel(info: ModelInfoLike): ProviderModel {
+function modelInfoToProviderModel(info: ModelInfoLike): ClaudeDiscoveredModel {
   const thinkingOptions = thinkingOptionsForModel(info);
   const manifest = findClaudeModel(info.value);
   return {
     id: info.value,
     label: info.displayName ?? info.value,
+    resolvedModel: info.resolvedModel,
+    supportsFastMode: info.supportsFastMode,
+    supportsEffort: info.supportsEffort,
+    supportedEffortLevels: info.supportedEffortLevels,
+    supportsAdaptiveThinking: info.supportsAdaptiveThinking,
     ...(info.description !== undefined ? { description: info.description } : {}),
     ...(manifest?.contextWindowMaxTokens !== undefined
       ? { contextWindowMaxTokens: manifest.contextWindowMaxTokens }
@@ -2393,7 +2692,7 @@ async function respondToPermission(
       const targetMode = response.selectedActionId === "implement_resume" && session.planResumeMode === "bypassPermissions"
         ? "bypassPermissions" : "acceptEdits";
       try {
-        await applyConfigChanges(session, { mode: targetMode });
+        await applyConfigChanges(session, { mode: targetMode }, context);
         if (session.forkConfiguration) emit({ type: "session.persistence", sessionId: session.id, persistence: claudePersistence(session) });
         emit({ type: "session.config", sessionId: session.id, config: configStateFor(session) });
       } catch (error) {
@@ -2648,6 +2947,30 @@ function settleAutonomousTurn(
   });
 }
 
+function observeFastRuntime(session: ClaudeSession, message: {
+  fast_mode_state?: "on" | "off" | "cooldown";
+  fast_mode_disabled_reason?: string;
+}, emit: (event: ProviderEvent) => void): void {
+  const state = message.fast_mode_state;
+  const reason = message.fast_mode_disabled_reason;
+  if (state === undefined && reason === undefined) return;
+  const previous = session.fastRuntime;
+  if (state === previous?.state && reason === previous?.reason) return;
+  session.fastRuntime = { state, reason };
+  const requested = session.featureOverrides.fast_mode ?? session.inheritedFeatures.fast_mode;
+  const wasUnavailable = previous?.reason !== undefined || previous?.state === "cooldown";
+  const unavailable = reason !== undefined || state === "cooldown";
+  if (requested === true && unavailable && !wasUnavailable) {
+    emit({ type: "session.notice", sessionId: session.id, notice: {
+      id: "claude-fast-unavailable",
+      severity: "warning",
+      title: "Claude Fast is unavailable",
+      description: "Claude is using standard speed. The Fast preference is still enabled.",
+    } });
+  }
+  emit({ type: "session.config", sessionId: session.id, config: configStateFor(session) });
+}
+
 function handleSdkMessage(
   session: ClaudeSession,
   message: SDKMessage,
@@ -2674,11 +2997,16 @@ function handleSdkMessage(
       emit({ type: "session.persistence", sessionId: session.id, persistence: claudePersistence(session) });
     }
     if (message.model) {
-      if (session.runtimeModel !== null && session.runtimeModel !== message.model) session.cacheInvalidate?.();
+      if (session.runtimeModel !== message.model) {
+        if (session.runtimeModel !== null) session.cacheInvalidate?.();
+        session.fastRuntime = undefined;
+        session.refreshModelCapabilities = true;
+      }
       session.runtimeModel = message.model;
       session.contextWindowMaxTokens = findClaudeModel(message.model)?.contextWindowMaxTokens ?? session.contextWindowMaxTokens;
     }
     if (isClaudeMode(message.permissionMode)) observePermissionMode(session, message.permissionMode);
+    observeFastRuntime(session, message, emit);
     emit({ type: "session.config", sessionId: session.id, config: configStateFor(session) });
   }
   // Session state includes background children: "running" never opens a
@@ -2852,6 +3180,7 @@ function handleSdkMessage(
     return;
   }
   if (message.type === "result") {
+    observeFastRuntime(session, message, emit);
     session.mainTurnInFlight = false;
     session.compacting = false;
     // Detect a missing resume against the id we asked the SDK to resume,

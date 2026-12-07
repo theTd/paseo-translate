@@ -35,13 +35,13 @@ __export(claude_provider_exports, {
   scanPathForClaude: () => scanPathForClaude
 });
 module.exports = __toCommonJS(claude_provider_exports);
-var import_node_crypto7 = require("node:crypto");
+var import_node_crypto6 = require("node:crypto");
 var import_node_fs5 = require("node:fs");
 var import_node_os4 = require("node:os");
-var import_node_path7 = __toESM(require("node:path"));
+var import_node_path8 = __toESM(require("node:path"));
 var import_server = require("@getpaseo/plugin/server");
 
-// ../paseo-translate/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs
+// node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs
 var import_node_module = require("node:module");
 var _r = __toESM(require("node:fs/promises"), 1);
 var In = __toESM(require("node:path"), 1);
@@ -146,12 +146,15 @@ var import_path17 = require("path");
 var import_path18 = require("path");
 var import_path19 = require("path");
 var import_path20 = require("path");
-var import_crypto9 = require("crypto");
+var import_os8 = require("os");
 var import_path21 = require("path");
 var import_path22 = require("path");
+var import_crypto9 = require("crypto");
 var import_path23 = require("path");
+var import_path24 = require("path");
+var import_path25 = require("path");
 var import_net = require("net");
-var import_os8 = require("os");
+var import_os9 = require("os");
 var import_child_process5 = require("child_process");
 var import_fs12 = require("fs");
 var import_meta = { url: (typeof require === "function" && typeof process !== "undefined" && process.argv && process.argv[1] ? require("url").pathToFileURL(process.argv[1]) : { href: "file:///" }) };
@@ -15917,6 +15920,13 @@ function DD(e) {
 function vD(e) {
   return hd(e) || e.includes("/");
 }
+function iE(e) {
+  try {
+    return sE(import_fs2.realpathSync.native(e));
+  } catch {
+    return null;
+  }
+}
 var ZQ = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
 var YQ = 4;
 var JQ = 50;
@@ -29372,7 +29382,7 @@ async function U6e(e, t) {
   try {
     await n.appendFile(e, t);
   } catch {
-    await n.mkdir((0, import_path18.dirname)(e)).catch(sJ), await n.appendFile(e, t);
+    await n.mkdir((0, import_path19.dirname)(e)).catch(sJ), await n.appendFile(e, t);
   }
 }
 var iJ = class {
@@ -30159,7 +30169,7 @@ var AJ = class {
     return this.managedFilePath ??= r3e(), this.managedFilePath;
   }
   getDropInDir() {
-    return this.dropInDir ??= (0, import_path19.join)(ac(), "managed-settings.d"), this.dropInDir;
+    return this.dropInDir ??= (0, import_path20.join)(ac(), "managed-settings.d"), this.dropInDir;
   }
   clearDropInDir() {
     this.dropInDir = void 0;
@@ -30421,6 +30431,7 @@ var qJ = K3e;
 var G3e = qJ(function(e, t, n, r) {
   jJ(e, t, n, r);
 });
+var zn = G3e;
 function W3e(e, t) {
   var n = -1, r = e == null ? 0 : e.length;
   while (++n < r) if (t(e[n], n, e) === false) break;
@@ -30692,6 +30703,7 @@ var yZe = wS(function(e, t) {
   while (o--) b8(n, t[o]);
   return n;
 });
+var iI = yZe;
 function bZe(e, t, n, r) {
   if (!zt(e)) return e;
   t = Fr(t, e);
@@ -30726,6 +30738,7 @@ var C8 = EZe;
 var xZe = wS(function(e, t) {
   return e == null ? {} : C8(e, t);
 });
+var TS = xZe;
 var vZe = "Expected a function";
 function wZe(e) {
   if (typeof e != "function") throw TypeError(vZe);
@@ -30777,6 +30790,7 @@ function O8(e, t) {
 var aI = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_GATEWAY", "ANTHROPIC_FOUNDRY_RESOURCE", "ANTHROPIC_VERTEX_PROJECT_ID", "ANTHROPIC_AWS_WORKSPACE_ID", "ANTHROPIC_GOOGLE_CLOUD_PROJECT", "ANTHROPIC_GOOGLE_CLOUD_LOCATION", "ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID", "CLOUD_ML_REGION"];
 var P8 = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_MANTLE"];
 var I8 = "OTEL_EXPORTER_OTLP_";
+var D8 = ["OTEL_LOG_RAW_API_BODIES", "OTEL_LOG_USER_PROMPTS", "OTEL_LOG_ASSISTANT_RESPONSES", "OTEL_LOG_TOOL_CONTENT", "OTEL_LOG_TOOL_DETAILS", "OTEL_LOGS_EXPORTER", "ENABLE_BETA_TRACING_DETAILED", "BETA_TRACING_ENDPOINT", "ANT_OTEL_LOGS_EXPORTER"];
 var L8 = [I8, `ANT_${I8}`];
 var M8 = { apiKeyHelper: ["ANTHROPIC_BASE_URL", "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL"], awsAuthRefresh: [...P8, "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_AWS_BASE_URL", "ANTHROPIC_BEDROCK_MANTLE_BASE_URL"], awsCredentialExport: [...P8, "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_AWS_BASE_URL", "ANTHROPIC_BEDROCK_MANTLE_BASE_URL"], gcpAuthRefresh: ["CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "ANTHROPIC_VERTEX_BASE_URL", "ANTHROPIC_GOOGLE_CLOUD_BASE_URL"] };
 var CZe = ["CLAUDE_CODE_MEMORY_API_BASE_URL", "CLAUDE_CODE_MEMORY_API_TOKEN"];
@@ -30797,6 +30811,12 @@ var PZe = /* @__PURE__ */ new Set(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "
 function F8(e, t) {
   let n = e.toUpperCase();
   return OZe.has(n) || PZe.has(n) && Ie(t);
+}
+function cc() {
+  return jv.of(Tt().host);
+}
+function j8(e) {
+  cc().invalidateAll(e);
 }
 var DZe = M(() => C({ allowedDomains: I(_()).optional(), deniedDomains: I(_()).optional().describe("Domains that are always blocked, even if matched by allowedDomains. Supports the same wildcard syntax as allowedDomains. Merged from all settings sources regardless of allowManagedDomainsOnly."), strictAllowlist: R().optional().describe("When true, the sandbox runtime deterministically denies hosts not in allowedDomains instead of prompting. Enforced for sandboxed commands only \u2014 in-process tools such as WebFetch are not gated by this setting. Only honored from user, managed/policy, or CLI (--settings) settings \u2014 project settings (.claude/settings.json and .claude/settings.local.json) are ignored."), allowManagedDomainsOnly: R().optional().describe("When true (and set in managed settings), only allowedDomains and WebFetch(domain:...) allow rules from managed settings are respected. User, project, local, and flag settings domains are ignored. Denied domains are still respected from all sources."), allowUnixSockets: I(_()).optional().describe("macOS only: Unix socket paths to allow. Ignored on Linux (seccomp cannot filter by path)."), allowAllUnixSockets: R().optional().describe("If true, allow all Unix sockets (disables blocking on both platforms)."), allowLocalBinding: R().optional(), allowMachLookup: I(_().refine((e) => !(e.endsWith("*") ? e.slice(0, -1) : e).includes("*"), { message: 'Wildcards are only allowed as a single trailing "*" (e.g., "com.example.*" or "*" for all services).' })).optional().describe('macOS only: Additional XPC/Mach service names to allow looking up. Supports trailing-wildcard prefix matching (e.g., "com.apple.coresimulator.*"). Needed for tools that communicate via XPC such as the iOS Simulator or Playwright.'), httpProxyPort: ee().optional(), socksProxyPort: ee().optional(), tlsTerminate: C({ caCertPath: _().min(1).optional(), caKeyPath: _().min(1).optional() }).optional().describe("[EXPERIMENTAL] Enable in-process TLS termination so the per-request filter can see HTTPS request bodies. Provide a CA cert+key, or omit both to have sandbox-runtime generate an ephemeral one for the session. On native Windows an ephemeral CA cannot pass the sandbox trust check, so omitting the paths uses a persistent CA managed by the sandbox runtime (set up and trusted via /sandbox install); configured paths are passed to the sandbox runtime verbatim, which rejects a bad or incomplete pair at sandbox initialization. Only honored from user, managed/policy, or CLI (`--settings`) settings \u2014 project settings (.claude/settings.json and .claude/settings.local.json) are ignored.") }).optional());
 var LZe = M(() => C({ allowWrite: I(_()).optional().describe("Additional paths to allow writing within the sandbox. Merged with paths from Edit(...) allow permission rules."), denyWrite: I(_()).optional().describe("Additional paths to deny writing within the sandbox. Merged with paths from Edit(...) deny permission rules."), denyRead: I(_()).optional().describe("Additional paths to deny reading within the sandbox. Merged with paths from Read(...) deny permission rules."), allowRead: I(_()).optional().describe("Paths to re-allow reading within denyRead regions. Takes precedence over denyRead for matching paths."), allowManagedReadPathsOnly: R().optional().describe("When true (set in managed settings), only allowRead paths from policySettings are used."), disabled: R().optional().describe("macOS and Linux/WSL only: skip filesystem isolation entirely while keeping network and seccomp isolation. Ignored on native Windows, where the sandboxed process runs as a separate user with no inherent rights, so skipping the filesystem rules would withhold every access grant rather than loosen them \u2014 filesystem isolation stays on there. Sandboxed commands get unrestricted read/write access to the host filesystem; network egress is still confined to network.allowedDomains. Intended for deployments whose goal is egress control rather than filesystem containment. Does not change Bash prompting: sandbox.autoAllowBashIfSandboxed is independent and still defaults to true, so set it to false to keep prompting for sandboxed commands. Drops the read protection from filesystem.denyRead and credentials.files deny entries for sandboxed commands, since both are enforced by the filesystem layer this turns off; credentials.files mask entries (sentinel binds) and credentials.envVars deny/mask are unaffected. Only honored from user, managed/policy, or CLI (`--settings`) settings \u2014 project settings (.claude/settings.json and .claude/settings.local.json) are ignored. If managed settings configure sandbox.filesystem at all, or list any sandbox.credentials.files deny entry, only managed settings can set this: an admin who deployed filesystem restrictions must not have them switched off by a user-writable file. (sandbox.credentials.envVars and credentials.files mask entries do not pin it \u2014 env scrubbing and sentinel binds are independent of the filesystem layer and survive this setting.) When unset, filesystem isolation stays on.") }).optional());
@@ -30841,6 +30861,7 @@ var kS = M(() => st(B8, C({ name: td().describe("Environment variable name."), m
 })));
 var nd = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"];
 var hI = "_INVALID_PAIR_";
+var K8 = "_PARENT_PAIR_SUPPRESSOR_";
 var RS = M(() => C({ accessKeyIdVar: td().describe("Name of the masked env var holding the AWS access key id."), secretAccessKeyVar: td().describe("Name of the masked env var holding the AWS secret access key."), sessionTokenVar: td().optional().describe("Optional name of the masked env var holding the AWS session token (temporary credentials). When set, the proxy sends the real token as x-amz-security-token on re-signed requests and adds it to the signed header set if the client did not.") }).superRefine((e, t) => {
   let n = /* @__PURE__ */ new Map();
   for (let [r, o] of [["accessKeyIdVar", e.accessKeyIdVar], ["secretAccessKeyVar", e.secretAccessKeyVar], ["sessionTokenVar", e.sessionTokenVar]]) {
@@ -30866,7 +30887,7 @@ var NZe = M(() => C({ files: I(CS()).optional().describe("Credential files or di
     for (let a of i) n.add(a);
   }
 }).optional());
-var gI = M(() => C({ enabled: R().optional(), failIfUnavailable: R().optional().describe("Exit with an error at startup if sandbox.enabled is true but the sandbox cannot start (missing dependencies or unsupported platform). When false (default), a warning is shown and commands run unsandboxed. Intended for managed-settings deployments that require sandboxing as a hard gate."), autoAllowBashIfSandboxed: R().optional(), allowUnsandboxedCommands: R().optional().describe("Allow commands to run outside the sandbox via the dangerouslyDisableSandbox parameter. When false, the dangerouslyDisableSandbox parameter is completely ignored and all commands must run sandboxed. Default: true."), network: DZe(), filesystem: LZe(), credentials: NZe(), ignoreViolations: X(_(), I(_())).optional(), enableWeakerNestedSandbox: R().optional(), enableWeakerNetworkIsolation: R().optional().describe("macOS only: Allow access to com.apple.trustd.agent in the sandbox. Needed for Go-based CLI tools (gh, gcloud, terraform, etc.) to verify TLS certificates when using httpProxyPort with a MITM proxy and custom CA. **Reduces security** \u2014 opens a potential data exfiltration vector through the trustd service. Default: false"), allowAppleEvents: R().optional().describe("macOS only: Allow sandboxed commands to send Apple Events (and look up the appleeventsd Mach service). Needed for `open`, `osascript`, and browser-based auth flows that open URLs. **Removes code-execution isolation** \u2014 sandboxed commands can launch other applications unsandboxed with no user prompt, and can script running apps (e.g. Terminal) subject to the user's per-app TCC automation consent. Only honored from user, managed/policy, or CLI (--settings) settings \u2014 project settings (.claude/settings.json and .claude/settings.local.json) are ignored. Default: false"), excludedCommands: I(_()).optional(), ripgrep: C({ command: _(), args: I(_()).optional() }).optional().describe("Custom ripgrep configuration for bundled ripgrep support. Only honored from user, managed/policy, or CLI (--settings) settings \u2014 project settings (.claude/settings.json and .claude/settings.local.json) are ignored."), bwrapPath: st((e) => typeof e === "string" && (0, import_path22.isAbsolute)(e) ? e : void 0, _()).optional().catch(void 0).describe("Linux/WSL only: Absolute path to the bwrap (bubblewrap) binary. Overrides auto-detection via PATH. Only honored from admin-controlled managed settings."), socatPath: st((e) => typeof e === "string" && (0, import_path22.isAbsolute)(e) ? e : void 0, _()).optional().catch(void 0).describe("Linux/WSL only: Absolute path to the socat binary used for the sandbox network proxy. Overrides auto-detection via PATH. Only honored from admin-controlled managed settings.") }).passthrough());
+var gI = M(() => C({ enabled: R().optional(), failIfUnavailable: R().optional().describe("Exit with an error at startup if sandbox.enabled is true but the sandbox cannot start (missing dependencies or unsupported platform). When false (default), a warning is shown and commands run unsandboxed. Intended for managed-settings deployments that require sandboxing as a hard gate."), autoAllowBashIfSandboxed: R().optional(), allowUnsandboxedCommands: R().optional().describe("Allow commands to run outside the sandbox via the dangerouslyDisableSandbox parameter. When false, the dangerouslyDisableSandbox parameter is completely ignored and all commands must run sandboxed. Default: true."), network: DZe(), filesystem: LZe(), credentials: NZe(), ignoreViolations: X(_(), I(_())).optional(), enableWeakerNestedSandbox: R().optional(), enableWeakerNetworkIsolation: R().optional().describe("macOS only: Allow access to com.apple.trustd.agent in the sandbox. Needed for Go-based CLI tools (gh, gcloud, terraform, etc.) to verify TLS certificates when using httpProxyPort with a MITM proxy and custom CA. **Reduces security** \u2014 opens a potential data exfiltration vector through the trustd service. Default: false"), allowAppleEvents: R().optional().describe("macOS only: Allow sandboxed commands to send Apple Events (and look up the appleeventsd Mach service). Needed for `open`, `osascript`, and browser-based auth flows that open URLs. **Removes code-execution isolation** \u2014 sandboxed commands can launch other applications unsandboxed with no user prompt, and can script running apps (e.g. Terminal) subject to the user's per-app TCC automation consent. Only honored from user, managed/policy, or CLI (--settings) settings \u2014 project settings (.claude/settings.json and .claude/settings.local.json) are ignored. Default: false"), excludedCommands: I(_()).optional(), ripgrep: C({ command: _(), args: I(_()).optional() }).optional().describe("Custom ripgrep configuration for bundled ripgrep support. Only honored from user, managed/policy, or CLI (--settings) settings \u2014 project settings (.claude/settings.json and .claude/settings.local.json) are ignored."), bwrapPath: st((e) => typeof e === "string" && (0, import_path24.isAbsolute)(e) ? e : void 0, _()).optional().catch(void 0).describe("Linux/WSL only: Absolute path to the bwrap (bubblewrap) binary. Overrides auto-detection via PATH. Only honored from admin-controlled managed settings."), socatPath: st((e) => typeof e === "string" && (0, import_path24.isAbsolute)(e) ? e : void 0, _()).optional().catch(void 0).describe("Linux/WSL only: Absolute path to the socat binary used for the sandbox network proxy. Overrides auto-detection via PATH. Only honored from admin-controlled managed settings.") }).passthrough());
 var Xm = ["acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "plan"];
 var G8 = [...Xm];
 var W8 = G8;
@@ -30933,7 +30954,7 @@ function pX() {
   return { sourceCommand: _().max(vI + 20).optional().catch(void 0).describe("The `command`-source command the user accepted at explicit install/update. The once-per-session background re-resolve only runs while the marketplace entry still declares this exact command; a changed command (or an entry that became command-sourced later) is skipped with a warning until the user runs an explicit update."), sourceProducerPath: _().max(4096).refine(iX, { message: "must be an absolute path" }).optional().catch(void 0).describe("The directory a `command`-source plugin was last resolved to (what its command printed). Served in place in link mode and re-copied every session in copy mode, so the sandbox write-denies it; refreshed on every install/update, including no-op updates that resolve to a new location."), previousProducerPaths: I(Ae()).transform((e) => e.filter((t) => typeof t === "string" && t.length <= 4096 && iX(t)).slice(-e5e)).optional().catch(void 0).describe("Producer directories this installation was resolved to before the current one (most recent last, bounded). A concurrent older session may still serve one of them, so the sandbox keeps write-denying them too.") };
 }
 function iX(e) {
-  return import_path23.posix.isAbsolute(e) || import_path23.win32.isAbsolute(e);
+  return import_path25.posix.isAbsolute(e) || import_path25.win32.isAbsolute(e);
 }
 var fX = /[^\x20-\x7E]| {4,}/;
 function wI() {
@@ -31380,7 +31401,7 @@ function vYe(e, t, n = {}) {
     if (n.rejectDriveRelative) {
       if (!/^[A-Za-z]:\\/.test(r) && !o && /^(\\|[A-Za-z]:)/.test(r)) return false;
     }
-    if (import_path21.win32.normalize(r) !== r) return false;
+    if (import_path23.win32.normalize(r) !== r) return false;
     let s = r.split("\\");
     if (s.some((a) => a === "." || a === "..")) return false;
     if (s.some((a, c) => /[. ]$/.test(a) || a.includes(":") && !(c === 0 && /^[A-Za-z]:$/.test(a)))) return false;
@@ -31390,7 +31411,7 @@ function vYe(e, t, n = {}) {
   }
   if (n.rejectNetworkRoot && EYe(e)) return false;
   if (n.rejectMagicLinkRoot && xYe(e)) return false;
-  if (import_path21.posix.normalize(e) !== e) return false;
+  if (import_path23.posix.normalize(e) !== e) return false;
   if (e.split("/").some((r) => r === "." || r === "..")) return false;
   if (/\/{2}/.test(e)) return false;
   return !e.endsWith("/") || e === "/";
@@ -31427,7 +31448,7 @@ function MYe(e) {
 }
 function NYe(e) {
   let t = LYe(e), n = MYe(e);
-  return _().max(1024, { message: "path must be at most 1024 characters" }).refine((r) => !bYe.test(r), { message: "path must not contain control, line/paragraph-separator, or invisible (default-ignorable) characters" }).refine((r) => (t === "win32" ? import_path21.win32 : import_path21.posix).isAbsolute(r), { message: "path must be absolute" }).refine((r) => !(t === "win32" && n.requireWin32ExecutableSuffix) || wYe.test(r), { message: "path must end in .exe or .ps1 on Windows" }).refine((r) => t !== "win32" || !TYe(r), { message: CYe }).refine((r) => vYe(r, t, n), { message: t === "win32" ? 'path must be in normalized form: no "." or ".." segments, no doubled or trailing separators, no component ending in "." or a space, no ":" outside the drive letter, no device-namespace (\\\\?\\) prefix, no drive-relative (\\dir or C:name) or UNC (\\\\server\\share) form' : 'path must be in normalized form: no "." or ".." segments, no doubled or trailing separators, and not under a network automount root (/net/<host>, /Network/Servers) or a kernel magic-link root (/proc, /dev/fd)' }).describe("Absolute path to the helper executable");
+  return _().max(1024, { message: "path must be at most 1024 characters" }).refine((r) => !bYe.test(r), { message: "path must not contain control, line/paragraph-separator, or invisible (default-ignorable) characters" }).refine((r) => (t === "win32" ? import_path23.win32 : import_path23.posix).isAbsolute(r), { message: "path must be absolute" }).refine((r) => !(t === "win32" && n.requireWin32ExecutableSuffix) || wYe.test(r), { message: "path must end in .exe or .ps1 on Windows" }).refine((r) => t !== "win32" || !TYe(r), { message: CYe }).refine((r) => vYe(r, t, n), { message: t === "win32" ? 'path must be in normalized form: no "." or ".." segments, no doubled or trailing separators, no component ending in "." or a space, no ":" outside the drive letter, no device-namespace (\\\\?\\) prefix, no drive-relative (\\dir or C:name) or UNC (\\\\server\\share) form' : 'path must be in normalized form: no "." or ".." segments, no doubled or trailing separators, and not under a network automount root (/net/<host>, /Network/Servers) or a kernel magic-link root (/proc, /dev/fd)' }).describe("Absolute path to the helper executable");
 }
 var jI = [...ss, "default"];
 var DI = ["path", "script", "interpreter", "outputBehavior", "timeoutMs", "refreshIntervalMs", "defaultSettings"];
@@ -31753,6 +31774,9 @@ function e7(e) {
 function YX(e, t, n) {
   return me([e, typeof t === "string" ? t : null, typeof n === "string" ? n : null]);
 }
+function t7(e) {
+  return e.replace(/[^\x20-\x7e]/gu, "?");
+}
 function VYe(e) {
   let t = e.extraKnownMarketplaces;
   if (t !== void 0 && t !== null) return t;
@@ -31764,14 +31788,18 @@ function VYe(e) {
   }
   return;
 }
+var ZYe = "remote-settings.json";
 var r7 = "remote-settings-helper-consent";
 function YYe() {
-  return (0, import_path20.join)(Gt(), r7);
+  return (0, import_path22.join)(Gt(), r7);
 }
 function JYe(e) {
   if (e.policyHelpers === void 0 && e.extraKnownMarketplaces === void 0 && !Jm.some(({ alias: n, canonical: r }) => r === "extraKnownMarketplaces" && e[n] !== void 0)) return;
   let t = XX(e);
   return QX(t) ? e7(t) : void 0;
+}
+function XYe(e) {
+  return Ym(e, (t, n) => n.startsWith("$") && n !== "$schema");
 }
 var o7 = class {
   sessionCache = null;
@@ -31816,6 +31844,20 @@ function zI() {
 function BS() {
   return;
 }
+function eJe() {
+  return BS() ?? (0, import_path22.join)(Gt(), ZYe);
+}
+function tJe() {
+  try {
+    let e = rJe();
+    if (e === null) return null;
+    let t = yt(_u(e));
+    if (!t || typeof t !== "object" || Array.isArray(t)) return null;
+    return XYe(t);
+  } catch {
+    return null;
+  }
+}
 function nJe() {
   let e = HI();
   if (e !== void 0) return e.attestation;
@@ -31824,6 +31866,11 @@ function nJe() {
   } catch {
     return;
   }
+}
+function rJe() {
+  let e = HI();
+  if (e !== void 0) return e.content;
+  return sc(eJe());
 }
 function HI() {
   let e = zI().backendView;
@@ -31837,6 +31884,41 @@ function HI() {
 var t2t = en.state("remote-settings");
 var n2t = en.state(r7);
 var oJe = new Set(["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "CLAUDE_CODE_PROXY_RESOLVES_HOSTS", "CLAUDE_CODE_ENABLE_PROXY_AUTH_HELPER", "CLAUDE_CODE_PROXY_AUTH_HELPER_TTL_MS", "API_FORCE_IDLE_TIMEOUT", "ANTHROPIC_UNIX_SOCKET", "NODE_EXTRA_CA_CERTS", "CLAUDE_CODE_CERT_STORE", "CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY", "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE", "ALL_PROXY", "NODE_OPTIONS", "NODE_TLS_REJECT_UNAUTHORIZED", ...aI, ...cI, "AWS_ENDPOINT_URL_STS", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_SSO", "AWS_ENDPOINT_URL_SSO_OIDC", "AWS_ENDPOINT_URL_BEDROCK", "AWS_ENDPOINT_URL_BEDROCK_RUNTIME", ...pI, ...fI, ...mI, "CLOUDSDK_CONFIG", "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES", "GCLOUD_PROJECT", "CLAUDE_CODE_CUSTOM_OAUTH_URL", ...lI, "CLAUDE_CODE_API_BASE_URL", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_OAUTH_SCOPES", "CLAUDE_CODE_OAUTH_CLIENT_ID", "CLAUDE_CODE_SESSION_ACCESS_TOKEN", "CLAUDE_SESSION_INGRESS_TOKEN_FILE", "CLAUDE_CODE_ENVIRONMENT_KIND", "CLAUDE_CODE_REMOTE_SESSION_ID", "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID", "ANTHROPIC_WORKSPACE_ID", "ANTHROPIC_SERVICE_ACCOUNT_ID", "ANTHROPIC_IDENTITY_TOKEN", "ANTHROPIC_IDENTITY_TOKEN_FILE", "ANTHROPIC_SCOPE", "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR", "CLAUDE_CODE_FEDERATION_CACHE_DIR", "HOME", "XDG_CONFIG_HOME", "APPDATA", "USERPROFILE", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_HOST_CREDS_FILE", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "CLAUDE_CODE_HOST_AUTH_ENV_VAR", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_REMOTE_SETTINGS_PATH", "CLAUDE_CODE_MANAGED_SETTINGS_PATH", "CLAUDE_CODE_DISABLE_ADMIN_ENV_UNION", "CLAUDE_CODE_MOCK_REMOTE_SETTINGS", "USE_LOCAL_OAUTH", "USE_STAGING_OAUTH", "CLAUDE_LOCAL_OAUTH_API_BASE", "CLAUDE_LOCAL_OAUTH_APPS_BASE", "CLAUDE_LOCAL_OAUTH_CONSOLE_BASE", "CLAUDE_BRIDGE_BASE_URL", "CLAUDE_BRIDGE_OAUTH_TOKEN", "CLAUDE_BRIDGE_SESSION_INGRESS_URL", "CLAUDE_REMOTE_TOOLS_BRIDGE_URL"].map((e) => e.toUpperCase()));
+function sJe(e) {
+  if (!e?.env) return e;
+  let t = Ym(e.env, (n, r) => oJe.has(r.toUpperCase()));
+  return { ...e, env: t };
+}
+function iJe() {
+  let e = zI();
+  if (!BS() && e.eligible !== true) return null;
+  if (e.sessionCache) return e.sessionCache;
+  let t = HI() !== void 0, n = tJe();
+  if (n) {
+    if (e.seedFromDisk(n), t) cc().invalidatePolicyLayer();
+    else j8();
+    return n;
+  }
+  return null;
+}
+function s7() {
+  let e = iJe(), t = zI();
+  if (e === t.verifiedPayload || BS()) return e;
+  if (e === null) return null;
+  if (t.unverifiedView?.raw !== e) t.unverifiedView = { raw: e, view: sJe(e) };
+  return t.unverifiedView.view;
+}
+var i7 = ["userSettings", "projectSettings", "localSettings", "flagSettings", "policySettings"];
+function aJe(e) {
+  return e !== void 0 && (e.commit !== void 0 || e.pr !== void 0);
+}
+function a7(e, t) {
+  let n = e?.commitTrailers;
+  if (typeof n === "boolean") return n ? "explicit-enabled" : "disabled";
+  if (e !== void 0 && aJe(e)) return e.commit === "" ? "disabled" : "implicit-enabled";
+  if (t !== void 0) return t ? "implicit-enabled" : "disabled";
+  return;
+}
 var c7 = "com.anthropic.claudecode";
 var rh = "HKLM\\SOFTWARE\\Policies\\ClaudeCode";
 var oh = "HKCU\\SOFTWARE\\Policies\\ClaudeCode";
@@ -31859,12 +31941,24 @@ function KS() {
 function p7() {
   let e = "";
   try {
-    e = (0, import_os8.userInfo)().username;
+    e = (0, import_os9.userInfo)().username;
   } catch {
   }
   let t = [];
   if (e) t.push({ path: `/Library/Managed Preferences/${e}/${c7}.plist`, label: "per-user managed preferences" });
   return t.push({ path: `/Library/Managed Preferences/${c7}.plist`, label: "device-level managed preferences" }), t;
+}
+var f7 = 512;
+function m7(e) {
+  return e.map(lJe);
+}
+function lJe(e) {
+  let { file: t, severity: n, docLink: r, statusOnly: o, startupFatal: s, mcpErrorMetadata: i, path: a, message: c, expected: l, suggestion: u, invalidValue: p, ...f } = e, m = f;
+  return { file: t, severity: n, docLink: r, statusOnly: o, startupFatal: s, mcpErrorMetadata: i, path: sh(a), message: sh(c), expected: l === void 0 ? void 0 : sh(l), suggestion: u === void 0 ? void 0 : sh(u), invalidValue: typeof p === "string" ? sh(p) : void 0 };
+}
+function sh(e) {
+  let t = t7(e.replace(/\s+/gu, " "));
+  return t.length > f7 ? `${t.slice(0, f7 - 1)}\u2026` : t;
 }
 var Fs = "https://code.claude.com/docs/en";
 var uJe = [{ matches: (e) => e.path === "permissions.defaultMode" && e.code === "invalid_value", tip: { suggestion: 'Valid modes: "acceptEdits" (ask before file changes), "plan" (analysis only), "bypassPermissions" (auto-accept all), or "default" (standard behavior)', docLink: `${Fs}/iam#permission-modes` } }, { matches: (e) => e.path === "apiKeyHelper" && e.code === "invalid_type", tip: { suggestion: 'Provide a shell command that outputs your API key to stdout. The script should output only the API key. Example: "/bin/generate_temp_api_key.sh"' } }, { matches: (e) => e.path === "cleanupPeriodDays" && e.code === "too_small", tip: { suggestion: 'cleanupPeriodDays must be at least 1. To keep transcripts for a long time, set a large number (e.g. 3650 for ~10 years). To disable transcript writes entirely, remove this setting and use the --no-session-persistence CLI flag or the SDK persistSession:false option instead. (0 is rejected because it previously silently disabled all transcript writes, which users setting it to mean "never clean up" did not expect.)' } }, { matches: (e) => e.path.startsWith("env.") && e.code === "invalid_type", tip: { suggestion: 'Environment variables must be strings. Wrap numbers and booleans in quotes. Example: "DEBUG": "true", "PORT": "3000"', docLink: `${Fs}/settings#environment-variables` } }, { matches: (e) => (e.path === "permissions.allow" || e.path === "permissions.deny") && e.code === "invalid_type" && e.expected === "array", tip: { suggestion: 'Permission rules must be in an array. Format: ["Tool(specifier)"]. Examples: ["Bash(npm run build)", "Edit(docs/**)", "Read(~/.zshrc)"]. Use * for wildcards.' } }, { matches: (e) => e.path.startsWith("hooks.") && e.code === "invalid_key", tip: { suggestion: "Not a recognized hook event. Common events: PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd, Stop. Check spelling and capitalization.", docLink: `${Fs}/hooks` } }, { matches: (e) => /\.hooks\.\d+\.command$/.test(e.path) && e.code === "invalid_type" && e.received === "undefined", tip: { suggestion: 'Command hooks require `command`. For exec form (no shell), set `command` to the executable and `args` to its arguments: {"type": "command", "command": "echo", "args": ["hi"]}. For shell form, set `command` to the full shell string: {"type": "command", "command": "echo hi"}.', docLink: `${Fs}/hooks#exec-form-and-shell-form` } }, { matches: (e) => e.path.includes("hooks") && e.code === "invalid_type", tip: { suggestion: 'Hooks use a matcher + hooks array. The matcher is a string: a tool name ("Bash"), pipe-separated list ("Edit|Write"), or empty to match all. Example: {"PostToolUse": [{"matcher": "Edit|Write", "hooks": [{"type": "command", "command": "echo Done"}]}]}' } }, { matches: (e) => e.code === "invalid_type" && e.expected === "boolean", tip: { suggestion: 'Use true or false without quotes. Example: "includeCoAuthoredBy": true' } }, { matches: (e) => e.code === "unrecognized_keys", tip: { suggestion: "Check for typos or refer to the documentation for valid fields", docLink: `${Fs}/settings` } }, { matches: (e) => e.code === "invalid_value" && e.enumValues !== void 0, tip: { suggestion: void 0 } }, { matches: (e) => e.code === "invalid_type" && e.expected === "object" && e.received === null && e.path === "", tip: { suggestion: "Check for missing commas, unmatched brackets, or trailing commas. Use a JSON validator to identify the exact syntax error." } }, { matches: (e) => e.path === "permissions.additionalDirectories" && e.code === "invalid_type", tip: { suggestion: 'Must be an array of directory paths. Example: ["~/projects", "/tmp/workspace"]. You can also use --add-dir flag or /add-dir command', docLink: `${Fs}/iam#working-directories` } }];
@@ -32080,6 +32174,58 @@ function vJe(e) {
 function fc(e, t, n) {
   return [...O8(e, t), ...fJe(e, t), ...hJe(e, t), ...SJe(e, t), ...EJe(e, t), ...xJe(e, t), ...n?.skipMcpServerEntryFilter ? [] : _Je(e, t, { keepWholeFieldInvalid: n?.mcpServerEntrySalvageOnly })];
 }
+function qI(e) {
+  let t = new Set(e.allowedSources);
+  return t.add("flagSettings"), t.add("policySettings"), i7.filter((n) => t.has(n));
+}
+function TJe() {
+  return (0, import_path21.join)(ac(), "managed-settings.json");
+}
+function VI(e) {
+  if (jr() === "wsl" && e.wslInherits?.()) {
+    let t = KI(cd, e.store);
+    if (t.settings) return t;
+    let n = KI(ac(), e.store);
+    return { settings: n.settings, errors: [...t.errors, ...n.errors] };
+  }
+  return KI(ac(), e.store);
+}
+function CJe(e) {
+  return e.endsWith(".json") && !e.startsWith(".");
+}
+function KI(e, t) {
+  let n = [], r = {}, o = false, { settings: s, errors: i } = ud((0, import_path21.join)(e, "managed-settings.json"), t, void 0, true);
+  if (n.push(...i), s && Object.keys(s).length > 0) r = zn(r, s, Jr), o = true;
+  let a = (0, import_path21.join)(e, "managed-settings.d");
+  try {
+    let c = t.folderListingForPolicyWalk(a), l;
+    if (c !== void 0) l = c;
+    else l = Qe().readdirSync(a).filter((u) => (u.isFile() || u.isSymbolicLink()) && CJe(u.name)).map((u) => u.name).sort(), t.noteWalkListing(a, l);
+    for (let u of l) {
+      let { settings: p, errors: f } = ud((0, import_path21.join)(a, u), t, void 0, true);
+      if (n.push(...f), p && Object.keys(p).length > 0) r = zn(r, p, Jr), o = true;
+    }
+  } catch (c) {
+    let l = Ne(c);
+    if (l !== "ENOENT" && l !== "ENOTDIR") de(`managed-settings.d read failed: ${c}`, { level: "error" });
+  }
+  return { settings: o && mc(r) ? r : null, errors: n };
+}
+function kJe(e, t) {
+  if (br(e)) LJe(t);
+  else de(`settings file read failed at ${t}: ${e}`, { level: "error" });
+}
+function ud(e, t, n, r) {
+  let o = n !== void 0 ? `${e}\0pinned` : e, s = t.parsedFiles.get(o);
+  if (s) return { settings: s.settings ? fo(s.settings) : null, errors: s.errors };
+  let i = IJe(e, n, r);
+  return t.parsedFiles.set(o, i), { settings: i.settings ? fo(i.settings) : null, errors: i.errors };
+}
+function ZI(e) {
+  if (!e.mdm) return { settings: null, errors: [] };
+  let t = e.mdm();
+  return { settings: Object.keys(t.settings).length > 0 ? t.settings : null, errors: t.errors };
+}
 function WS(e, t) {
   let n = S7.get(e), r = n?.get(t);
   if (r) return { settings: r.settings && fo(r.settings), errors: r.errors.map((s) => ({ ...s })) };
@@ -32099,13 +32245,593 @@ function A7(e, t) {
     if (t.push({ file: e, path: n.path, message: n.message, severity: "warning", ...n.statusOnly && { statusOnly: n.statusOnly }, ...n.startupFatal && { startupFatal: n.startupFatal } }), n.statusOnly || n.startupFatal) de(`${e}: ${n.path}: ${n.message}`, { level: n.startupFatal ? "error" : "warn" });
   };
 }
+function T7(e) {
+  let t = e?.remote ? e.remote() : s7();
+  if (!t || Object.keys(t).length === 0) return { settings: null, errors: [] };
+  let { settings: n, errors: r } = WS(t, "remote managed settings");
+  return { settings: n, errors: m7(r) };
+}
+function OJe(e) {
+  let t = e.parentManaged;
+  if (!t || Object.keys(t).length === 0) return { settings: null, errors: [] };
+  return WS(t, "parent managed settings");
+}
+function C7(e) {
+  let t = e.flagInline;
+  if (!t) return { settings: null, errors: [] };
+  let n = fo(t), r = fc(n, "SDK inline settings"), o = ad().safeParse(n);
+  if (!o.success) return { settings: null, errors: [...r, ...ih(o.error, "SDK inline settings")] };
+  return { settings: o.data, errors: r };
+}
+var PJe = 2097152;
+function IJe(e, t, n) {
+  try {
+    let r;
+    if (t !== void 0) r = t;
+    else {
+      let { resolvedPath: o } = tf(Qe(), e);
+      r = sc(o, PJe);
+    }
+    return DJe(r, e, n);
+  } catch (r) {
+    return NJe(r, e);
+  }
+}
+function DJe(e, t, n) {
+  if (e.trim() === "") return { settings: {}, errors: [] };
+  let r = fo(ic(e, false));
+  if (n) {
+    let i = fc(r, t, { skipMcpServerEntryFilter: true }), a = [], c = $I(A7(t, a), t).safeParse(r);
+    if (!c.success) return { settings: null, errors: [...i, ...ih(c.error, t)] };
+    return { settings: c.data, errors: [...i, ...a] };
+  }
+  let o = fc(r, t), s = ad().safeParse(r);
+  if (!s.success) {
+    let i = ih(s.error, t);
+    return { settings: null, errors: [...o, ...i] };
+  }
+  return { settings: s.data, errors: o };
+}
+function LJe(e) {
+  de(`Broken symlink or missing file encountered for settings.json at path: ${e}`);
+}
+function MJe() {
+  return { settings: null, errors: [] };
+}
+function NJe(e, t) {
+  if (kJe(e, t), br(e)) return MJe();
+  return { settings: null, errors: [{ file: t, path: "", message: `Settings file could not be read: ${e instanceof Error ? e.message : String(e)}`, severity: "fatal" }] };
+}
+function E7(e, t) {
+  switch (e) {
+    case "userSettings":
+      return (0, import_path21.resolve)(Gt());
+    case "policySettings":
+    case "projectSettings":
+      return (0, import_path21.resolve)(t.cwd);
+    case "localSettings":
+      return k7(t.cwd, t.canonicalGitRoot);
+    case "flagSettings":
+      return t.flagPath ? (0, import_path21.dirname)((0, import_path21.resolve)(t.flagPath)) : (0, import_path21.resolve)(t.cwd);
+  }
+}
+function k7(e, t) {
+  let n = UJe(e, t);
+  if (n.decided !== void 0) return n.decided;
+  if (!$Je(n.root)) return n.cwdResolved;
+  return n.root;
+}
+function UJe(e, t) {
+  let n = t?.(e);
+  if (!n) return { decided: (0, import_path21.resolve)(e) };
+  let r = (0, import_path21.resolve)(n), o = (0, import_path21.resolve)(e);
+  if (r === o) return { decided: r };
+  let s;
+  try {
+    s = zJe();
+  } catch {
+    return { decided: o };
+  }
+  if (r === s) return { decided: o };
+  return { decided: void 0, root: r, cwdResolved: o };
+}
+function FJe(e) {
+  return cc().localStoreProbes.canonicalRootOwnerUids(e, jJe);
+}
+function jJe(e) {
+  let t = Qe(), n = null;
+  try {
+    n = t.lstatSync((0, import_path21.join)(e, ".claude")).uid;
+  } catch (r) {
+    if (!br(r)) throw r;
+  }
+  return { rootUid: t.statSync(e).uid, gitEntryUid: t.lstatSync((0, import_path21.join)(e, ".git")).uid, claudeEntryUid: n };
+}
+function $Je(e) {
+  if (typeof process.getuid !== "function" && typeof process.geteuid !== "function") return de(`localSettings: not canonicalizing the consent store to ${e} \u2014 this platform has no uid semantics to verify directory ownership with, so the store stays at the session cwd (canonicalization is POSIX-only)`, { level: "warn" }), false;
+  let t = typeof process.geteuid === "function" ? process.geteuid() : process.getuid?.();
+  try {
+    let { rootUid: n, gitEntryUid: r, claudeEntryUid: o } = FJe(e);
+    if (n === t && r === t && (o === null || o === t)) return true;
+    return de(`localSettings: not canonicalizing the consent store to ${e} \u2014 it (uid ${n}), its .git entry (uid ${r}), or its .claude entry (uid ${o ?? "absent"}) is not owned by the current user (uid ${t}); the store stays at the session cwd (the pre-canonicalization behavior). If you own this repo, chown it (including .git and .claude) or run from a directory you own.`, { level: "warn" }), false;
+  } catch (n) {
+    return de(`localSettings: not canonicalizing the consent store to ${e} \u2014 its ownership could not be verified (${n instanceof Error ? n.message : String(n)}); the store stays at the session cwd`, { level: "warn" }), false;
+  }
+}
+function zJe() {
+  return cc().localStoreProbes.normalizedRealHomeDir(HJe);
+}
+function HJe() {
+  let e = iE((0, import_os8.homedir)());
+  if (e === null) throw Error("home directory realpath unavailable");
+  return ct(e);
+}
+var x7 = { default: "settings.json", cowork: "cowork_settings.json" };
+function BJe(e) {
+  if (e.coworkPlugins || Mn.CLAUDE_CODE_USE_COWORK_PLUGINS) return x7.cowork;
+  return x7.default;
+}
+function ch(e, t) {
+  switch (e) {
+    case "userSettings":
+      return (0, import_path21.join)(E7(e, t), BJe(t));
+    case "projectSettings":
+    case "localSettings":
+      return (0, import_path21.join)(E7(e, t), R7(e));
+    case "policySettings":
+      return TJe();
+    case "flagSettings":
+      return t.flagPath;
+  }
+}
+function R7(e) {
+  switch (e) {
+    case "projectSettings":
+      return (0, import_path21.join)(".claude", "settings.json");
+    case "localSettings":
+      return (0, import_path21.join)(".claude", "settings.local.json");
+  }
+}
+function O7(e) {
+  if (k7(e.cwd, e.canonicalGitRoot) === (0, import_path21.resolve)(e.cwd)) return;
+  return (0, import_path21.join)((0, import_path21.resolve)(e.cwd), R7("localSettings"));
+}
+function P7(e, t) {
+  let n = t.store.perSource.get(e);
+  if (n !== void 0) return n;
+  let r = c8e(e, t);
+  return t.store.perSource.set(e, r), r;
+}
+function KJe(e) {
+  return !e || e.parentSettingsBehavior === "merge";
+}
+var I7 = [{ path: ["allowManagedPermissionRulesOnly"], restrictive: true }, { path: ["allowManagedHooksOnly"], restrictive: true }, { path: ["allowManagedMcpServersOnly"], restrictive: true }, { path: ["enforceAvailableModels"], restrictive: true }, { path: ["disableAllHooks"], restrictive: true }, { path: ["disableClaudeAiConnectors"], restrictive: true }, { path: ["disableCommandPluginSources"], restrictive: true }, { path: ["disableSideloadFlags"], restrictive: true }, { path: ["disableSkillShellExecution"], restrictive: true }, { path: ["disableRemoteControl"], restrictive: true }, { path: ["disableAgentView"], restrictive: true }, { path: ["disableWorkflows"], restrictive: true }, { path: ["disableArtifact"], restrictive: true }, { path: ["disableBundledSkills"], restrictive: true }, { path: ["fastModePerSessionOptIn"], restrictive: true }, { path: ["isolatePeerMachines"], restrictive: true }, { path: ["strictPluginOnlyCustomization"], restrictive: true }, { path: ["disableAutoMode"], restrictive: "disable" }, { path: ["disableDeepLinkRegistration"], restrictive: "disable" }, { path: ["permissions", "disableBypassPermissionsMode"], restrictive: "disable" }, { path: ["permissions", "disableAutoMode"], restrictive: "disable" }, { path: ["autoMode", "classifyAllShell"], restrictive: true }, ...[], { path: ["worktree", "bgIsolation"], restrictive: "worktree" }, { path: ["enableArtifact"], restrictive: false }, { path: ["enableWorkflows"], restrictive: false }, { path: ["syncClaudeAiSkills"], restrictive: false }, { path: ["syncClaudeAiPlugins"], restrictive: false }, { path: ["useAutoModeDuringPlan"], restrictive: false }, { path: ["skipDangerousModePermissionPrompt"], restrictive: false }, { path: ["skipAutoPermissionPrompt"], restrictive: false }, { path: ["enableAllProjectMcpServers"], restrictive: false }, { path: ["channelsEnabled"], restrictive: false }, { path: ["skipWebFetchPreflight"], restrictive: false }, { path: ["skipWorkflowUsageWarning"], restrictive: false }, { path: ["autoUploadSessions"], restrictive: false }, { path: ["remoteControlAtStartup"], restrictive: false }, { path: ["autoContinueAtUsageLimit"], restrictive: false }, ...[], { path: ["attribution", "sessionUrl"], restrictive: false }, { path: ["crossSessionInbound"], restrictive: ["refuse", "hold"] }, { path: ["modelProposedGoals"], restrictive: ["disabled", "alwaysAsk"] }, { path: ["feedbackDrafts"], restrictive: "off" }, { path: ["askUserQuestionTimeout"], restrictive: "never" }, { path: ["dialogExpiry"], restrictive: "never" }, { path: ["sandbox", "enabled"], restrictive: true }, { path: ["sandbox", "failIfUnavailable"], restrictive: true }, { path: ["sandbox", "autoAllowBashIfSandboxed"], restrictive: false }, { path: ["sandbox", "allowUnsandboxedCommands"], restrictive: false }, { path: ["sandbox", "enableWeakerNestedSandbox"], restrictive: false }, { path: ["sandbox", "enableWeakerNetworkIsolation"], restrictive: false }, { path: ["sandbox", "allowAppleEvents"], restrictive: false }, { path: ["sandbox", "network", "allowManagedDomainsOnly"], restrictive: true }, { path: ["sandbox", "network", "strictAllowlist"], restrictive: true }, { path: ["sandbox", "network", "allowAllUnixSockets"], restrictive: false }, { path: ["sandbox", "network", "allowLocalBinding"], restrictive: false }, { path: ["sandbox", "filesystem", "allowManagedReadPathsOnly"], restrictive: true }, { path: ["sandbox", "filesystem", "disabled"], restrictive: false }, { path: ["sandbox", "credentials", "allowPlaintextInject"], restrictive: false }, { path: ["sandbox", "credentials", "sigv4", "streaming"], restrictive: "deny" }, { path: ["sandbox", "credentials", "sigv4", "presigned"], restrictive: "deny" }, { path: ["sandbox", "credentials", "sigv4", "sigv4a"], restrictive: "deny" }];
+function D7(e) {
+  return Array.isArray(e) ? e : [e];
+}
+var GJe = [["permissions", "defaultMode"], ["modelPicker", "replaceBuiltInOptions"]];
+function ld(e, t) {
+  let n = e;
+  for (let r of t) {
+    if (n === null || typeof n !== "object") return;
+    n = n[r];
+  }
+  return n;
+}
+function ah(e, t, n) {
+  let r = [e], o = e;
+  for (let i of t.slice(0, -1)) {
+    let a = { ...o[i] };
+    o[i] = a, o = a, r.push(o);
+  }
+  let s = t.at(-1);
+  if (n !== void 0) {
+    o[s] = n;
+    return;
+  }
+  delete o[s];
+  for (let i = r.length - 1; i > 0; i--) {
+    if (Object.keys(r[i]).length > 0) break;
+    delete r[i - 1][t[i - 1]];
+  }
+}
+function WJe(e) {
+  let t = {};
+  for (let { path: n, restrictive: r } of I7) {
+    let o = ld(e, n);
+    if (n[0] === "sandbox" && D7(r).includes(o)) ah(t, n, o);
+  }
+  return t.sandbox ?? {};
+}
+function qJe(e, t) {
+  let n = {};
+  if (e.allowManagedHooksOnly === true) n.allowManagedHooksOnly = true;
+  if (e.disableCommandPluginSources === true) n.disableCommandPluginSources = true;
+  if (e.allowManagedMcpServersOnly === true) n.allowManagedMcpServersOnly = true;
+  if (e.disableClaudeAiConnectors === true) n.disableClaudeAiConnectors = true;
+  if (e.syncClaudeAiSkills === false) n.syncClaudeAiSkills = false;
+  if (e.syncClaudeAiPlugins === false) n.syncClaudeAiPlugins = false;
+  if (e.allowManagedPermissionRulesOnly === true) n.allowManagedPermissionRulesOnly = true;
+  if (a7(e.attribution, e.includeCoAuthoredBy) === "disabled") n.attribution = { ...n.attribution, commitTrailers: false };
+  if (e.attribution?.sessionUrl === false) n.attribution = { ...n.attribution, sessionUrl: false };
+  let r = e.strictPluginOnlyCustomization;
+  if (r === true || Array.isArray(r) && r.length > 0) n.strictPluginOnlyCustomization = r;
+  if (e.deniedMcpServers) n.deniedMcpServers = e.deniedMcpServers;
+  if (t.forceLoginOrgUUID === void 0 && e.forceLoginOrgUUID) n.forceLoginOrgUUID = e.forceLoginOrgUUID;
+  if (t.allowedMcpServers === void 0 && e.allowedMcpServers) n.allowedMcpServers = e.allowedMcpServers;
+  if (t.availableModels === void 0 && e.availableModels) n.availableModels = e.availableModels;
+  if (e.enforceAvailableModels === true) n.enforceAvailableModels = true;
+  if (e.permissions) {
+    let o = TS(e.permissions, ["deny", "ask"]);
+    if (e.permissions.disableBypassPermissionsMode === "disable") o.disableBypassPermissionsMode = "disable";
+    if (t.allowManagedPermissionRulesOnly !== true) {
+      let { allow: s, additionalDirectories: i } = e.permissions;
+      if (s && t.sandbox?.network?.allowManagedDomainsOnly !== true) o.allow = s;
+      if (i) o.additionalDirectories = i;
+    }
+    if (Object.keys(o).length > 0) n.permissions = o;
+  }
+  if (e.sandbox) {
+    let { network: o, filesystem: s, credentials: i } = e.sandbox, a = {}, c = o ? TS(o, ["deniedDomains"]) : {}, l = s ? TS(s, ["denyRead", "denyWrite"]) : {};
+    if (o) {
+      if (t.sandbox?.network?.allowManagedDomainsOnly !== true && o.allowedDomains) c.allowedDomains = o.allowedDomains;
+    }
+    if (Object.keys(c).length > 0) a.network = c;
+    if (s) {
+      if (t.sandbox?.filesystem?.allowManagedReadPathsOnly !== true && s.allowRead) l.allowRead = s.allowRead;
+    }
+    if (Object.keys(l).length > 0) a.filesystem = l;
+    if (i) {
+      let u = (i.files ?? []).map((m) => m.mode === "deny" ? { path: m.path, mode: "deny" } : { path: m.path, mode: "mask", injectHosts: [] }), p = (i.envVars ?? []).filter((m) => m.mode === "deny").map((m) => ({ name: m.name, mode: "deny" })), f = { ...u.length > 0 && { files: u }, ...p.length > 0 && { envVars: p } };
+      if (i.sigv4) {
+        let m = {};
+        for (let h of ["streaming", "presigned", "sigv4a"]) if (i.sigv4[h] === "deny") m[h] = "deny";
+        f.sigv4 = m;
+      }
+      {
+        let m = nd, h = Ss((i.awsPairs ?? []).flatMap((g) => [g.accessKeyIdVar, g.secretAccessKeyVar, ...g.sessionTokenVar !== void 0 ? [g.sessionTokenVar] : []]).filter((g) => m.includes(g)));
+        if (h.length > 0) f.awsPairs = h.map((g, y) => ({ accessKeyIdVar: g, secretAccessKeyVar: `${K8}${y + 1}_` }));
+      }
+      if (Object.keys(f).length > 0) a.credentials = f;
+    }
+    if (zn(a, WJe(e)), Object.keys(a).length > 0) n.sandbox = a;
+  }
+  return n;
+}
 var VJe = /* @__PURE__ */ new Set([...[...uI].filter((e) => e !== "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION"), ...dI, "CLAUDE_CODE_AUTO_MODE_MODEL", "CLAUDE_CODE_BG_CLASSIFIER_MODEL", "CLAUDE_CONTEXT_COLLAPSE_MODEL"]);
+function ZJe(e, t) {
+  if (!t || !e) return null;
+  let n = {};
+  if (e.model !== void 0) n.model = e.model;
+  if (e.availableModels !== void 0) n.availableModels = e.availableModels;
+  if (e.enforceAvailableModels !== void 0) n.enforceAvailableModels = e.enforceAvailableModels;
+  if (e.fallbackModel !== void 0) n.fallbackModel = e.fallbackModel;
+  if (e.modelPicker !== void 0) n.modelPicker = e.modelPicker;
+  return Object.keys(n).length > 0 ? n : null;
+}
+function GS(e) {
+  if (delete e.model, delete e.fallbackModel, delete e.modelPicker, delete e.modelOverrides, e.env) {
+    let t = {};
+    for (let [n, r] of Object.entries(e.env)) if (!VJe.has(n.toUpperCase())) t[n] = r;
+    e.env = t;
+  }
+}
+function YJe() {
+  return jr() === "macos" ? "plist" : "hklm";
+}
+function L7(e) {
+  let t = YI(e);
+  if (t.composes === "tier") return "helper";
+  let n = WI(e);
+  if (t.composes === "remoteSlot" || n.present.remote) return "remote";
+  if (n.present.mdm) return YJe();
+  if (n.present.file) return "file";
+  if (n.parentSlice || n.hostModelOverlay) return "parent";
+  let r = e.hkcu?.();
+  return r && Object.keys(r.settings).length > 0 ? "hkcu" : null;
+}
+function WI(e) {
+  let t = [], { settings: n, errors: r } = T7(e);
+  t.push(...r);
+  let o = YI(e), s = o.composes === "remoteSlot" ? o.helper : GI(n), { settings: i, errors: a } = ZI(e);
+  t.push(...a);
+  let c = GI(i), { settings: l, errors: u } = e.file?.() ?? VI(e);
+  t.push(...u);
+  let p = GI(l), { settings: f, errors: m } = OJe(e);
+  t.push(...m);
+  let h = [s, c, p].filter((V) => V !== null), y = (o.composes === "remoteSlot" ? o.helper : [n, i, l].find((V) => V !== null && (V.managedSourcesBehavior !== void 0 || mc(V))))?.managedSourcesBehavior, { admin: S, merged: b } = JJe(h, y), x = { remote: s !== null, mdm: c !== null, file: p !== null }, v = (V) => V !== null && (V === h[0] || Object.keys(iI(V, F7)).length > 0), A = { remote: v(s), mdm: v(c), file: v(p) }, U = { allowManagedPermissionRulesOnly: h.some((V) => V.allowManagedPermissionRulesOnly === true) || void 0, forceLoginOrgUUID: S?.forceLoginOrgUUID, allowedMcpServers: S?.allowedMcpServers, availableModels: S?.availableModels, sandbox: { network: { allowManagedDomainsOnly: h.some((V) => V.sandbox?.network?.allowManagedDomainsOnly === true) || void 0 }, filesystem: { allowManagedReadPathsOnly: h.some((V) => V.sandbox?.filesystem?.allowManagedReadPathsOnly === true) || void 0 } } }, D = f && KJe(S) ? qJe(f, U) : null, F = D && Object.keys(D).length > 0 ? D : null, K = ZJe(f, e.hostManagedProvider);
+  return { tiers: h, admin: S, parentSlice: F, hostModelOverlay: K, errors: t, present: x, merged: b, composed: A };
+}
+function JJe(e, t) {
+  let n = e[0];
+  if (!n) return { admin: null, merged: false };
+  let { managedSourcesBehavior: r, ...o } = n;
+  if (t !== "merge" || e.length < 2) return { admin: r === void 0 ? n : o, merged: false };
+  let s = e.slice(1).map((a) => {
+    let c = iI(a, F7);
+    for (let u of GJe) if (ld(c, u) !== void 0) ah(c, u, void 0);
+    let l = ld(c.sandbox, ["enabledPlatforms"]);
+    if (Array.isArray(l) && l.includes(jr())) ah(c, ["sandbox", "enabledPlatforms"], void 0);
+    else if (l !== void 0) delete c.sandbox;
+    return c;
+  }), i = {};
+  for (let a of [...s].reverse()) zn(i, a, v7);
+  return zn(i, o, v7), e8e(i, [n, ...s]), XJe(i, [n, ...s]), { admin: i, merged: true };
+}
 var M7 = ["managedSourcesBehavior", "wslInheritsWindowsSettings"];
 function mc(e) {
   return Object.keys(e).some((t) => !M7.includes(t));
 }
+function GI(e) {
+  return e && mc(e) ? e : null;
+}
+function XJe(e, t) {
+  let n = t.findIndex((o) => o.availableModels !== void 0), r = t.findIndex((o) => o.modelOverrides !== void 0);
+  if (r !== -1 && (n === -1 || r <= n)) e.modelOverrides = { ...t[r].modelOverrides };
+  else delete e.modelOverrides;
+}
+var QJe = ["allowedMcpServers", "availableModels", "strictKnownMarketplaces", "allowedChannelPlugins"];
+function v7(e, t, n) {
+  if (n !== void 0 && QJe.includes(n)) {
+    if (t === void 0) return e;
+    return Array.isArray(t) ? [...t] : t;
+  }
+  if (Array.isArray(e) && Array.isArray(t) && n !== "fallbackModel") return Ss([...t, ...e]);
+  return Jr(e, t, n);
+}
+function e8e(e, t) {
+  let n = t[0], r = e;
+  for (let { path: o, restrictive: s } of I7) {
+    let i = D7(s), a = Math.min(...t.map((c) => i.indexOf(ld(c, o))).filter((c) => c !== -1));
+    if (Number.isFinite(a)) ah(r, o, i[a]);
+    else if (ld(n, o) === void 0 && ld(e, o) !== void 0) ah(r, o, void 0);
+  }
+  if (e.strictPluginOnlyCustomization !== true) {
+    let o = Ss(t.flatMap((s) => Array.isArray(s.strictPluginOnlyCustomization) ? s.strictPluginOnlyCustomization : []));
+    if (o.length > 0) e.strictPluginOnlyCustomization = o;
+    else if (n?.strictPluginOnlyCustomization === void 0) delete e.strictPluginOnlyCustomization;
+  }
+}
+function YI(e) {
+  let t = e.helper?.() ?? null;
+  if (!t) return { composes: "none" };
+  let n = e.helperArmedFromRemote?.() === false ? "tier" : "remoteSlot";
+  if (e.helperMergesOutput?.() !== true) return { composes: n, helper: t, mergedOver: null };
+  if (!e.store.policy.mergedHelper) {
+    let r, o;
+    if (n === "remoteSlot") r = T7(e).settings, o = "remote";
+    else if (r = ZI(e).settings) o = jr() === "macos" ? "plist" : "hklm";
+    else r = (e.file?.() ?? VI(e)).settings, o = "file";
+    e.store.policy.mergedHelper = { helper: n8e(r, t), mergedOver: Object.keys(N7(r)).length > 0 ? o : null };
+  }
+  return { composes: n, ...e.store.policy.mergedHelper };
+}
+function N7(e) {
+  let { policyHelper: t, policyHelpers: n, ...r } = e ?? {};
+  return r;
+}
+function t8e(e, t) {
+  let n = /* @__PURE__ */ new Map();
+  for (let [o, s] of Object.entries(t)) {
+    let i = o.toUpperCase();
+    if (!n.has(i)) n.set(i, s);
+  }
+  let r = {};
+  for (let [o, s] of Object.entries(e)) r[o] = n.get(o.toUpperCase()) ?? s;
+  return Object.assign(r, t);
+}
+function n8e(e, t) {
+  let n = N7(e), r = zn({}, n, t, (o, s, i) => Array.isArray(s) ? [...s] : Jr(o, s, i));
+  if (n.env && t.env) r.env = t8e(n.env, t.env);
+  return r;
+}
 var U7 = ["apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh"];
 var F7 = [...U7, "otelHeadersHelper", "proxyAuthHelper", "forceLoginOrgUUID", "forceLoginMethod", "forceLoginGatewayUrl", "parentSettingsBehavior", "env", "modelPicker", ...M7];
+function r8e(e) {
+  return L8.some((t) => e.startsWith(t)) || D8.includes(e);
+}
+function o8e(e, t, n) {
+  let r = /* @__PURE__ */ new Map(), o = /* @__PURE__ */ new Map(), s = false;
+  for (let [i, a] of e.entries()) {
+    let c = /* @__PURE__ */ new Set(), l = t?.[i] === true;
+    for (let [u, p] of Object.entries(a ?? {})) {
+      let f = u.toUpperCase(), m = r8e(f);
+      if (m && p.trim() === "") continue;
+      if (m && s) continue;
+      if (m && i > 0 && t?.[i] === true) continue;
+      let h = r.get(f);
+      if (h !== void 0) {
+        if (c.has(f)) o.set(u, p);
+        else if (!o.has(u)) o.set(u, h);
+        continue;
+      }
+      if (i > 0 && n?.[i]?.has(f)) continue;
+      if (o.set(u, p), c.add(f), r.set(f, p), m) l = true;
+    }
+    if (l) s = true;
+  }
+  return Object.fromEntries(o);
+}
+var s8e = "CLAUDE_CODE_DISABLE_ADMIN_ENV_UNION";
+function w7(e) {
+  if (!e) return;
+  let t = {};
+  for (let [n, r] of Object.entries(e)) if (n.toUpperCase() !== s8e) t[n] = r;
+  return t;
+}
+function i8e(e, t) {
+  let n = Object.entries(e ?? {}), r = t ?? {};
+  return n.length === Object.keys(r).length && n.every(([o, s]) => r[o] === s);
+}
+function a8e(e) {
+  let t = ZI(e);
+  return t.settings ? t.errors : [...t.errors, ...(e.file?.() ?? VI(e)).errors];
+}
+function j7(e) {
+  let t = YI(e), n = e.helperWarnings?.() ?? [];
+  if (t.composes === "tier") {
+    let { helper: h } = t;
+    e.store.lastPolicyEnvComposition = null;
+    let g = e.hostManagedProvider ? { ...h } : h;
+    if (e.hostManagedProvider) GS(g);
+    e.store.policy.pairedModelOverrides = { value: e.hostManagedProvider && h.availableModels !== void 0 ? h.modelOverrides : void 0 };
+    let y = e.store.policy.helperBaseStatusNotices ??= [...e.helperMergesOutput?.() === true ? a8e(e).filter((S) => !S.statusOnly) : [], ...WI(e).errors.filter((S) => S.statusOnly)];
+    return { settings: g, errors: [...y, ...n] };
+  }
+  let { tiers: r, admin: o, parentSlice: s, hostModelOverlay: i, errors: a, present: c } = WI(e);
+  if (a.push(...n), !o && !s) {
+    e.store.lastPolicyEnvComposition = null, e.store.policy.pairedModelOverrides = { value: void 0 };
+    let h = e.hkcu?.();
+    if (h && Object.keys(h.settings).length > 0) {
+      let g = e.hostManagedProvider ? { ...h.settings } : h.settings;
+      if (e.hostManagedProvider) {
+        if (GS(g), i) Object.assign(g, i);
+      }
+      return { settings: g, errors: [...a, ...h.errors] };
+    }
+    if (i) return { settings: { ...i }, errors: [...a, ...h?.errors ?? []] };
+    return { settings: null, errors: [...a, ...h?.errors ?? []] };
+  }
+  let l = zn({}, s ?? {}, o ?? {}, Jr);
+  if (r.some((h) => h.forceRemoteSettingsRefresh === true)) l.forceRemoteSettingsRefresh = true;
+  let u = Mn.CLAUDE_CODE_DISABLE_ADMIN_ENV_UNION === true, p = l.env;
+  if (!u) {
+    let h = o8e(r.map((g) => g.env), r.map((g) => (g.otelHeadersHelper ?? "").trim() !== ""), r.map((g) => {
+      let y = /* @__PURE__ */ new Set();
+      for (let S of U7) {
+        let b = g[S];
+        if (typeof b === "string" && b.trim() !== "") for (let x of M8[S]) y.add(x);
+      }
+      return y.size > 0 ? y : void 0;
+    }));
+    if (Object.keys(h).length > 0) l.env = h;
+    else delete l.env;
+  }
+  if (l.env) {
+    let h = w7(l.env);
+    if (h && Object.keys(h).length > 0) l.env = h;
+    else delete l.env;
+  }
+  if (e.hostManagedProvider) {
+    if (GS(l), i) Object.assign(l, i);
+  }
+  let f = { env: w7(p) };
+  if (e.hostManagedProvider) GS(f);
+  let m = !u && !i8e(l.env, f.env);
+  return e.store.lastPolicyEnvComposition = { unionOptedOut: u, unionChangedEnv: m, remoteTierPresent: c.remote, mdmTierPresent: c.mdm, fileTierPresent: c.file, adminTierCount: r.length, tiersWithEnv: ef(r, (h) => Object.keys(h.env ?? {}).length > 0) }, e.store.policy.pairedModelOverrides = { value: e.hostManagedProvider && o?.availableModels !== void 0 && o.modelOverrides !== void 0 && i?.availableModels === void 0 ? o.modelOverrides : void 0 }, { settings: l, errors: a };
+}
+function c8e(e, t, { includeLegacyLocalSettings: n = true } = {}) {
+  if (e === "policySettings") return j7(t).settings;
+  let r = ch(e, t), { settings: o } = r ? ud(r, t.store, e === "flagSettings" ? t.flagExpectedContent : void 0) : { settings: null };
+  if (e === "flagSettings") {
+    let { settings: s } = C7(t);
+    if (s) return zn(o || {}, s, Jr);
+  }
+  if (e === "localSettings" && n) {
+    let s = O7(t);
+    if (s) {
+      let { settings: i } = ud(s, t.store);
+      if (i) return t.onLegacyLocalSettingsRead?.("per_source"), zn(i, o || {}, Jr);
+    }
+  }
+  return o;
+}
+function l8e(e, t) {
+  return { ...e, ...t };
+}
+function Jr(e, t, n) {
+  if (n === "modelPicker" && t !== void 0) return $7(t);
+  if (Array.isArray(e) && Array.isArray(t)) {
+    if (n === "fallbackModel") return t;
+    return Ss([...e, ...t]);
+  }
+  if (n === "extraKnownMarketplaces" && pn(e) && pn(t)) return l8e(e, t);
+  return;
+}
+function $7(e) {
+  if (!pn(e)) return e;
+  let t = e.options;
+  return { ...e, ...Array.isArray(t) && { options: t.map((n) => pn(n) ? { ...n } : n) } };
+}
+function u8e(e) {
+  if (e.store.isLoadingFromDisk) return { settings: {}, errors: [] };
+  let t = Date.now();
+  Gm("info", "settings_load_started"), e.store.isLoadingFromDisk = true;
+  try {
+    let n = e.store.pluginBase, r = {};
+    if (n) r = zn(r, n, Jr);
+    let o = [], s = /* @__PURE__ */ new Set(), i = /* @__PURE__ */ new Set(), a = (l) => {
+      for (let u of l) {
+        let p = `${u.file}:${u.path}:${u.message}`;
+        if (!s.has(p)) s.add(p), o.push(u);
+      }
+    }, c = null;
+    for (let l of qI(e)) {
+      if (l === "policySettings") {
+        let { settings: p, errors: f } = j7(e);
+        if (c = p, p) r = zn(r, p, Jr);
+        a(f);
+        continue;
+      }
+      if (l === "localSettings") {
+        let p = O7(e);
+        if (p && !i.has((0, import_path21.resolve)(p))) {
+          i.add((0, import_path21.resolve)(p));
+          let { settings: f, errors: m } = ud(p, e.store);
+          if (a(m), f) e.onLegacyLocalSettingsRead?.("cascade"), r = zn(r, f, Jr);
+        }
+      }
+      let u = ch(l, e);
+      if (u) {
+        let p = (0, import_path21.resolve)(u), f = l === "flagSettings" && e.flagExpectedContent !== void 0;
+        if (!i.has(p) || f) {
+          i.add(p);
+          let { settings: m, errors: h } = ud(u, e.store, l === "flagSettings" ? e.flagExpectedContent : void 0);
+          if (a(h), m) r = zn(r, m, Jr);
+        }
+      }
+      if (l === "flagSettings") {
+        let { settings: p, errors: f } = C7(e);
+        if (a(f), p) r = zn(r, p, Jr);
+      }
+    }
+    if (c) {
+      if (c.availableModels !== void 0) r.availableModels = [...c.availableModels];
+      if (c.enforceAvailableModels !== void 0) r.enforceAvailableModels = c.enforceAvailableModels;
+      if (c.modelPicker !== void 0) r.modelPicker = $7(c.modelPicker);
+    }
+    return Gm("info", "settings_load_completed", { duration_ms: Date.now() - t, source_count: i.size, error_count: o.length }), { settings: r, errors: o };
+  } finally {
+    e.store.isLoadingFromDisk = false;
+  }
+}
+function d8e(e) {
+  let t = e.store.mergedSettings;
+  if (t !== null) return t;
+  let n = u8e(e);
+  return e.store.mergedSettings = n, n;
+}
+function p8e(e) {
+  let { settings: t } = d8e(e);
+  return t || {};
+}
+function z7(e) {
+  e.store.invalidateAll();
+  let t = [];
+  for (let n of qI(e)) {
+    let r = P7(n, e);
+    if (r && Object.keys(r).length > 0) t.push({ source: n, settings: r });
+  }
+  return { effective: p8e(e), sources: t };
+}
+function H7(e, t) {
+  let n = qI(t);
+  for (let r = n.length - 1; r >= 0; r--) {
+    let o = n[r];
+    if (P7(o, t)?.[e] !== void 0) return o;
+  }
+  return null;
+}
 var B7 = class {
   promise = null;
   start() {
@@ -32181,6 +32907,26 @@ var V7 = class {
   }
 };
 var g8e = new tt(() => new V7());
+function uh() {
+  return g8e.of(Tt().host);
+}
+function _8e(e) {
+  uh().startLoad(e);
+}
+async function Z7() {
+  let e = uh();
+  if (!e.loadPromise) _8e();
+  await e.loadPromise;
+}
+function Y7() {
+  return uh().mdm ?? Ki;
+}
+function J7() {
+  return uh().hkcu ?? Ki;
+}
+function X7() {
+  return uh().wslInherits;
+}
 function XI(e, t) {
   let n = ic(e, false);
   if (!n || typeof n !== "object") return { settings: {}, errors: [] };
@@ -32255,25 +33001,25 @@ async function S8e(e) {
       return false;
     }
   }
-  if (await t((0, import_path17.join)(cd, "managed-settings.json"))) return true;
+  if (await t((0, import_path18.join)(cd, "managed-settings.json"))) return true;
   try {
-    let n = (0, import_path17.join)(cd, "managed-settings.d");
-    for (let r of await eQ(n, e)) if ((r.isFile() || r.isSymbolicLink()) && r.name.endsWith(".json") && !r.name.startsWith(".") && await t((0, import_path17.join)(n, r.name))) return true;
+    let n = (0, import_path18.join)(cd, "managed-settings.d");
+    for (let r of await eQ(n, e)) if ((r.isFile() || r.isSymbolicLink()) && r.name.endsWith(".json") && !r.name.startsWith(".") && await t((0, import_path18.join)(n, r.name))) return true;
   } catch {
   }
   return false;
 }
 async function q7(e, t) {
   try {
-    if (await W7((0, import_path17.join)(e, "managed-settings.json"), t)) return true;
+    if (await W7((0, import_path18.join)(e, "managed-settings.json"), t)) return true;
   } catch {
   }
   try {
-    let n = (0, import_path17.join)(e, "managed-settings.d"), r = await eQ(n, t);
+    let n = (0, import_path18.join)(e, "managed-settings.d"), r = await eQ(n, t);
     for (let o of r) {
       if (!(o.isFile() || o.isSymbolicLink()) || !o.name.endsWith(".json") || o.name.startsWith(".")) continue;
       try {
-        if (await W7((0, import_path17.join)(n, o.name), t)) return true;
+        if (await W7((0, import_path18.join)(n, o.name), t)) return true;
       } catch {
       }
     }
@@ -32281,7 +33027,22 @@ async function q7(e, t) {
   }
   return false;
 }
+var x8e = { user: "userSettings", project: "projectSettings", local: "localSettings" };
+var tQ = { userSettings: "user", projectSettings: "project", localSettings: "local", flagSettings: "flag", policySettings: "managed" };
+var v8e = ["user", "project", "local"];
+async function nQ(e = {}) {
+  await Z7();
+  let t = { store: new Wg(), cwd: (0, import_path17.resolve)(e.cwd ?? Qe().cwd()), allowedSources: (e.settingSources ?? v8e).map((a) => x8e[a]), parentManaged: e.managedSettings ?? null, flagInline: null, flagPath: void 0, mdm: Y7, hkcu: J7, wslInherits: X7, ...e.serverManagedSettings !== void 0 && { remote: () => e.serverManagedSettings } }, { effective: n, sources: r } = z7(t), o = L7(t) ?? void 0, s = r.map(({ source: a, settings: c }) => ({ source: tQ[a], settings: c, path: a === "policySettings" ? void 0 : ch(a, t), ...a === "policySettings" && { policyOrigin: o } })), i = {};
+  for (let a of Object.keys(n)) {
+    let c = H7(a, t);
+    if (c) i[a] = { source: tQ[c], path: c === "policySettings" ? void 0 : ch(c, t), ...c === "policySettings" && { policyOrigin: o } };
+  }
+  return { effective: n, provenance: i, sources: s };
+}
 process.env.NoDefaultCurrentDirectoryInExePath = "1";
+async function OGt(e) {
+  return nQ(e);
+}
 var N8e = ["enabledPlugins", "extraKnownMarketplaces", "additionalMarketplaces"];
 function rQ(e) {
   let t;
@@ -32632,8 +33393,9 @@ function createLlmClient(config2, options = {}) {
       timer = setTimeout(() => controller.abort(), config2.timeoutMs);
     };
     try {
-      const body = config2.protocol === "responses" ? buildResponsesBody(config2, messages, stream) : buildChatBody(config2, messages, stream);
-      const payload = JSON.stringify(config2.fastMode === true ? { ...body, service_tier: "fast" } : body);
+      const payload = JSON.stringify(
+        config2.protocol === "responses" ? buildResponsesBody(config2, messages, stream) : buildChatBody(config2, messages, stream)
+      );
       createSizeWatch({ label: "llm.req" }).report(payload.length, `stream=${stream}`);
       const donePost = step.start("http.post", `chars=${payload.length} stream=${stream}`);
       const response = await fetchFn(url2, {
@@ -32929,8 +33691,8 @@ async function readSseDeltas(body, onDelta, readDelta, onChunk) {
   }
 }
 function yieldToEventLoop() {
-  return new Promise((resolve6) => {
-    setImmediate(resolve6);
+  return new Promise((resolve7) => {
+    setImmediate(resolve7);
   });
 }
 async function readBoundedResponseText(response) {
@@ -33030,7 +33792,7 @@ function createTranslationInflightRegistry() {
   function wait(key, entry, options) {
     const signal = options?.signal;
     const onProgress = options?.onProgress;
-    return new Promise((resolve6, reject) => {
+    return new Promise((resolve7, reject) => {
       if (signal?.aborted) {
         reject(new LlmRequestCanceledError());
         return;
@@ -33062,7 +33824,7 @@ function createTranslationInflightRegistry() {
         (text) => {
           if (settled) return;
           leave();
-          resolve6(text);
+          resolve7(text);
         },
         (error62) => {
           if (settled) return;
@@ -33179,10 +33941,10 @@ function createUpstreamGate(options = {}) {
     run(task, waitOptions) {
       const signal = waitOptions?.signal;
       if (signal?.aborted) return Promise.reject(new LlmRequestCanceledError());
-      return new Promise((resolve6, reject) => {
+      return new Promise((resolve7, reject) => {
         const entry = {
           task,
-          resolve: (value) => resolve6(value),
+          resolve: (value) => resolve7(value),
           reject,
           signal,
           priority: waitOptions?.priority === true,
@@ -33221,7 +33983,7 @@ function createUpstreamGate(options = {}) {
 // shared/translate.ts
 var import_plugin = require("@getpaseo/plugin");
 
-// ../paseo-translate/node_modules/zod/v4/classic/external.js
+// node_modules/zod/v4/classic/external.js
 var external_exports = {};
 __export(external_exports, {
   $brand: () => $brand,
@@ -33484,7 +34246,7 @@ __export(external_exports, {
   xor: () => xor
 });
 
-// ../paseo-translate/node_modules/zod/v4/core/index.js
+// node_modules/zod/v4/core/index.js
 var core_exports2 = {};
 __export(core_exports2, {
   $ZodAny: () => $ZodAny,
@@ -33801,7 +34563,7 @@ __export(core_exports2, {
   withParser: () => withParser
 });
 
-// ../paseo-translate/node_modules/zod/v4/core/util.js
+// node_modules/zod/v4/core/util.js
 var util_exports = {};
 __export(util_exports, {
   BIGINT_FORMAT_RANGES: () => BIGINT_FORMAT_RANGES,
@@ -34644,7 +35406,7 @@ function constantCatch(value) {
   return fn2;
 }
 
-// ../paseo-translate/node_modules/zod/v4/core/core.js
+// node_modules/zod/v4/core/core.js
 var _a2;
 var NEVER = /* @__PURE__ */ Object.freeze({
   status: "aborted"
@@ -34766,7 +35528,7 @@ function config(newConfig) {
   return globalConfig;
 }
 
-// ../paseo-translate/node_modules/zod/v4/core/errors.js
+// node_modules/zod/v4/core/errors.js
 function _getMessage() {
   const internals = this._zod;
   internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -34958,7 +35720,7 @@ function prettifyError(error62) {
   return lines.join("\n");
 }
 
-// ../paseo-translate/node_modules/zod/v4/core/parse.js
+// node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
   return { callee: params?.callee ?? callee, Err: params?.Err };
 }
@@ -35118,7 +35880,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
 };
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync($ZodRealError);
 
-// ../paseo-translate/node_modules/zod/v4/core/regexes.js
+// node_modules/zod/v4/core/regexes.js
 var regexes_exports = {};
 __export(regexes_exports, {
   anyString: () => anyString,
@@ -35290,7 +36052,7 @@ var sha512_hex = /^[0-9a-fA-F]{128}$/;
 var sha512_base64 = /* @__PURE__ */ fixedBase64(86, "==");
 var sha512_base64url = /* @__PURE__ */ fixedBase64url(86);
 
-// ../paseo-translate/node_modules/zod/v4/core/checks.js
+// node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   var _a4;
   inst._zod ?? (inst._zod = {});
@@ -35766,7 +36528,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// ../paseo-translate/node_modules/zod/v4/core/doc.js
+// node_modules/zod/v4/core/doc.js
 var Doc = class {
   constructor(args = [], closed = {}) {
     this.content = [];
@@ -35807,14 +36569,14 @@ ${content.join("\n")}
   }
 };
 
-// ../paseo-translate/node_modules/zod/v4/core/versions.js
+// node_modules/zod/v4/core/versions.js
 var version = {
   major: 4,
   minor: 6,
   patch: 5
 };
 
-// ../paseo-translate/node_modules/zod/v4/core/schemas.js
+// node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   var _a4;
   inst ?? (inst = {});
@@ -35823,8 +36585,8 @@ var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   inst._zod.version = version;
   const defChecks = inst._zod.def.checks;
   const checks = inst._zod.traits.has("$ZodCheck") ? [inst, ...defChecks ?? []] : defChecks?.length ? [...defChecks] : [];
-  for (const ch of checks) {
-    for (const fn2 of ch._zod.onattach) {
+  for (const ch2 of checks) {
+    for (const fn2 of ch2._zod.onattach) {
       fn2(inst);
     }
   }
@@ -35839,18 +36601,18 @@ var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
         return payload;
       let isAborted = aborted(payload);
       let asyncResult;
-      for (const ch of checks2) {
-        if (ch._zod.def.when) {
+      for (const ch2 of checks2) {
+        if (ch2._zod.def.when) {
           if (explicitlyAborted(payload))
             continue;
-          const shouldRun = ch._zod.def.when(payload);
+          const shouldRun = ch2._zod.def.when(payload);
           if (!shouldRun)
             continue;
         } else if (isAborted) {
           continue;
         }
         const currLen = payload.issues.length;
-        const _3 = ch._zod.check(payload);
+        const _3 = ch2._zod.check(payload);
         if (_3 instanceof Promise && ctx?.async === false) {
           throw new $ZodAsyncError();
         }
@@ -36715,15 +37477,15 @@ function handleCatchall(proms, input2, payload, ctx, def, inst, abortEarly) {
 var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
   $ZodType.init(inst, def);
   const desc = Object.getOwnPropertyDescriptor(def, "shape");
-  const sh = desc?.get ? desc.get.raw : def.shape ?? {};
-  if (sh) {
+  const sh2 = desc?.get ? desc.get.raw : def.shape ?? {};
+  if (sh2) {
     const get = () => {
-      const newSh = { ...sh };
+      const newSh = { ...sh2 };
       Object.defineProperty(def, "shape", { value: newSh });
       get.raw = newSh;
       return newSh;
     };
-    get.raw = sh;
+    get.raw = sh2;
     Object.defineProperty(def, "shape", { get });
   }
   const _normalized = cached(() => normalizeDef(def));
@@ -38013,8 +38775,8 @@ function leafPattern(schema) {
   let isInt = !!def.format?.includes("int");
   let minimum;
   let maximum;
-  for (const ch of def.checks ?? []) {
-    const d3 = ch._zod.def;
+  for (const ch2 of def.checks ?? []) {
+    const d3 = ch2._zod.def;
     if (d3.pattern)
       pattern = d3.pattern;
     isInt || (isInt = !!d3.format?.includes("int"));
@@ -38228,7 +38990,7 @@ function handleRefineResult(result, payload, input2, inst) {
   }
 }
 
-// ../paseo-translate/node_modules/zod/v4/core/memoizer.js
+// node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
   constructor() {
     super(`Cannot parse a reference cycle that closes through a transform`);
@@ -38247,7 +39009,7 @@ var recursive = /* @__PURE__ */ new WeakMap();
 var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
-function isRecursive(inst, stack, resolve6) {
+function isRecursive(inst, stack, resolve7) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -38257,18 +39019,18 @@ function isRecursive(inst, stack, resolve6) {
   let result = NONE;
   const check2 = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve6);
+      const answer = isRecursive(child, stack, resolve7);
       if (answer > result)
         result = answer;
     }
   };
-  const shape = (sh, spread) => {
+  const shape = (sh2, spread) => {
     let answer = NONE;
-    for (const key of Reflect.ownKeys(sh)) {
-      const desc = Object.getOwnPropertyDescriptor(sh, key);
+    for (const key of Reflect.ownKeys(sh2)) {
+      const desc = Object.getOwnPropertyDescriptor(sh2, key);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve6) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve7) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -38332,7 +39094,7 @@ function isRecursive(inst, stack, resolve6) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve6 ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve7 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -38505,7 +39267,7 @@ function isBackEdge(ctx, value) {
   return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/index.js
+// node_modules/zod/v4/locales/index.js
 var locales_exports = {};
 __export(locales_exports, {
   ar: () => ar_default,
@@ -38573,7 +39335,7 @@ __export(locales_exports, {
   zhTW: () => zh_TW_default
 });
 
-// ../paseo-translate/node_modules/zod/v4/locales/ar.js
+// node_modules/zod/v4/locales/ar.js
 var error = () => {
   const Sizable = {
     string: { unit: "\u062D\u0631\u0641", verb: "\u0623\u0646 \u064A\u062D\u0648\u064A" },
@@ -38685,7 +39447,7 @@ function ar_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/az.js
+// node_modules/zod/v4/locales/az.js
 var error2 = () => {
   const Sizable = {
     string: { unit: "simvol", verb: "olmal\u0131d\u0131r" },
@@ -38796,7 +39558,7 @@ function az_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/be.js
+// node_modules/zod/v4/locales/be.js
 function getBelarusianPlural(count, one2, few, many) {
   const absCount = Math.abs(count);
   const lastDigit = absCount % 10;
@@ -38965,7 +39727,7 @@ function be_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/bg.js
+// node_modules/zod/v4/locales/bg.js
 var error4 = () => {
   const Sizable = {
     string: { unit: "\u0441\u0438\u043C\u0432\u043E\u043B\u0430", verb: "\u0434\u0430 \u0441\u044A\u0434\u044A\u0440\u0436\u0430" },
@@ -39091,7 +39853,7 @@ function bg_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/bn.js
+// node_modules/zod/v4/locales/bn.js
 var error5 = () => {
   const Sizable = {
     string: { unit: "\u0985\u0995\u09CD\u09B7\u09B0", verb: "\u09A5\u09BE\u0995\u09A4\u09C7 \u09B9\u09AC\u09C7" },
@@ -39205,7 +39967,7 @@ function bn_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/ca.js
+// node_modules/zod/v4/locales/ca.js
 var error6 = () => {
   const Sizable = {
     string: { unit: "car\xE0cters", verb: "contenir" },
@@ -39319,7 +40081,7 @@ function ca_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/ckb.js
+// node_modules/zod/v4/locales/ckb.js
 var error7 = () => {
   const Sizable = {
     string: { unit: "\u067E\u06CC\u062A", verb: "\u0628\u06CE\u062A" },
@@ -39452,7 +40214,7 @@ function ckb_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/cs.js
+// node_modules/zod/v4/locales/cs.js
 var error8 = () => {
   const Sizable = {
     string: { unit: "znak\u016F", verb: "m\xEDt" },
@@ -39569,7 +40331,7 @@ function cs_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/da.js
+// node_modules/zod/v4/locales/da.js
 var error9 = () => {
   const Sizable = {
     string: { unit: "tegn", verb: "havde" },
@@ -39690,7 +40452,7 @@ function da_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/de.js
+// node_modules/zod/v4/locales/de.js
 var error10 = () => {
   const Sizable = {
     string: { unit: "Zeichen", verb: "zu haben" },
@@ -39804,7 +40566,7 @@ function de_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/el.js
+// node_modules/zod/v4/locales/el.js
 var error11 = () => {
   const Sizable = {
     string: { unit: "\u03C7\u03B1\u03C1\u03B1\u03BA\u03C4\u03AE\u03C1\u03B5\u03C2", verb: "\u03BD\u03B1 \u03AD\u03C7\u03B5\u03B9" },
@@ -39917,7 +40679,7 @@ function el_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/en.js
+// node_modules/zod/v4/locales/en.js
 var error12 = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
@@ -40042,7 +40804,7 @@ function en_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/eo.js
+// node_modules/zod/v4/locales/eo.js
 var error13 = () => {
   const Sizable = {
     string: { unit: "karaktrojn", verb: "havi" },
@@ -40157,7 +40919,7 @@ function eo_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/es.js
+// node_modules/zod/v4/locales/es.js
 var error14 = () => {
   const Sizable = {
     string: { unit: "caracteres", verb: "tener" },
@@ -40294,7 +41056,7 @@ function es_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/fa.js
+// node_modules/zod/v4/locales/fa.js
 var error15 = () => {
   const Sizable = {
     string: { unit: "\u06A9\u0627\u0631\u0627\u06A9\u062A\u0631", verb: "\u062F\u0627\u0634\u062A\u0647 \u0628\u0627\u0634\u062F" },
@@ -40414,7 +41176,7 @@ function fa_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/fi.js
+// node_modules/zod/v4/locales/fi.js
 var error16 = () => {
   const Sizable = {
     string: { unit: "merkki\xE4", subject: "merkkijonon" },
@@ -40532,7 +41294,7 @@ function fi_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/fr.js
+// node_modules/zod/v4/locales/fr.js
 var error17 = () => {
   const Sizable = {
     string: { unit: "caract\xE8res", verb: "avoir" },
@@ -40662,7 +41424,7 @@ function fr_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/fr-CA.js
+// node_modules/zod/v4/locales/fr-CA.js
 var error18 = () => {
   const Sizable = {
     string: { unit: "caract\xE8res", verb: "avoir" },
@@ -40775,7 +41537,7 @@ function fr_CA_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/gu.js
+// node_modules/zod/v4/locales/gu.js
 var error19 = () => {
   const Sizable = {
     string: { unit: "\u0A85\u0A95\u0ACD\u0AB7\u0AB0", verb: "\u0AB9\u0ACB\u0AB5\u0ABE \u0A9C\u0ACB\u0A88\u0A8F" },
@@ -40889,7 +41651,7 @@ function gu_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/he.js
+// node_modules/zod/v4/locales/he.js
 var error20 = () => {
   const TypeNames = {
     string: { label: "\u05DE\u05D7\u05E8\u05D5\u05D6\u05EA", gender: "f" },
@@ -41091,7 +41853,7 @@ function he_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/hi.js
+// node_modules/zod/v4/locales/hi.js
 var error21 = () => {
   const Sizable = {
     string: { unit: "\u0905\u0915\u094D\u0937\u0930", verb: "\u0930\u0916\u0928\u0947 \u0915\u0947 \u0932\u093F\u090F" },
@@ -41203,7 +41965,7 @@ function hi_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/hr.js
+// node_modules/zod/v4/locales/hr.js
 var error22 = () => {
   const Sizable = {
     string: { unit: "znakova", verb: "imati" },
@@ -41330,7 +42092,7 @@ function hr_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/hu.js
+// node_modules/zod/v4/locales/hu.js
 var error23 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "legyen" },
@@ -41444,7 +42206,7 @@ function hu_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/hy.js
+// node_modules/zod/v4/locales/hy.js
 function getArmenianPlural(count, one2, many) {
   return Math.abs(count) === 1 ? one2 : many;
 }
@@ -41603,7 +42365,7 @@ function hy_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/id.js
+// node_modules/zod/v4/locales/id.js
 var error25 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "memiliki" },
@@ -41715,7 +42477,7 @@ function id_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/is.js
+// node_modules/zod/v4/locales/is.js
 var error26 = () => {
   const Sizable = {
     string: { unit: "stafi", verb: "a\xF0 hafa" },
@@ -41830,7 +42592,7 @@ function is_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/it.js
+// node_modules/zod/v4/locales/it.js
 var error27 = () => {
   const Sizable = {
     string: { unit: "caratteri", verb: "avere" },
@@ -41944,7 +42706,7 @@ function it_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/ja.js
+// node_modules/zod/v4/locales/ja.js
 var error28 = () => {
   const Sizable = {
     string: { unit: "\u6587\u5B57", verb: "\u3067\u3042\u308B" },
@@ -42057,7 +42819,7 @@ function ja_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/ka.js
+// node_modules/zod/v4/locales/ka.js
 var error29 = () => {
   const Sizable = {
     string: { unit: "\u10E1\u10D8\u10DB\u10D1\u10DD\u10DA\u10DD", verb: "\u10E3\u10DC\u10D3\u10D0 \u10E8\u10D4\u10D8\u10EA\u10D0\u10D5\u10D3\u10D4\u10E1" },
@@ -42175,7 +42937,7 @@ function ka_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/km.js
+// node_modules/zod/v4/locales/km.js
 var error30 = () => {
   const Sizable = {
     string: { unit: "\u178F\u17BD\u17A2\u1780\u17D2\u179F\u179A", verb: "\u1782\u17BD\u179A\u1798\u17B6\u1793" },
@@ -42291,12 +43053,12 @@ function km_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/kh.js
+// node_modules/zod/v4/locales/kh.js
 function kh_default() {
   return km_default();
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/kn.js
+// node_modules/zod/v4/locales/kn.js
 var error31 = () => {
   const Sizable = {
     string: { unit: "\u0C85\u0C95\u0CCD\u0CB7\u0CB0\u0C97\u0CB3\u0CC1", verb: "\u0CB9\u0CCA\u0C82\u0CA6\u0CB2\u0CC1" },
@@ -42412,7 +43174,7 @@ function kn_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/ko.js
+// node_modules/zod/v4/locales/ko.js
 var error32 = () => {
   const Sizable = {
     string: { unit: "\uBB38\uC790", verb: "to have" },
@@ -42529,7 +43291,7 @@ function ko_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/lt.js
+// node_modules/zod/v4/locales/lt.js
 var capitalizeFirstCharacter = (text) => {
   return text.charAt(0).toUpperCase() + text.slice(1);
 };
@@ -42737,7 +43499,7 @@ function lt_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/mk.js
+// node_modules/zod/v4/locales/mk.js
 var error34 = () => {
   const Sizable = {
     string: { unit: "\u0437\u043D\u0430\u0446\u0438", verb: "\u0434\u0430 \u0438\u043C\u0430\u0430\u0442" },
@@ -42852,7 +43614,7 @@ function mk_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/ms.js
+// node_modules/zod/v4/locales/ms.js
 var error35 = () => {
   const Sizable = {
     string: { unit: "aksara", verb: "mempunyai" },
@@ -42965,7 +43727,7 @@ function ms_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/ne.js
+// node_modules/zod/v4/locales/ne.js
 var error36 = () => {
   const Sizable = {
     string: { unit: "\u0905\u0915\u094D\u0937\u0930", verb: "\u0939\u0941\u0928\u0941\u092A\u0930\u094D\u091B" },
@@ -43077,7 +43839,7 @@ function ne_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/nl.js
+// node_modules/zod/v4/locales/nl.js
 var error37 = () => {
   const Sizable = {
     string: { unit: "tekens", verb: "heeft" },
@@ -43193,7 +43955,7 @@ function nl_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/nn.js
+// node_modules/zod/v4/locales/nn.js
 var error38 = () => {
   const Sizable = {
     string: { unit: "teikn", verb: "\xE5 ha" },
@@ -43307,7 +44069,7 @@ function nn_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/no.js
+// node_modules/zod/v4/locales/no.js
 var error39 = () => {
   const Sizable = {
     string: { unit: "tegn", verb: "\xE5 ha" },
@@ -43421,7 +44183,7 @@ function no_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/ota.js
+// node_modules/zod/v4/locales/ota.js
 var error40 = () => {
   const Sizable = {
     string: { unit: "harf", verb: "olmal\u0131d\u0131r" },
@@ -43536,7 +44298,7 @@ function ota_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/ps.js
+// node_modules/zod/v4/locales/ps.js
 var error41 = () => {
   const Sizable = {
     string: { unit: "\u062A\u0648\u06A9\u064A", verb: "\u0648\u0644\u0631\u064A" },
@@ -43656,7 +44418,7 @@ function ps_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/pl.js
+// node_modules/zod/v4/locales/pl.js
 var error42 = () => {
   const Sizable = {
     string: { unit: "znak\xF3w", verb: "mie\u0107" },
@@ -43771,7 +44533,7 @@ function pl_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/pt.js
+// node_modules/zod/v4/locales/pt.js
 var error43 = () => {
   const Sizable = {
     string: { unit: "caracteres" },
@@ -43915,7 +44677,7 @@ function pt_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/pt-BR.js
+// node_modules/zod/v4/locales/pt-BR.js
 var error44 = () => {
   const Sizable = {
     string: { unit: "caracteres" },
@@ -44060,7 +44822,7 @@ function pt_BR_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/ro.js
+// node_modules/zod/v4/locales/ro.js
 var error45 = () => {
   const Sizable = {
     string: { unit: "caractere", verb: "s\u0103 aib\u0103" },
@@ -44183,7 +44945,7 @@ function ro_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/ru.js
+// node_modules/zod/v4/locales/ru.js
 function getRussianPlural(count, one2, few, many) {
   const absCount = Math.abs(count);
   const lastDigit = absCount % 10;
@@ -44352,7 +45114,7 @@ function ru_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/sk.js
+// node_modules/zod/v4/locales/sk.js
 var error47 = () => {
   const Sizable = {
     string: { unit: "znakov", verb: "ma\u0165" },
@@ -44469,7 +45231,7 @@ function sk_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/sl.js
+// node_modules/zod/v4/locales/sl.js
 var error48 = () => {
   const Sizable = {
     string: { unit: "znakov", verb: "imeti" },
@@ -44584,7 +45346,7 @@ function sl_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/sv.js
+// node_modules/zod/v4/locales/sv.js
 var error49 = () => {
   const Sizable = {
     string: { unit: "tecken", verb: "att ha" },
@@ -44700,7 +45462,7 @@ function sv_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/ta.js
+// node_modules/zod/v4/locales/ta.js
 var error50 = () => {
   const Sizable = {
     string: { unit: "\u0B8E\u0BB4\u0BC1\u0BA4\u0BCD\u0BA4\u0BC1\u0B95\u0BCD\u0B95\u0BB3\u0BCD", verb: "\u0B95\u0BCA\u0BA3\u0BCD\u0B9F\u0BBF\u0BB0\u0BC1\u0B95\u0BCD\u0B95 \u0BB5\u0BC7\u0BA3\u0BCD\u0B9F\u0BC1\u0BAE\u0BCD" },
@@ -44816,7 +45578,7 @@ function ta_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/tg.js
+// node_modules/zod/v4/locales/tg.js
 var error51 = () => {
   const Sizable = {
     string: { unit: "\u0430\u043B\u043E\u043C\u0430\u0442", verb: "\u0434\u043E\u0448\u0442\u0430 \u0431\u043E\u0448\u0430\u0434" },
@@ -44933,7 +45695,7 @@ function tg_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/th.js
+// node_modules/zod/v4/locales/th.js
 var error52 = () => {
   const Sizable = {
     string: { unit: "\u0E15\u0E31\u0E27\u0E2D\u0E31\u0E01\u0E29\u0E23", verb: "\u0E04\u0E27\u0E23\u0E21\u0E35" },
@@ -45049,7 +45811,7 @@ function th_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/tk.js
+// node_modules/zod/v4/locales/tk.js
 var error53 = () => {
   const Sizable = {
     string: { unit: "simwol", verb: "bolmaly" },
@@ -45157,7 +45919,7 @@ function tk_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/tr.js
+// node_modules/zod/v4/locales/tr.js
 var error54 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "olmal\u0131" },
@@ -45268,7 +46030,7 @@ function tr_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/uk.js
+// node_modules/zod/v4/locales/uk.js
 var error55 = () => {
   const Sizable = {
     string: { unit: "\u0441\u0438\u043C\u0432\u043E\u043B\u0456\u0432", verb: "\u043C\u0430\u0442\u0438\u043C\u0435" },
@@ -45382,12 +46144,12 @@ function uk_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/ua.js
+// node_modules/zod/v4/locales/ua.js
 function ua_default() {
   return uk_default();
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/ur.js
+// node_modules/zod/v4/locales/ur.js
 var error56 = () => {
   const Sizable = {
     string: { unit: "\u062D\u0631\u0648\u0641", verb: "\u06C1\u0648\u0646\u0627" },
@@ -45503,7 +46265,7 @@ function ur_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/uz.js
+// node_modules/zod/v4/locales/uz.js
 var error57 = () => {
   const Sizable = {
     string: { unit: "belgi", verb: "bo\u2018lishi kerak" },
@@ -45617,7 +46379,7 @@ function uz_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/vi.js
+// node_modules/zod/v4/locales/vi.js
 var error58 = () => {
   const Sizable = {
     string: { unit: "k\xFD t\u1EF1", verb: "c\xF3" },
@@ -45731,7 +46493,7 @@ function vi_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/zh-CN.js
+// node_modules/zod/v4/locales/zh-CN.js
 var error59 = () => {
   const Sizable = {
     string: { unit: "\u5B57\u7B26", verb: "\u5305\u542B" },
@@ -45846,7 +46608,7 @@ function zh_CN_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/zh-TW.js
+// node_modules/zod/v4/locales/zh-TW.js
 var error60 = () => {
   const Sizable = {
     string: { unit: "\u5B57\u5143", verb: "\u64C1\u6709" },
@@ -45959,7 +46721,7 @@ function zh_TW_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/locales/yo.js
+// node_modules/zod/v4/locales/yo.js
 var error61 = () => {
   const Sizable = {
     string: { unit: "\xE0mi", verb: "n\xED" },
@@ -46072,7 +46834,7 @@ function yo_default() {
   };
 }
 
-// ../paseo-translate/node_modules/zod/v4/core/registries.js
+// node_modules/zod/v4/core/registries.js
 var _a3;
 var $output = /* @__PURE__ */ Symbol("ZodOutput");
 var $input = /* @__PURE__ */ Symbol("ZodInput");
@@ -46122,7 +46884,7 @@ function registry() {
 (_a3 = globalThis).__zod_globalRegistry ?? (_a3.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// ../paseo-translate/node_modules/zod/v4/core/compile.js
+// node_modules/zod/v4/core/compile.js
 var INVALID = /* @__PURE__ */ Symbol.for("zod.compile.invalid");
 var FALLBACK_FLAG = /* @__PURE__ */ Symbol.for("zod.compile.fallback");
 var ZodCompileAsyncError = class extends Error {
@@ -47724,7 +48486,7 @@ function generateTransformCheck(doc, ctx, schema, accessor) {
   return accessor;
 }
 
-// ../paseo-translate/node_modules/zod/v4/core/api.js
+// node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
     def.checks = [...def.checks];
@@ -48301,12 +49063,12 @@ function _size(size, params) {
 }
 // @__NO_SIDE_EFFECTS__
 function _maxLength(maximum, params) {
-  const ch = new $ZodCheckMaxLength({
+  const ch2 = new $ZodCheckMaxLength({
     check: "max_length",
     ...normalizeParams(params),
     maximum
   });
-  return ch;
+  return ch2;
 }
 // @__NO_SIDE_EFFECTS__
 function _minLength(minimum, params) {
@@ -48657,10 +49419,10 @@ function _refine(Class2, fn2, _params) {
 }
 // @__NO_SIDE_EFFECTS__
 function _superRefine(fn2, params) {
-  const ch = /* @__PURE__ */ _check((payload) => {
+  const ch2 = /* @__PURE__ */ _check((payload) => {
     payload.addIssue = (issue2) => {
       if (typeof issue2 === "string") {
-        payload.issues.push(issue(issue2, payload.value, ch._zod.def));
+        payload.issues.push(issue(issue2, payload.value, ch2._zod.def));
       } else {
         const _issue = issue2;
         if (_issue.fatal)
@@ -48668,49 +49430,49 @@ function _superRefine(fn2, params) {
         _issue.code ?? (_issue.code = "custom");
         if (!("input" in _issue))
           _issue.input = payload.value;
-        _issue.inst ?? (_issue.inst = ch);
-        _issue.continue ?? (_issue.continue = !ch._zod.def.abort);
+        _issue.inst ?? (_issue.inst = ch2);
+        _issue.continue ?? (_issue.continue = !ch2._zod.def.abort);
         payload.issues.push(issue(_issue));
       }
     };
     return fn2(payload.value, payload);
   }, params);
-  return ch;
+  return ch2;
 }
 // @__NO_SIDE_EFFECTS__
 function _check(fn2, params) {
-  const ch = new $ZodCheck({
+  const ch2 = new $ZodCheck({
     check: "custom",
     ...normalizeParams(params)
   });
-  ch._zod.check = fn2;
-  return ch;
+  ch2._zod.check = fn2;
+  return ch2;
 }
 // @__NO_SIDE_EFFECTS__
 function describe(description) {
-  const ch = new $ZodCheck({ check: "describe" });
-  ch._zod.onattach = [
+  const ch2 = new $ZodCheck({ check: "describe" });
+  ch2._zod.onattach = [
     (inst) => {
       const existing = globalRegistry.get(inst) ?? {};
       globalRegistry.add(inst, { ...existing, description });
     }
   ];
-  ch._zod.check = () => {
+  ch2._zod.check = () => {
   };
-  return ch;
+  return ch2;
 }
 // @__NO_SIDE_EFFECTS__
 function meta(metadata) {
-  const ch = new $ZodCheck({ check: "meta" });
-  ch._zod.onattach = [
+  const ch2 = new $ZodCheck({ check: "meta" });
+  ch2._zod.onattach = [
     (inst) => {
       const existing = globalRegistry.get(inst) ?? {};
       globalRegistry.add(inst, { ...existing, ...metadata });
     }
   ];
-  ch._zod.check = () => {
+  ch2._zod.check = () => {
   };
-  return ch;
+  return ch2;
 }
 // @__NO_SIDE_EFFECTS__
 function _stringbool(Classes, _params) {
@@ -48783,7 +49545,7 @@ function _stringFormat(Class2, format, fnOrRegex, _params = {}) {
   return inst;
 }
 
-// ../paseo-translate/node_modules/zod/v4/core/to-json-schema.js
+// node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
   for (const source of sources) {
     for (const key of Reflect.ownKeys(source)) {
@@ -49313,7 +50075,7 @@ var createStandardJSONSchemaMethod = (schema, io2, processors = {}) => (params) 
   return finalize(ctx, schema);
 };
 
-// ../paseo-translate/node_modules/zod/v4/core/json-schema-processors.js
+// node_modules/zod/v4/core/json-schema-processors.js
 var narrowMin = (agg, key, value) => {
   if (agg[key] === void 0 || value > agg[key])
     agg[key] = value;
@@ -49378,8 +50140,8 @@ function aggregateChecks(schema) {
   const agg = {};
   const def = schema._zod.def;
   const list = schema._zod.traits.has("$ZodCheck") ? [schema, ...def.checks ?? []] : def.checks ?? [];
-  for (const ch of list)
-    contributors[ch._zod.def.check]?.(agg, ch._zod.def);
+  for (const ch2 of list)
+    contributors[ch2._zod.def.check]?.(agg, ch2._zod.def);
   const bag = schema._zod.bag;
   if (bag.minimum !== void 0)
     narrowMin(agg, "minimum", bag.minimum);
@@ -50061,7 +50823,7 @@ function toJSONSchema(input2, params) {
   return finalize(ctx, input2);
 }
 
-// ../paseo-translate/node_modules/zod/v4/core/json-schema-generator.js
+// node_modules/zod/v4/core/json-schema-generator.js
 var JSONSchemaGenerator = class {
   /** @deprecated Access via ctx instead */
   get metadataRegistry() {
@@ -50139,10 +50901,10 @@ var JSONSchemaGenerator = class {
   }
 };
 
-// ../paseo-translate/node_modules/zod/v4/core/json-schema.js
+// node_modules/zod/v4/core/json-schema.js
 var json_schema_exports = {};
 
-// ../paseo-translate/node_modules/zod/v4/classic/schemas.js
+// node_modules/zod/v4/classic/schemas.js
 var schemas_exports2 = {};
 __export(schemas_exports2, {
   ZodAny: () => ZodAny,
@@ -50323,7 +51085,7 @@ __export(schemas_exports2, {
   xor: () => xor
 });
 
-// ../paseo-translate/node_modules/zod/v4/classic/checks.js
+// node_modules/zod/v4/classic/checks.js
 var checks_exports2 = {};
 __export(checks_exports2, {
   endsWith: () => _endsWith,
@@ -50358,7 +51120,7 @@ __export(checks_exports2, {
   uppercase: () => _uppercase
 });
 
-// ../paseo-translate/node_modules/zod/v4/classic/errors.js
+// node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key, make) {
   Object.defineProperty(proto, key, {
@@ -50404,7 +51166,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
   Parent: Error
 });
 
-// ../paseo-translate/node_modules/zod/v4/classic/parse.js
+// node_modules/zod/v4/classic/parse.js
 var parse4 = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync2 = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse2 = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -50418,7 +51180,7 @@ var safeDecode2 = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync2 = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync2 = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// ../paseo-translate/node_modules/zod/v4/classic/schemas.js
+// node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
   if (!globalConfig.localeError)
     config(en_default());
@@ -50439,7 +51201,7 @@ var ZodType = /* @__PURE__ */ $constructor("ZodType", (inst, def) => {
     return this.clone(util_exports.mergeDefs(def, {
       checks: [
         ...def.checks ?? [],
-        ...chks.map((ch) => typeof ch === "function" ? { _zod: { check: ch, def: { check: "custom" }, onattach: [] } } : ch)
+        ...chks.map((ch2) => typeof ch2 === "function" ? { _zod: { check: ch2, def: { check: "custom" }, onattach: [] } } : ch2)
       ]
     }), { parent: true });
   },
@@ -51817,12 +52579,12 @@ var ZodCustom = /* @__PURE__ */ $constructor("ZodCustom", (inst, def) => {
   inst._zod.processJSONSchema = (ctx, json2, params) => customProcessor(inst, ctx, json2, params);
 });
 function check(fn2) {
-  const ch = new $ZodCheck({
+  const ch2 = new $ZodCheck({
     check: "custom"
     // ...util.normalizeParams(params),
   });
-  ch._zod.check = fn2;
-  return ch;
+  ch2._zod.check = fn2;
+  return ch2;
 }
 function custom(fn2, _params) {
   return _custom(ZodCustom, fn2 ?? (() => true), _params);
@@ -51883,7 +52645,7 @@ function preprocess(fn2, schema) {
   });
 }
 
-// ../paseo-translate/node_modules/zod/v4/classic/compat.js
+// node_modules/zod/v4/classic/compat.js
 var ZodIssueCode = {
   invalid_type: "invalid_type",
   too_big: "too_big",
@@ -51909,7 +52671,7 @@ var ZodFirstPartyTypeKind;
 /* @__PURE__ */ (function(ZodFirstPartyTypeKind2) {
 })(ZodFirstPartyTypeKind || (ZodFirstPartyTypeKind = {}));
 
-// ../paseo-translate/node_modules/zod/v4/classic/iso.js
+// node_modules/zod/v4/classic/iso.js
 var iso_exports = {};
 __export(iso_exports, {
   ZodISODate: () => ZodISODate,
@@ -51934,7 +52696,7 @@ function duration2(params) {
   return _isoDuration(ZodISODuration, params);
 }
 
-// ../paseo-translate/node_modules/zod/v4/classic/from-json-schema.js
+// node_modules/zod/v4/classic/from-json-schema.js
 var z2 = {
   ...schemas_exports2,
   ...checks_exports2,
@@ -52667,7 +53429,7 @@ function fromJSONSchema(schema, params) {
   return convertSchema(normalized, ctx);
 }
 
-// ../paseo-translate/node_modules/zod/v4/core/visit.js
+// node_modules/zod/v4/core/visit.js
 var RESOLVING = /* @__PURE__ */ Symbol("z.visit/resolving");
 function visit(schema, fnOrHandlers) {
   const fn2 = typeof fnOrHandlers === "function" ? fnOrHandlers : (node2, rewritten) => {
@@ -52822,7 +53584,7 @@ function visit(schema, fnOrHandlers) {
   return run(schema);
 }
 
-// ../paseo-translate/node_modules/zod/v4/classic/deep-partial.js
+// node_modules/zod/v4/classic/deep-partial.js
 function deepPartial(schema) {
   return visit(schema, {
     object: (s) => s.partial(),
@@ -52834,7 +53596,7 @@ function deepPartial(schema) {
   });
 }
 
-// ../paseo-translate/node_modules/zod/v4/classic/in-out.js
+// node_modules/zod/v4/classic/in-out.js
 function withChecks(side, checks) {
   if (!checks?.length)
     return side;
@@ -52864,7 +53626,7 @@ function output(schema) {
   });
 }
 
-// ../paseo-translate/node_modules/zod/v4/classic/coerce.js
+// node_modules/zod/v4/classic/coerce.js
 var coerce_exports = {};
 __export(coerce_exports, {
   bigint: () => bigint3,
@@ -52944,8 +53706,6 @@ var translateSettings = (0, import_plugin.defineSettings)({
      * when the endpoint has no /responses route.
      */
     endpointProtocol: external_exports.enum(["responses", "chat-completions"]).default("responses"),
-    /** Opt in to Fast processing. Unset leaves the endpoint's default tier intact. */
-    endpointFastMode: external_exports.boolean().optional(),
     /**
      * Reasoning effort sent with each translation request (OpenAI-compatible).
      * "default" omits the parameter; "none" sends reasoning_effort "none" to
@@ -53461,7 +54221,6 @@ function createTranslator(deps) {
         timeoutMs: values.translationTimeoutMs,
         reasoningEffort: values.translationReasoningEffort,
         protocol: values.endpointProtocol,
-        fastMode: values.endpointFastMode,
         // One key per session scope: every request of the session replays the
         // same prefix, so a stable key is what makes an endpoint's prompt
         // cache reachable at all. Standalone translations have no replayable
@@ -53973,6 +54732,16 @@ var CLAUDE_MODEL_MANIFEST = [
     effortLevels: CLAUDE_EFFORT_LEVELS.xhigh
   },
   {
+    id: "claude-fable-5-2",
+    label: "Fable 5.2",
+    description: "Fable 5.2 \xB7 Most powerful model",
+    minimumClaudeCodeVersion: "2.1.321",
+    defaultThinkingOption: "medium",
+    contextWindowMaxTokens: 1e6,
+    effortLevels: CLAUDE_EFFORT_LEVELS.xhigh,
+    supportsFastMode: true
+  },
+  {
     id: "claude-fable-5-1",
     label: "Fable 5.1",
     description: "Fable 5.1 \xB7 Most powerful model",
@@ -54111,9 +54880,6 @@ function findClaudeModel(modelId) {
   if (withoutDate !== null) return findClaudeModel(withoutDate[1]);
   return null;
 }
-function claudeModelSupportsFastMode(modelId) {
-  return findClaudeModel(modelId)?.supportsFastMode === true;
-}
 
 // server/claude-project-dir.ts
 var import_node_fs = require("node:fs");
@@ -54179,42 +54945,78 @@ var MODEL_ENV_KEYS = [
   "ANTHROPIC_DEFAULT_SONNET_MODEL",
   "ANTHROPIC_DEFAULT_HAIKU_MODEL"
 ];
+function findDiscoveredFableModel(model) {
+  if (model?.id !== "fable") return null;
+  if (model.resolvedModel) return findClaudeModel(model.resolvedModel);
+  return CLAUDE_MODEL_MANIFEST.find(
+    (entry) => entry.id.startsWith("claude-fable-") && entry.label === model.label
+  ) ?? null;
+}
+function findManifestFallback(modelId, model) {
+  if (model?.resolvedModel) return findClaudeModel(model.resolvedModel);
+  return findClaudeModel(modelId) ?? findDiscoveredFableModel(model);
+}
+function findDiscoveredModel(id2, discovered) {
+  return discovered.find((entry) => entry.id === id2) ?? discovered.find((entry) => entry.resolvedModel === id2) ?? discovered.find((entry) => findManifestFallback(entry.id, entry)?.id === id2);
+}
+function resolveClaudeModelCapabilities(modelId, discovered = []) {
+  const id2 = modelId?.trim() || "default";
+  const model = findDiscoveredModel(id2, discovered);
+  const manifest = findManifestFallback(id2, model);
+  if (!model && !manifest) return null;
+  return {
+    ...manifest,
+    id: model?.resolvedModel ?? manifest?.id ?? id2,
+    label: model?.label ?? manifest?.label ?? id2,
+    description: model?.description ?? manifest?.description ?? "",
+    contextWindowMaxTokens: model?.contextWindowMaxTokens ?? manifest?.contextWindowMaxTokens,
+    effortLevels: model?.supportsEffort === false ? [] : model?.supportedEffortLevels ?? manifest?.effortLevels,
+    supportsFastMode: model?.supportsFastMode ?? (manifest ? manifest.supportsFastMode === true : void 0)
+  };
+}
+function supportsIndependentClaudeUltracode(version2) {
+  return version2 === void 0 || supportsVersion(version2, "2.1.284");
+}
 async function completeClaudeCatalog(discovered, configDir = resolveClaudeConfigDir(), version2) {
-  const observed = new Set(discovered.map((model) => findClaudeModel(model.id)?.id ?? model.id));
+  const independentUltracode = supportsIndependentClaudeUltracode(version2);
+  const observed = new Set(discovered.map((model) => findManifestFallback(model.id, model)?.id ?? model.resolvedModel ?? model.id));
   const models = /* @__PURE__ */ new Map();
   models.set("default", { id: "default", label: "Claude (CLI default)", isDefault: true });
   for (const entry of CLAUDE_MODEL_MANIFEST) {
     if (version2 && entry.minimumClaudeCodeVersion && !supportsVersion(version2, entry.minimumClaudeCodeVersion)) continue;
     if (entry.requiresDiscovery && !observed.has(entry.id)) continue;
-    const levels = entry.effortLevels;
-    const defaultThinkingOptionId = levels ? entry.defaultThinkingOption ?? "high" : void 0;
-    const thinkingOptions = levels ? [
-      ...entry.supportsThinkingDisabled ? [{ id: "off", label: "Off" }] : [],
-      ...levels.map((id2) => ({
-        id: id2,
-        label: id2 === "xhigh" ? "Extra high" : id2[0].toUpperCase() + id2.slice(1),
-        ...id2 === defaultThinkingOptionId ? { isDefault: true } : {}
-      })),
-      ...levels.includes("xhigh") ? [{ id: "ultracode", label: "Ultra Code" }] : []
-    ] : void 0;
+    const sdkModel = findDiscoveredModel(entry.id, discovered);
     models.set(entry.id, {
       id: entry.id,
       label: entry.label,
       description: entry.description,
       aliases: entry.aliases ? [...entry.aliases] : void 0,
       contextWindowMaxTokens: entry.contextWindowMaxTokens,
-      thinkingOptions,
-      defaultThinkingOptionId
+      ...thinkingOptionsFor(
+        sdkModel ? resolveClaudeModelCapabilities(entry.id, [sdkModel]) : entry,
+        sdkModel,
+        independentUltracode
+      )
     });
   }
-  for (const model of discovered) {
-    const known = findClaudeModel(model.id);
+  for (const sdkModel of discovered) {
+    const known = findManifestFallback(sdkModel.id, sdkModel);
     if (version2 && known?.minimumClaudeCodeVersion && !supportsVersion(version2, known.minimumClaudeCodeVersion)) continue;
+    const {
+      resolvedModel: _resolvedModel,
+      supportsFastMode: _supportsFastMode,
+      supportedEffortLevels: _supportedEffortLevels,
+      supportsEffort: _supportsEffort,
+      supportsAdaptiveThinking: _supportsAdaptiveThinking,
+      ...model
+    } = sdkModel;
     const curated = models.get(model.id) ?? (known ? models.get(known.id) : void 0);
-    models.set(model.id, { ...curated, ...model, ...curated?.thinkingOptions ? {
-      thinkingOptions: curated.thinkingOptions,
-      defaultThinkingOptionId: curated.defaultThinkingOptionId
-    } : {} });
+    const capabilities = resolveClaudeModelCapabilities(model.id, [sdkModel]);
+    models.set(model.id, {
+      ...curated,
+      ...model,
+      ...thinkingOptionsFor(capabilities, sdkModel, independentUltracode)
+    });
   }
   let settings;
   try {
@@ -54229,15 +55031,142 @@ async function completeClaudeCatalog(discovered, configDir = resolveClaudeConfig
   }
   return [...models.values()];
 }
+function thinkingOptionsFor(capabilities, model, independentUltracode) {
+  const levels = capabilities?.effortLevels;
+  const manifest = findClaudeModel(capabilities?.id);
+  const defaultEffort = capabilities?.defaultThinkingOption ?? (manifest?.effortLevels ? "high" : void 0);
+  const discoveredDefault = model?.defaultThinkingOptionId ?? "default";
+  const defaultThinkingOptionId = defaultEffort && levels?.includes(defaultEffort) ? defaultEffort : discoveredDefault;
+  let options;
+  if (levels !== void 0 || model?.supportsAdaptiveThinking === true) {
+    options = [
+      ...defaultThinkingOptionId === "default" ? [{ id: "default", label: "Default" }] : [],
+      ...capabilities?.supportsThinkingDisabled ? [{ id: "off", label: "Off" }] : [],
+      ...model?.supportsAdaptiveThinking ? [{ id: "adaptive", label: "Adaptive" }] : [],
+      ...Array.from(new Set(levels ?? []), (id2) => ({
+        id: id2,
+        label: id2 === "xhigh" ? "Extra high" : id2.charAt(0).toUpperCase() + id2.slice(1)
+      }))
+    ];
+    const actualDefault = options.some((option) => option.id === defaultThinkingOptionId) ? defaultThinkingOptionId : "default";
+    if (!options.some((option) => option.id === actualDefault)) {
+      options.unshift({ id: "default", label: "Default" });
+    }
+    options = options.map((option) => option.id === actualDefault ? { ...option, isDefault: true } : option);
+  } else if (model?.thinkingOptions) {
+    options = model.thinkingOptions;
+  } else {
+    return {};
+  }
+  const thinkingOptions = options.filter(({ id: id2 }) => id2 !== "ultracode").map((option) => independentUltracode && option.id === "xhigh" ? { ...option, metadata: { ...option.metadata, replacesThinkingOptionId: "ultracode" } } : option);
+  if (!independentUltracode && thinkingOptions.some(({ id: id2 }) => id2 === "xhigh")) {
+    thinkingOptions.push({ id: "ultracode", label: "Ultra Code" });
+  }
+  return {
+    thinkingOptions,
+    defaultThinkingOptionId: thinkingOptions.find((option) => option.isDefault)?.id ?? model?.defaultThinkingOptionId
+  };
+}
+function parseClaudeCodeVersion(output2) {
+  return /^[ \t]*v?(\d+\.\d+\.\d+(?:-[\w.-]+)?)(?:\+[\w.-]+)?[ \t]*(?:\(Claude Code\))?[ \t]*$/im.exec(output2)?.[1];
+}
 function supportsVersion(version2, minimum) {
-  const parsed = /\b(\d+)\.(\d+)\.(\d+)\b/.exec(version2);
-  if (!parsed) return false;
-  const actual = parsed.slice(1).map(Number);
+  const normalized = parseClaudeCodeVersion(version2);
+  if (!normalized) return false;
+  const [release, prerelease] = normalized.split("-");
+  const actual = release.split(".").map(Number);
   const required2 = minimum.split(".").map(Number);
   for (let index = 0; index < 3; index++) {
     if (actual[index] !== required2[index]) return actual[index] > required2[index];
   }
-  return true;
+  return prerelease === void 0;
+}
+
+// server/claude-feature-options.ts
+var import_promises14 = require("node:fs/promises");
+var import_node_path4 = require("node:path");
+var CLAUDE_FEATURE_KEYS = ["fast_mode", "ultracode"];
+var INHERITED_OPTIONS = "translateClaudeInheritedOptions";
+function readClaudeFeatureOverrides(settings, providerOptions) {
+  const inherited = asRecord(providerOptions?.[INHERITED_OPTIONS]);
+  const overrides = {};
+  for (const key of CLAUDE_FEATURE_KEYS) {
+    if (providerOptions && Object.hasOwn(providerOptions, key)) {
+      const value = providerOptions[key];
+      if (typeof value === "boolean" && value !== inherited?.[key]) overrides[key] = value;
+    } else if (typeof settings?.[key] === "boolean") {
+      overrides[key] = settings[key];
+    }
+  }
+  return overrides;
+}
+function presentClaudeFeatures(overrides, inherited) {
+  const options = {};
+  const derived2 = {};
+  for (const key of CLAUDE_FEATURE_KEYS) {
+    const override = overrides[key];
+    const value = override ?? inherited[key];
+    if (value === void 0) continue;
+    options[key] = value;
+    if (override === void 0) derived2[key] = value;
+  }
+  return Object.keys(derived2).length > 0 ? { ...options, [INHERITED_OPTIONS]: derived2 } : options;
+}
+function serializeClaudeFeatureOverrides(settings, providerOptions, overrides) {
+  const legacy = { ...settings };
+  const modern = { ...providerOptions };
+  delete legacy[INHERITED_OPTIONS];
+  delete modern[INHERITED_OPTIONS];
+  for (const key of CLAUDE_FEATURE_KEYS) {
+    const value = overrides[key];
+    if (value === void 0) {
+      delete legacy[key];
+      delete modern[key];
+    } else {
+      legacy[key] = value;
+      modern[key] = value;
+    }
+  }
+  return { settings: legacy, providerOptions: Object.keys(modern).length > 0 ? modern : void 0 };
+}
+async function loadInheritedClaudeFeatures(config2) {
+  const inline = readSdkFeatures(config2.providerOptions?.settings);
+  const processConfigDir = (0, import_node_path4.resolve)(resolveClaudeConfigDir());
+  const launchConfigDir = (0, import_node_path4.resolve)(config2.cwd, config2.env.CLAUDE_CONFIG_DIR || resolveClaudeConfigDir());
+  const customUserSettings = launchConfigDir !== processConfigDir;
+  const [user, resolved] = await Promise.all([
+    customUserSettings ? readUserFeatures(launchConfigDir) : {},
+    OGt({
+      cwd: config2.cwd,
+      ...customUserSettings ? { settingSources: ["project", "local"] } : {}
+    }).catch(() => void 0)
+  ]);
+  const sdk = readSdkFeatures(resolved?.effective);
+  const inherited = { ...user, ...sdk, ...inline };
+  if (resolved?.provenance.fastMode?.source === "managed" && sdk.fast_mode !== void 0) {
+    inherited.fast_mode = sdk.fast_mode;
+  }
+  if (resolved?.provenance.ultracode?.source === "managed" && sdk.ultracode !== void 0) {
+    inherited.ultracode = sdk.ultracode;
+  }
+  return inherited;
+}
+async function readUserFeatures(configDir) {
+  try {
+    return readSdkFeatures(JSON.parse(await (0, import_promises14.readFile)((0, import_node_path4.join)(configDir, "settings.json"), "utf8")));
+  } catch {
+    return {};
+  }
+}
+function readSdkFeatures(value) {
+  const settings = asRecord(value);
+  return {
+    ...typeof settings?.fastMode === "boolean" ? { fast_mode: settings.fastMode } : {},
+    ...typeof settings?.ultracode === "boolean" ? { ultracode: settings.ultracode } : {}
+  };
+}
+function asRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : void 0;
 }
 
 // server/session-titles.ts
@@ -54288,8 +55217,8 @@ async function restoreAndMaybeTranslate(session, translator, display) {
 }
 
 // server/claude-sessions.ts
-var import_promises14 = require("node:fs/promises");
-var import_node_path4 = require("node:path");
+var import_promises15 = require("node:fs/promises");
+var import_node_path5 = require("node:path");
 
 // server/claude-transcript-content.ts
 function isClaudeTranscriptNoise(text) {
@@ -54311,9 +55240,9 @@ function claudeUserText(content) {
 
 // server/claude-sessions.ts
 async function markManagedClaudeFork(cwd, configDir, sessionId) {
-  const marker = (0, import_node_path4.join)(claudeProjectDir(cwd, configDir), `${sessionId}.paseo-fork`);
+  const marker = (0, import_node_path5.join)(claudeProjectDir(cwd, configDir), `${sessionId}.paseo-fork`);
   try {
-    await (0, import_promises14.writeFile)(marker, "Managed by Translate session fork\n", { flag: "wx", mode: 384 });
+    await (0, import_promises15.writeFile)(marker, "Managed by Translate session fork\n", { flag: "wx", mode: 384 });
   } catch (error62) {
     if (error62.code !== "EEXIST") throw error62;
   }
@@ -54324,7 +55253,7 @@ async function readTranscriptPreview(path3) {
   if (claudeSessionId === void 0) return null;
   let raw;
   try {
-    raw = await (0, import_promises14.readFile)(path3, "utf8");
+    raw = await (0, import_promises15.readFile)(path3, "utf8");
   } catch {
     return null;
   }
@@ -54358,7 +55287,7 @@ async function readTranscriptPreview(path3) {
   const title = customTitle ?? aiTitle ?? promptTitle;
   if (title === void 0) return null;
   try {
-    updatedAt = (await (0, import_promises14.stat)(path3)).mtime;
+    updatedAt = (await (0, import_promises15.stat)(path3)).mtime;
   } catch {
   }
   return { claudeSessionId, title: title.length > 200 ? `${title.slice(0, 200)}\u2026` : title, updatedAt };
@@ -54367,7 +55296,7 @@ async function listClaudeTranscriptSummaries(cwd, limit, configDir) {
   const directory = claudeProjectDir(cwd, configDir);
   let names;
   try {
-    names = await (0, import_promises14.readdir)(directory);
+    names = await (0, import_promises15.readdir)(directory);
   } catch {
     return [];
   }
@@ -54377,7 +55306,7 @@ async function listClaudeTranscriptSummaries(cwd, limit, configDir) {
     if (!name.endsWith(".jsonl")) continue;
     const sessionId = name.slice(0, -".jsonl".length);
     if (storedNames.has(`${sessionId}.clone.json`) || storedNames.has(`${sessionId}.paseo-fork`)) continue;
-    const preview = await readTranscriptPreview((0, import_node_path4.join)(directory, name));
+    const preview = await readTranscriptPreview((0, import_node_path5.join)(directory, name));
     if (preview === null) continue;
     previews.push(preview);
   }
@@ -55739,8 +56668,8 @@ var ClaudeMessageInput = class {
           while (!this.closed) {
             const message = this.queue.shift();
             if (message) return { value: message, done: false };
-            await new Promise((resolve6) => {
-              this.wake = resolve6;
+            await new Promise((resolve7) => {
+              this.wake = resolve7;
             });
             this.wake = void 0;
           }
@@ -55790,143 +56719,6 @@ var ClaudeMessageInput = class {
   }
 };
 
-// server/claude-commands.ts
-var import_node_crypto5 = require("node:crypto");
-var PROBE_TIMEOUT_MS = 12e3;
-var QUEUE_TIMEOUT_MS = 12e3;
-var EXIT_GRACE_MS = 6e4;
-var CACHE_TTL_MS = 6e4;
-var CACHE_LIMIT = 32;
-var CONCURRENT_PROBES = 4;
-var ROOT_COMMANDS = /* @__PURE__ */ new Set([
-  "clear",
-  "compact",
-  "context",
-  "debug",
-  "extra-usage",
-  "heapdump",
-  "init",
-  "loop",
-  "schedule",
-  "usage"
-]);
-var REWIND = {
-  name: "rewind",
-  description: "Rewind tracked files to a previous user message",
-  argumentHint: "[user_message_uuid]",
-  kind: "command"
-};
-function normalizeClaudeCommands(commands) {
-  const seen = /* @__PURE__ */ new Map([[REWIND.name, REWIND]]);
-  for (const command of commands) {
-    if (!command || typeof command.name !== "string" || !command.name || command.name.startsWith("__") || seen.has(command.name)) continue;
-    seen.set(command.name, {
-      name: command.name,
-      description: typeof command.description === "string" ? command.description : "",
-      ...typeof command.argumentHint === "string" && command.argumentHint ? { argumentHint: command.argumentHint } : {},
-      kind: ROOT_COMMANDS.has(command.name) ? "command" : "skill"
-    });
-  }
-  return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
-}
-function createClaudeCommandDiscovery(queryFactory) {
-  const cached2 = /* @__PURE__ */ new Map();
-  const pending = /* @__PURE__ */ new Map();
-  const running = /* @__PURE__ */ new Set();
-  async function runProbe(options) {
-    const deadline = Date.now() + QUEUE_TIMEOUT_MS;
-    while (running.size >= CONCURRENT_PROBES) {
-      const exited = await beforeTimeout(Promise.race(running).then(() => true), deadline - Date.now());
-      if (!exited) return null;
-    }
-    return probeCommands(queryFactory, options, running);
-  }
-  return (options) => {
-    const env = { ...process.env, ...options.env };
-    delete env.PASEO_AGENT_ID;
-    delete env.PASEO_AGENT_CWD;
-    delete env.PASEO_WORKSPACE_ID;
-    const key = (0, import_node_crypto5.createHash)("sha256").update(JSON.stringify({
-      ...options,
-      env: Object.entries(env).sort(([a], [b]) => a.localeCompare(b))
-    })).digest("hex");
-    const hit = cached2.get(key);
-    if (hit && hit.until > Date.now()) return Promise.resolve(hit.commands);
-    const existing = pending.get(key);
-    if (existing) return existing;
-    const request = runProbe({ ...options, env }).then((commands) => {
-      if (commands === null) {
-        return hit && hit.until + CACHE_TTL_MS > Date.now() ? hit.commands : [REWIND];
-      }
-      cached2.delete(key);
-      if (cached2.size >= CACHE_LIMIT) {
-        const oldest = cached2.keys().next();
-        if (!oldest.done) cached2.delete(oldest.value);
-      }
-      cached2.set(key, { until: Date.now() + CACHE_TTL_MS, commands });
-      return commands;
-    }).finally(() => pending.delete(key));
-    pending.set(key, request);
-    return request;
-  };
-}
-async function probeCommands(queryFactory, options, running) {
-  const input2 = new ClaudeMessageInput();
-  try {
-    const query = queryFactory({ prompt: input2.iterable, options: {
-      cwd: options.cwd,
-      env: options.env,
-      model: options.model ?? void 0,
-      additionalDirectories: options.additionalDirectories,
-      pathToClaudeCodeExecutable: options.executable ?? void 0,
-      settingSources: ["user", "project", "local"],
-      settings: { disableAllHooks: true, ...options.enabledPlugins && { enabledPlugins: options.enabledPlugins } },
-      ...options.pluginDir && { extraArgs: { "plugin-dir": options.pluginDir } },
-      persistSession: false,
-      tools: [],
-      mcpServers: {},
-      strictMcpConfig: true,
-      permissionMode: "dontAsk"
-    } });
-    const ended = (async () => {
-      for await (const _3 of query) {
-      }
-    })().catch(() => void 0);
-    running.add(ended);
-    const closeTimer = setTimeout(() => {
-      try {
-        query.close?.();
-      } catch {
-      }
-    }, PROBE_TIMEOUT_MS + EXIT_GRACE_MS);
-    closeTimer.unref();
-    void ended.then(() => {
-      running.delete(ended);
-      clearTimeout(closeTimer);
-    });
-    const commands = await beforeTimeout(query.supportedCommands?.(), PROBE_TIMEOUT_MS);
-    return commands?.length ? normalizeClaudeCommands(commands) : null;
-  } catch {
-    return null;
-  } finally {
-    input2.close();
-  }
-}
-async function beforeTimeout(promise2, duration3) {
-  if (!promise2) return void 0;
-  let timer;
-  try {
-    return await Promise.race([
-      promise2,
-      new Promise((resolve6) => {
-        timer = setTimeout(() => resolve6(void 0), duration3);
-      })
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 // server/claude-permission-modes.ts
 var MODES = [
   { id: "plan", label: "Plan Mode", description: "Analyze the codebase without executing tools or edits" },
@@ -55960,10 +56752,10 @@ function isClaudeMode(mode) {
 }
 
 // server/image-output.ts
-var import_node_crypto6 = require("node:crypto");
+var import_node_crypto5 = require("node:crypto");
 var import_node_fs3 = require("node:fs");
 var import_node_os3 = __toESM(require("node:os"));
-var import_node_path5 = __toESM(require("node:path"));
+var import_node_path6 = __toESM(require("node:path"));
 var IMAGE_ATTACHMENT_DIR = "paseo-attachments";
 var IMAGE_ATTACHMENT_DIR_PREFIX = `${IMAGE_ATTACHMENT_DIR}-`;
 var PRIVATE_DIR_MODE = 448;
@@ -55980,7 +56772,7 @@ function canReuseDir(dir) {
 }
 function attachmentDir() {
   if (materializedDir !== null && canReuseDir(materializedDir)) return materializedDir;
-  materializedDir = (0, import_node_fs3.mkdtempSync)(import_node_path5.default.join(import_node_os3.default.tmpdir(), IMAGE_ATTACHMENT_DIR_PREFIX));
+  materializedDir = (0, import_node_fs3.mkdtempSync)(import_node_path6.default.join(import_node_os3.default.tmpdir(), IMAGE_ATTACHMENT_DIR_PREFIX));
   (0, import_node_fs3.chmodSync)(materializedDir, PRIVATE_DIR_MODE);
   return materializedDir;
 }
@@ -56042,8 +56834,8 @@ function materializeImageOutput(data, mimeType) {
     return null;
   }
   if (bytes.length === 0) return null;
-  const hash2 = (0, import_node_crypto6.createHash)("sha256").update(bytes).digest("hex");
-  const filePath = import_node_path5.default.join(attachmentDir(), `${hash2}.${extension}`);
+  const hash2 = (0, import_node_crypto5.createHash)("sha256").update(bytes).digest("hex");
+  const filePath = import_node_path6.default.join(attachmentDir(), `${hash2}.${extension}`);
   try {
     if (!(0, import_node_fs3.existsSync)(filePath)) (0, import_node_fs3.writeFileSync)(filePath, bytes, { mode: IMAGE_FILE_MODE });
     (0, import_node_fs3.chmodSync)(filePath, IMAGE_FILE_MODE);
@@ -56058,10 +56850,10 @@ function renderImageOutputMarkdown(uri, altText = "Image") {
 
 // server/claude-transcript.ts
 var import_node_fs4 = require("node:fs");
-var import_promises15 = require("node:fs/promises");
-var import_node_path6 = require("node:path");
+var import_promises16 = require("node:fs/promises");
+var import_node_path7 = require("node:path");
 var import_node_readline = require("node:readline");
-var import_promises16 = require("node:timers/promises");
+var import_promises17 = require("node:timers/promises");
 
 // server/provider-replay-timestamps.ts
 function replayTimelineEvent(sessionId, source) {
@@ -56104,7 +56896,7 @@ async function* readJsonLines(path3) {
       if (lineCount >= YIELD_EVERY_LINES || byteCount >= YIELD_EVERY_BYTES) {
         lineCount = 0;
         byteCount = 0;
-        await (0, import_promises16.setImmediate)();
+        await (0, import_promises17.setImmediate)();
       }
     }
   } finally {
@@ -56386,7 +57178,7 @@ async function readClaudeRewindUserMessageIds(cwd, claudeSessionId, configDir) {
   try {
     const projectDir = claudeProjectDir(cwd, configDir);
     const ids = [];
-    for await (const entry of readJsonLines((0, import_node_path6.join)(projectDir, `${claudeSessionId}.jsonl`))) {
+    for await (const entry of readJsonLines((0, import_node_path7.join)(projectDir, `${claudeSessionId}.jsonl`))) {
       if (isSidechainEntry(entry)) continue;
       const uuid3 = replayedUserMessageUuid(entry);
       if (uuid3 !== void 0) ids.push(uuid3);
@@ -56404,7 +57196,7 @@ async function readReplayInner(cwd, claudeSessionId, restore, configDir) {
   const root = createCollector(null);
   let entryCount = 0;
   let seed = 0;
-  for await (const entry of readJsonLines((0, import_node_path6.join)(projectDir, `${claudeSessionId}.jsonl`))) {
+  for await (const entry of readJsonLines((0, import_node_path7.join)(projectDir, `${claudeSessionId}.jsonl`))) {
     entryCount += 1;
     if (isSidechainEntry(entry)) continue;
     await collectEntry(
@@ -56442,7 +57234,7 @@ function trimReplayedChildItems(items, canonicalId) {
 async function readReplayChildren(projectDir, claudeSessionId, root, restore) {
   let files;
   try {
-    files = await (0, import_promises15.readdir)((0, import_node_path6.join)(projectDir, claudeSessionId, "subagents"));
+    files = await (0, import_promises16.readdir)((0, import_node_path7.join)(projectDir, claudeSessionId, "subagents"));
   } catch {
     return [];
   }
@@ -56451,7 +57243,7 @@ async function readReplayChildren(projectDir, claudeSessionId, root, restore) {
     sidecars.map(async (file2) => {
       let mtimeMs = 0;
       try {
-        const fileStat = await (0, import_promises15.stat)((0, import_node_path6.join)(projectDir, claudeSessionId, "subagents", file2));
+        const fileStat = await (0, import_promises16.stat)((0, import_node_path7.join)(projectDir, claudeSessionId, "subagents", file2));
         if (Number.isFinite(fileStat.mtimeMs)) mtimeMs = fileStat.mtimeMs;
       } catch {
         mtimeMs = 0;
@@ -56496,10 +57288,10 @@ async function readReplayChildren(projectDir, claudeSessionId, root, restore) {
   });
 }
 async function stageReplayChild(projectDir, claudeSessionId, agentId, restoreUserBlock) {
-  const base = (0, import_node_path6.join)(projectDir, claudeSessionId, "subagents", `agent-${agentId}`);
+  const base = (0, import_node_path7.join)(projectDir, claudeSessionId, "subagents", `agent-${agentId}`);
   let meta3 = null;
   try {
-    const raw = await (0, import_promises15.readFile)(`${base}.meta.json`, "utf8");
+    const raw = await (0, import_promises16.readFile)(`${base}.meta.json`, "utf8");
     const parsed = JSON.parse(raw);
     if (typeof parsed === "object" && parsed !== null) {
       meta3 = parsed;
@@ -56544,6 +57336,33 @@ function claudeForkConfiguration(config2) {
     env: claudeForkEnvironment(config2.env)
   });
 }
+var ClaudeForkCoordinator = class {
+  constructor() {
+    this.sources = /* @__PURE__ */ new Map();
+    this.queues = /* @__PURE__ */ new Map();
+  }
+  register(agentId, prepare) {
+    this.sources.set(agentId, prepare);
+    return () => {
+      if (this.sources.get(agentId) === prepare) this.sources.delete(agentId);
+    };
+  }
+  exclusive(agentId, action) {
+    const previous = this.queues.get(agentId) ?? Promise.resolve();
+    const next = previous.catch(() => void 0).then(action);
+    this.queues.set(agentId, next);
+    const clear = () => {
+      if (this.queues.get(agentId) === next) this.queues.delete(agentId);
+    };
+    void next.then(clear, clear);
+    return next;
+  }
+  async prepare(agentId) {
+    const source = this.sources.get(agentId);
+    if (!source) throw new Error("Open the source Claude session in Paseo before forking it");
+    return source();
+  }
+};
 
 // server/provider-emit-pacing.ts
 var EMIT_BATCH_SIZE = 100;
@@ -56562,8 +57381,8 @@ function pendingIpcWrites() {
 function createEmitPacer(options = {}) {
   const shouldStop = options.shouldStop ?? (() => false);
   const pendingWrites = options.pendingWrites ?? pendingIpcWrites;
-  const sleep2 = options.sleep ?? ((ms2) => new Promise((resolve6) => setTimeout(resolve6, ms2)));
-  const yieldTurn = options.yieldTurn ?? (() => new Promise((resolve6) => setImmediate(resolve6)));
+  const sleep2 = options.sleep ?? ((ms2) => new Promise((resolve7) => setTimeout(resolve7, ms2)));
+  const yieldTurn = options.yieldTurn ?? (() => new Promise((resolve7) => setImmediate(resolve7)));
   const now = options.now ?? Date.now;
   let sinceCheck = 0;
   return {
@@ -56693,7 +57512,7 @@ function scanPathForClaude(pathValue, platform) {
   for (const name of names) {
     for (const directory of directories) {
       if (directory.length === 0) continue;
-      const candidate = import_node_path7.default.join(directory, name);
+      const candidate = import_node_path8.default.join(directory, name);
       try {
         (0, import_node_fs5.accessSync)(candidate, import_node_fs5.constants.X_OK);
         return candidate;
@@ -56748,18 +57567,20 @@ function createTranslateClaudeProvider(deps) {
     }
   } });
   const unregisterForks = /* @__PURE__ */ new Map();
+  const versionCache = /* @__PURE__ */ new Map();
   const context = {
     sessions,
     translator,
     queryFactory,
-    discoverCommands: createClaudeCommandDiscovery(queryFactory),
+    configUpdates: new ClaudeForkCoordinator(),
     catalogProbeTiming: deps.catalogProbeTiming ?? DEFAULT_CATALOG_PROBE_TIMING,
-    resolveVersion: deps.resolveVersion ?? (async (executable) => {
-      try {
-        return (await (0, import_server.execCommand)(executable ?? "claude", ["--version"], { shell: false, timeout: 5e3 })).stdout;
-      } catch {
-        return void 0;
-      }
+    resolveVersion: deps.resolveVersion ?? ((executable) => {
+      const cached2 = versionCache.get(executable);
+      if (cached2 && cached2.until > Date.now()) return cached2.value;
+      const value = (0, import_server.execCommand)(executable ?? "claude", ["--version"], { timeout: 5e3 }).then(({ stdout, stderr }) => parseClaudeCodeVersion(`${stdout}
+${stderr}`)).catch(() => void 0);
+      versionCache.set(executable, { until: Date.now() + 6e4, value });
+      return value;
     }),
     forkClaudeSession,
     forkCoordinator: deps.forkCoordinator,
@@ -56869,7 +57690,7 @@ async function dispatch(input2, context, capabilities) {
       if (session === void 0) throw new Error(`Unknown session: ${input2.sessionId}`);
       context.cacheCoordinator?.invalidate(session.contextKey);
       try {
-        await applyConfigChanges(session, input2.changes);
+        await applyConfigChanges(session, input2.changes, context);
       } catch (error62) {
         context.emit({ type: "session.config", sessionId: session.id, config: configStateFor(session) });
         context.emit({ type: "request.failed", requestId: input2.requestId, error: { message: describe3(error62) } });
@@ -56947,7 +57768,7 @@ async function revertSession(input2, context) {
       sessionId: session.id,
       item: {
         type: "notification",
-        id: `rewind-${(0, import_node_crypto7.randomUUID)()}`,
+        id: `rewind-${(0, import_node_crypto6.randomUUID)()}`,
         level: "info",
         message: `Rewound ${input2.scope} to message ${messageId}.`
       }
@@ -56994,7 +57815,7 @@ async function rewindConversationOnce(session, messageId, context) {
     persistence: claudePersistence(session)
   });
 }
-async function resetQuery(session, emit, preserveActive = null) {
+async function resetQuery(session, emit, preserveActive = null, reason = "Superseded by a rewind") {
   if (session.cacheMaintenance) {
     session.cacheMaintenance = null;
     session.cacheFinish?.(false);
@@ -57010,12 +57831,8 @@ async function resetQuery(session, emit, preserveActive = null) {
   session.mainTurnInFlight = false;
   session.compacting = false;
   session.pendingUserAnchors = [];
-  settleRootTools(session, emit, "canceled", "Superseded by a rewind");
-  for (const pending of session.pendingPermissions.values()) {
-    pending.cleanup();
-    pending.resolve({ behavior: "deny", message: "Superseded by a rewind" });
-  }
-  session.pendingPermissions.clear();
+  settleRootTools(session, emit, "canceled", reason);
+  denyPendingPermissions(session, emit, reason);
   const pump = session.pump;
   session.query = null;
   session.pump = null;
@@ -57026,6 +57843,13 @@ async function resetQuery(session, emit, preserveActive = null) {
   session.detached = false;
   if (active?.announced) {
     emit({ type: "session.turn", sessionId: session.id, turnId: active.turnId, state: "canceled" });
+  } else if (active) {
+    emit({
+      type: "session.prompt_result",
+      sessionId: session.id,
+      clientMessageId: active.clientMessageId,
+      result: { type: "failed", error: { message: reason } }
+    });
   }
   settleAutonomousTurn(session, emit, "canceled");
 }
@@ -57063,9 +57887,9 @@ async function openSession(input2, context, capabilities) {
       effectiveConfigDir,
       configuredConfigDir,
       resolveClaudeConfigDir(),
-      import_node_path7.default.join((0, import_node_os4.homedir)(), ".claude")
+      import_node_path8.default.join((0, import_node_os4.homedir)(), ".claude")
     ]);
-    if (located !== void 0 && located !== import_node_path7.default.resolve(effectiveConfigDir)) effectiveConfigDir = located;
+    if (located !== void 0 && located !== import_node_path8.default.resolve(effectiveConfigDir)) effectiveConfigDir = located;
   }
   const configDirChanged = effectiveConfigDir !== declaredConfigDir;
   if (configDirChanged) {
@@ -57098,6 +57922,20 @@ async function openSession(input2, context, capabilities) {
       translatedSystemPrompt = input2.config.systemPrompt;
     }
   }
+  const executable = values.claudeExecutablePath || resolvePathClaude();
+  const [version2, sdkModels, inheritedFeatures] = await Promise.all([
+    context.resolveVersion(executable).catch(() => void 0),
+    // Concrete manifest rows can make the draft usable immediately. The live
+    // query then supersedes the fallback with its own CLI capabilities.
+    input2.config.model !== void 0 && !findClaudeModel(input2.config.model) ? probeSessionModels(input2.config, context, executable) : [],
+    loadInheritedClaudeFeatures(input2.config)
+  ]);
+  const selectedModel = resolveClaudeModelCapabilities(input2.config.model, sdkModels);
+  const independentUltracode = supportsIndependentClaudeUltracode(version2);
+  const featureSupport = claudeFeatureSupport(selectedModel, independentUltracode);
+  const featureOverrides = readClaudeFeatureOverrides(input2.config.settings, input2.config.providerOptions);
+  const thinking = readConfigured(input2.config.thinkingOption);
+  const desiredThinking = migrateClaudeThinking(thinking, featureOverrides, selectedModel, independentUltracode);
   const session = {
     cacheMaintenance: null,
     cacheBackgroundTasks: /* @__PURE__ */ new Set(),
@@ -57109,7 +57947,7 @@ async function openSession(input2, context, capabilities) {
     desiredModel: input2.config.model === "default" ? null : readConfigured(input2.config.model),
     runtimeModel: null,
     desiredMode: readConfigured(input2.config.mode) ?? claudeModeCatalog({ ...process.env, ...input2.config.env }).defaultMode,
-    desiredThinking: readConfigured(input2.config.thinkingOption),
+    desiredThinking,
     sink: new ClaudeMessageInput(),
     messages: new ClaudeMessageStream(),
     toolStream: new ClaudeToolStream(),
@@ -57129,12 +57967,16 @@ async function openSession(input2, context, capabilities) {
     pendingInterruptedResults: 0,
     closed: false,
     detached: false,
-    fastModeSupported: claudeModelSupportsFastMode(input2.config.model),
+    featureSupport,
+    sdkModels,
+    refreshModelCapabilities: true,
+    independentUltracode,
     toolNames: /* @__PURE__ */ new Map(),
     toolInputs: /* @__PURE__ */ new Map(),
     contextUsage: null,
-    contextWindowMaxTokens: findClaudeModel(input2.config.model)?.contextWindowMaxTokens ?? null,
-    fastMode: input2.config.settings?.["fast_mode"] === true,
+    contextWindowMaxTokens: selectedModel?.contextWindowMaxTokens ?? null,
+    featureOverrides,
+    inheritedFeatures,
     compactionMarkerOpen: false,
     planResumeMode: readConfigured(input2.config.mode),
     rewindUserMessageIds: [],
@@ -57167,7 +58009,7 @@ async function openSession(input2, context, capabilities) {
       compact: async (guard) => {
         const reserve = async () => {
           if (!guard()) return false;
-          const uuid3 = (0, import_node_crypto7.randomUUID)();
+          const uuid3 = (0, import_node_crypto6.randomUUID)();
           session.cacheMaintenance = { uuid: uuid3, boundarySeen: false, sent: false };
           startAutonomousTurn(session, context.emit);
           if (session.closed || session.cacheMaintenance?.uuid !== uuid3 || !session.autonomous) return false;
@@ -57203,25 +58045,22 @@ async function openSession(input2, context, capabilities) {
       }
       if (!session.claudeSessionId) throw new Error("Send a message first so Claude has a persisted session to fork");
       if (session.query) await resetQuery(session, context.emit);
-      const declared = import_node_path7.default.resolve(session.config.env["CLAUDE_CONFIG_DIR"] ?? resolveClaudeConfigDir());
+      const declared = import_node_path8.default.resolve(session.config.env["CLAUDE_CONFIG_DIR"] ?? resolveClaudeConfigDir());
       const configDir = await findClaudeTranscriptConfigDir(
         session.config.cwd,
         session.claudeSessionId,
-        [declared, configuredConfigDir, resolveClaudeConfigDir(), import_node_path7.default.join((0, import_node_os4.homedir)(), ".claude")]
+        [declared, configuredConfigDir, resolveClaudeConfigDir(), import_node_path8.default.join((0, import_node_os4.homedir)(), ".claude")]
       ) ?? declared;
+      const config2 = claudeSessionForkConfig(session);
       return {
         claudeSessionId: session.claudeSessionId,
         configDir,
         config: {
-          ...session.config,
+          ...config2,
           ...context.cacheCoordinator ? { providerOptions: {
-            ...session.config.providerOptions,
+            ...config2.providerOptions,
             translateClaudeCache: context.cacheCoordinator.status(contextKey).preferences
-          } } : {},
-          model: session.desiredModel ?? void 0,
-          mode: session.desiredMode ?? void 0,
-          thinkingOption: session.desiredThinking ?? void 0,
-          settings: { ...session.config.settings, fast_mode: session.fastMode }
+          } } : {}
         }
       };
     }));
@@ -57239,29 +58078,18 @@ async function openSession(input2, context, capabilities) {
   if (configDirChanged && session.claudeSessionId !== null) {
     context.emit({ type: "session.persistence", sessionId: session.id, persistence: claudePersistence(session) });
   }
-  const executable = values.claudeExecutablePath || resolvePathClaude();
-  const { spread, settings } = resolveProviderOptions(session);
-  const enabledPlugins = settings.enabledPlugins;
-  const [commands] = await Promise.all([
-    context.discoverCommands({
-      cwd: session.config.cwd,
-      env: omitTranslationBridgeEnv(session.config.env),
-      executable,
-      model: session.desiredModel,
-      additionalDirectories: spread.additionalDirectories,
-      pluginDir: spread.extraArgs?.["plugin-dir"] ?? void 0,
-      enabledPlugins: enabledPlugins && typeof enabledPlugins === "object" && !Array.isArray(enabledPlugins) ? Object.fromEntries(Object.entries(enabledPlugins).filter(([, enabled]) => typeof enabled === "boolean" || enabled !== null && typeof enabled === "object")) : void 0
-    }),
-    replayHistory(session, input2.history, context)
-  ]);
-  if (session.closed) throw new Error("Claude session closed while discovering commands");
-  context.emit({ type: "session.commands", sessionId: session.id, commands });
-  context.emit({ type: "session.ready", requestId: input2.requestId, sessionId: input2.sessionId });
+  context.emit({ type: "session.commands", sessionId: session.id, commands: [{
+    name: "rewind",
+    description: "Rewind tracked files to a previous user message",
+    argumentHint: "[user_message_uuid]"
+  }] });
+  await replayHistory(session, input2.history, context);
   context.emit({
     type: "session.config",
     sessionId: input2.sessionId,
     config: configStateFor(session)
   });
+  context.emit({ type: "session.ready", requestId: input2.requestId, sessionId: input2.sessionId });
   if (session.contextWindowMaxTokens !== null) {
     context.emit({
       type: "session.usage",
@@ -57319,7 +58147,7 @@ async function replayHistory(session, history, context) {
     const providerId = `subagent:${session.id}:${child.canonicalId}`;
     const parentKnown = child.parentCanonicalId !== void 0 && replay.children.some((candidate) => candidate.canonicalId === child.parentCanonicalId);
     const parentProviderId = parentKnown ? `subagent:${session.id}:${child.parentCanonicalId}` : session.id;
-    const turnId = (0, import_node_crypto7.randomUUID)();
+    const turnId = (0, import_node_crypto6.randomUUID)();
     await emit({
       type: "session.opened",
       sessionId: providerId,
@@ -57416,6 +58244,39 @@ async function buildReplayRestore(context, contextKey) {
 }
 function configStateFor(session) {
   const model = session.runtimeModel ?? session.desiredModel;
+  const requestedFast = session.featureOverrides.fast_mode ?? session.inheritedFeatures.fast_mode;
+  let fastDescription = "Lower latency responses at higher token cost";
+  if (session.fastRuntime?.state === "cooldown") {
+    fastDescription = "Claude Fast is cooling down. Claude is using standard speed.";
+  } else if (session.fastRuntime?.reason) {
+    fastDescription = "Claude reported that Fast is unavailable. Claude is using standard speed.";
+  } else if (session.fastRuntime?.state === "off" && requestedFast === true) {
+    fastDescription = "Fast is requested. Claude reported standard speed for the last turn.";
+  }
+  const controls = [
+    ...session.featureSupport.fast_mode === true ? [{
+      type: "toggle",
+      key: "fast_mode",
+      label: "Fast",
+      description: fastDescription,
+      icon: "Zap"
+    }] : [],
+    ...session.featureSupport.ultracode === true ? [{
+      type: "toggle",
+      key: "ultracode",
+      label: "Ultracode",
+      description: "Let Claude plan workflows for substantive tasks",
+      icon: "Workflow"
+    }] : []
+  ];
+  const providerOptions = presentClaudeFeatures(session.featureOverrides, session.inheritedFeatures);
+  const settings = controls.map(({ type, key, label, description }) => ({
+    type,
+    id: key,
+    label,
+    description,
+    value: providerOptions[key] ?? false
+  }));
   return {
     ...model !== null ? { model } : {},
     ...session.desiredMode !== null ? { mode: session.desiredMode } : {},
@@ -57423,16 +58284,9 @@ function configStateFor(session) {
     models: catalogModelsCache ?? [],
     modes: claudeModeCatalog({ ...process.env, ...session.config.env }).modes,
     thinkingOptions: [],
-    // The Fast toggle is offered only for models whose manifest row allows it.
-    settings: session.fastModeSupported ? [
-      {
-        type: "toggle",
-        id: "fast_mode",
-        label: "Fast",
-        description: "Lower latency Opus responses at higher token cost",
-        value: session.fastMode
-      }
-    ] : []
+    controls,
+    providerOptions,
+    settings
   };
 }
 function readStoredSessionId(persistence) {
@@ -57452,14 +58306,17 @@ function claudePersistence(session) {
   return { version: 1, data: {
     claudeSessionId: session.claudeSessionId,
     ...configDir ? { configDir } : {},
-    ...session.forkConfiguration ? { forkConfig: claudeForkConfiguration({
-      ...session.config,
-      model: session.desiredModel ?? void 0,
-      mode: session.desiredMode ?? void 0,
-      thinkingOption: session.desiredThinking ?? void 0,
-      settings: { ...session.config.settings, fast_mode: session.fastMode }
-    }) } : {}
+    ...session.forkConfiguration ? { forkConfig: claudeForkConfiguration(claudeSessionForkConfig(session)) } : {}
   } };
+}
+function claudeSessionForkConfig(session) {
+  return {
+    ...session.config,
+    model: session.desiredModel ?? void 0,
+    mode: session.desiredMode ?? void 0,
+    thinkingOption: session.desiredThinking ?? void 0,
+    ...serializeClaudeFeatureOverrides(session.config.settings, session.config.providerOptions, session.featureOverrides)
+  };
 }
 function readStoredForkConfiguration(persistence) {
   if (!persistence || typeof persistence.data !== "object" || !persistence.data || !("forkConfig" in persistence.data)) return void 0;
@@ -57514,8 +58371,8 @@ async function promptSession(input2, context) {
     const active2 = {
       kind: command === void 0 ? "prompt" : "rewind",
       clientMessageId: input2.prompt.clientMessageId,
-      turnId: (0, import_node_crypto7.randomUUID)(),
-      messageUuid: (0, import_node_crypto7.randomUUID)(),
+      turnId: (0, import_node_crypto6.randomUUID)(),
+      messageUuid: (0, import_node_crypto6.randomUUID)(),
       announced: false,
       sent: false
     };
@@ -57753,7 +58610,7 @@ async function steerSession(input2, context, session) {
     });
     return;
   }
-  const uuid3 = (0, import_node_crypto7.randomUUID)();
+  const uuid3 = (0, import_node_crypto6.randomUUID)();
   if (input2.prompt.clearPendingPermissions === true) session.permissionClearingEpoch += 1;
   session.pendingUserAnchors.push({
     uuid: uuid3,
@@ -57830,12 +58687,23 @@ async function buildMessageBlocks(content, context, contextKey) {
   if (values.translatePrompts) await context.translator.rememberPromptDisplay(displayFragments, { contextKey });
   return blocks;
 }
-async function ensureQuery(session, context, preparing) {
+function ensureQuery(session, context, preparing) {
+  return context.configUpdates.exclusive(session.id, async () => {
+    await prepareClaudeQuery(session, context, preparing);
+    if (!session.queryRestartNeeded) return;
+    await prepareClaudeQuery(session, context, preparing);
+    if (session.queryRestartNeeded) throw new Error("Claude could not apply the selected model settings");
+  });
+}
+async function prepareClaudeQuery(session, context, preparing) {
   if (session.queryRestartNeeded) {
     session.queryRestartNeeded = false;
-    if (session.query !== null) await resetQuery(session, context.emit, preparing ?? null);
+    if (session.query !== null) await resetQuery(session, context.emit, preparing ?? null, "Claude configuration changed");
   }
-  if (session.query !== null) return;
+  if (session.query !== null) {
+    await refreshClaudeModelCapabilities(session, session.query, context);
+    return;
+  }
   if (session.closed) throw new Error("Claude session is closed");
   session.subagents?.resetProcessTasks();
   const values = await context.loadValues();
@@ -57845,12 +58713,16 @@ async function ensureQuery(session, context, preparing) {
   const permissionMode = session.desiredMode ?? "default";
   assertClaudeMode(permissionMode, { ...process.env, ...session.config.env });
   const providerOptions = resolveProviderOptions(session);
-  validateThinking(session.desiredThinking, session.desiredModel);
+  validateThinking(
+    session.desiredThinking,
+    session.desiredModel,
+    resolveClaudeModelCapabilities(session.desiredModel, session.sdkModels)
+  );
   const thinking = thinkingStartOptions(session.desiredThinking);
   const settings = {
     ...providerOptions.settings,
     ...typeof thinking.settings === "object" ? thinking.settings : {},
-    ...session.fastMode ? { fastMode: true } : {}
+    ...claudeFeatureSettings(session.featureOverrides, session.featureSupport)
   };
   if (thinking.effort !== void 0) delete settings.effortLevel;
   const observeEffort = async (input2) => {
@@ -57926,6 +58798,8 @@ async function ensureQuery(session, context, preparing) {
   const query = context.queryFactory({ prompt: session.sink.iterable, options });
   session.query = query;
   session.pump = pumpQuery(session, query, context);
+  session.refreshModelCapabilities = true;
+  await refreshClaudeModelCapabilities(session, query, context);
 }
 function normalizeMcpServers(servers) {
   const result = {};
@@ -58013,22 +58887,32 @@ function captureStderr(session, data) {
 ${line}`.slice(-4e3);
 }
 async function publishCommands(session, context) {
-  const query = session.query;
-  if (session.commandsPublished || query?.supportedCommands === void 0 || session.closed) {
+  if (session.commandsPublished || session.query?.supportedCommands === void 0 || session.closed) {
     return;
   }
   try {
     const commands = await withTimeout(
-      query.supportedCommands(),
+      session.query.supportedCommands(),
       1e4,
       "command probe timed out"
     );
-    if (session.closed || session.query !== query || session.commandsPublished || commands.length === 0) return;
+    if (session.closed) return;
     session.commandsPublished = true;
+    const seen = /* @__PURE__ */ new Map([["rewind", { name: "rewind", description: "Rewind tracked files to a previous user message", argumentHint: "[user_message_uuid]" }]]);
+    for (const command of commands) {
+      if (command === null || typeof command !== "object") continue;
+      const info = command;
+      if (typeof info.name !== "string" || info.name.length === 0 || seen.has(info.name)) continue;
+      seen.set(info.name, {
+        name: info.name,
+        description: typeof info.description === "string" ? info.description : "",
+        ...typeof info.argumentHint === "string" && info.argumentHint.length > 0 ? { argumentHint: info.argumentHint } : {}
+      });
+    }
     context.emit({
       type: "session.commands",
       sessionId: session.id,
-      commands: normalizeClaudeCommands(commands)
+      commands: [...seen.values()]
     });
   } catch {
   }
@@ -58050,63 +58934,214 @@ function observePermissionMode(session, mode) {
     if (previous !== "plan") session.planResumeMode = previous;
   } else session.planResumeMode = mode;
 }
-function validateThinking(thinking, model) {
+function validateThinking(thinking, model, capabilities = resolveClaudeModelCapabilities(model)) {
   thinkingStartOptions(thinking);
-  if (thinking === "off" && findClaudeModel(model)?.supportsThinkingDisabled !== true) {
+  if (thinking === "off" && capabilities?.supportsThinkingDisabled !== true) {
     throw new Error(`Thinking cannot be disabled for model ${model ?? "default"}`);
   }
 }
-async function applyConfigChanges(session, changes) {
-  const model = Object.hasOwn(changes, "model") ? readConfigured(changes.model ?? void 0) : session.desiredModel;
-  const nextModel = model === "default" ? null : model ?? null;
-  const thinking = Object.hasOwn(changes, "thinkingOption") ? readConfigured(changes.thinkingOption ?? void 0) : session.desiredThinking;
-  const nextThinking = thinking === "default" ? null : thinking ?? null;
-  if (Object.hasOwn(changes, "thinkingOption")) validateThinking(nextThinking, nextModel);
-  if (Object.hasOwn(changes, "mode")) assertClaudeMode(changes.mode ?? "default", { ...process.env, ...session.config.env });
-  if (Object.hasOwn(changes, "model")) {
-    if (session.query) {
-      if (!session.query.setModel) throw new Error("Claude does not support live model changes");
-      await session.query.setModel(nextModel ?? void 0);
+function applyConfigChanges(session, changes, context) {
+  return context.configUpdates.exclusive(session.id, () => configureClaudeSession(session, changes, context));
+}
+async function configureClaudeSession(session, changes, context) {
+  const changeModel = Object.hasOwn(changes, "model");
+  const nextModel = changeModel ? readConfigured(changes.model ?? void 0) : session.desiredModel;
+  const changeThinking = Object.hasOwn(changes, "thinkingOption");
+  const mode = Object.hasOwn(changes, "mode") ? changes.mode ?? "default" : void 0;
+  if (mode !== void 0) assertClaudeMode(mode, { ...process.env, ...session.config.env });
+  let sdkModels = session.sdkModels;
+  let selected = resolveClaudeModelCapabilities(nextModel, sdkModels);
+  if (changeModel && session.query && !selected) {
+    sdkModels = await discoverQueryModels(session.query) ?? sdkModels;
+    selected = resolveClaudeModelCapabilities(nextModel, sdkModels);
+  }
+  if (changeModel && !session.query && !selected) {
+    const values = await context.loadValues();
+    const executable = values.claudeExecutablePath || resolvePathClaude();
+    sdkModels = await probeSessionModels({ ...session.config, model: nextModel ?? void 0 }, context, executable);
+    selected = resolveClaudeModelCapabilities(nextModel, sdkModels);
+  }
+  if (session.closed) throw new Error("Claude session is closed");
+  const support = changeModel ? claudeFeatureSupport(selected, session.independentUltracode) : session.featureSupport;
+  const options = { ...changes.settings, ...changes.providerOptions };
+  const overrides = { ...session.featureOverrides };
+  let restoreInheritance = false;
+  for (const key of CLAUDE_FEATURE_KEYS) {
+    if (!Object.hasOwn(options, key)) continue;
+    const value = options[key];
+    if (value != null && typeof value !== "boolean") throw new Error(`${key} must be a boolean`);
+    if (value === true && support[key] !== true) {
+      const label = key === "fast_mode" ? "Fast mode" : "Ultracode";
+      throw new Error(`${label} is unavailable for the selected Claude model`);
     }
+    if (typeof value === "boolean") overrides[key] = value;
+    else {
+      restoreInheritance ||= overrides[key] !== void 0;
+      delete overrides[key];
+    }
+  }
+  let nextThinking = changeThinking ? readConfigured(changes.thinkingOption ?? void 0) : session.desiredThinking;
+  if (changeThinking) validateThinking(nextThinking, nextModel, selected);
+  if (changeModel && nextThinking === "off" && selected?.supportsThinkingDisabled !== true) {
+    nextThinking = selected?.defaultThinkingOption ?? null;
+  }
+  if (!session.independentUltracode && changeThinking && nextThinking !== "ultracode") {
+    if (overrides.ultracode === true) delete overrides.ultracode;
+  }
+  nextThinking = migrateClaudeThinking(nextThinking, overrides, selected, session.independentUltracode);
+  const inheritedFeatures = restoreInheritance ? await loadInheritedClaudeFeatures(session.config) : session.inheritedFeatures;
+  if (session.closed) throw new Error("Claude session is closed");
+  const query = session.query;
+  const flags = claudeFeatureChanges(session.featureOverrides, session.featureSupport, overrides, support);
+  if (query) {
+    const changeFlags = Object.keys(flags).length > 0;
+    if (changeModel && !query.setModel) throw new Error("Claude does not support live model changes");
+    if (mode !== void 0 && !query.setPermissionMode) throw new Error("Claude does not support live permission-mode changes");
+    if (changeFlags && !query.applyFlagSettings) throw new Error("Claude does not support live Fast or Ultracode changes");
+    try {
+      if (changeModel) await query.setModel(nextModel ?? void 0);
+      if (changeFlags) await query.applyFlagSettings(flags);
+      if (mode !== void 0) await changeClaudePermissionMode(session, query, mode, context);
+    } catch (error62) {
+      if ((changeModel || changeFlags) && session.query === query) {
+        await resetQuery(session, context.emit, null, "Claude could not apply the requested settings");
+      }
+      throw error62;
+    }
+  }
+  if (changeModel) {
     session.desiredModel = nextModel;
     session.runtimeModel = null;
-    session.fastModeSupported = claudeModelSupportsFastMode(nextModel);
-    session.contextWindowMaxTokens = findClaudeModel(nextModel)?.contextWindowMaxTokens ?? null;
-    if (session.desiredThinking === "off" && findClaudeModel(nextModel)?.supportsThinkingDisabled !== true) {
-      session.desiredThinking = findClaudeModel(nextModel)?.defaultThinkingOption ?? null;
-      session.queryRestartNeeded = true;
-    }
-    if (session.fastMode && !session.fastModeSupported) {
-      if (session.query) {
-        if (!session.query.applyFlagSettings) throw new Error("Claude does not support live fast-mode changes");
-        await session.query.applyFlagSettings({ fastMode: false });
+    session.sdkModels = sdkModels;
+    session.featureSupport = support;
+    session.refreshModelCapabilities = true;
+    session.contextWindowMaxTokens = selected?.contextWindowMaxTokens ?? null;
+    session.fastRuntime = void 0;
+  }
+  if (mode !== void 0) observePermissionMode(session, mode);
+  if (query && (restoreInheritance || nextThinking !== session.desiredThinking)) {
+    session.queryRestartNeeded = true;
+  }
+  session.desiredThinking = nextThinking;
+  session.featureOverrides = overrides;
+  session.inheritedFeatures = inheritedFeatures;
+}
+async function changeClaudePermissionMode(session, query, mode, context) {
+  const previousMode = session.desiredMode ?? "default";
+  const previousPlanResumeMode = session.planResumeMode;
+  try {
+    await query.setPermissionMode(mode);
+  } catch (error62) {
+    if (session.query === query) {
+      try {
+        await withTimeout(query.setPermissionMode(previousMode), 1e3, "Claude permission rollback timed out");
+      } catch {
+        await resetQuery(session, context.emit, null, "Claude could not restore the previous permission mode");
+      } finally {
+        session.desiredMode = previousMode;
+        session.planResumeMode = previousPlanResumeMode;
       }
-      session.fastMode = false;
     }
-  }
-  if (Object.hasOwn(changes, "mode")) {
-    const mode = changes.mode ?? "default";
-    if (session.query) {
-      if (!session.query.setPermissionMode) throw new Error("Claude does not support live permission-mode changes");
-      await session.query.setPermissionMode(mode);
-    }
-    observePermissionMode(session, mode);
-  }
-  if (Object.hasOwn(changes, "thinkingOption") && session.desiredThinking !== nextThinking) {
-    session.desiredThinking = nextThinking;
-    session.queryRestartNeeded = session.query !== null;
-  }
-  if (changes.settings && Object.hasOwn(changes.settings, "fast_mode")) {
-    const enabled = changes.settings.fast_mode === true;
-    if (enabled && !session.fastModeSupported) throw new Error("Fast mode is unavailable for the selected Claude model");
-    if (session.query) {
-      if (!session.query.applyFlagSettings) throw new Error("Claude does not support live fast-mode changes");
-      await session.query.applyFlagSettings({ fastMode: enabled });
-    }
-    session.fastMode = enabled;
+    throw error62;
   }
 }
+function claudeFeatureSupport(model, independentUltracode) {
+  return {
+    fast_mode: model?.supportsFastMode,
+    ultracode: independentUltracode ? model?.effortLevels?.includes("xhigh") : false
+  };
+}
+function migrateClaudeThinking(thinking, overrides, model, independentUltracode) {
+  if (!model?.effortLevels?.includes("xhigh")) return thinking;
+  if (independentUltracode && thinking === "ultracode") {
+    overrides.ultracode ??= true;
+    return "xhigh";
+  }
+  if (!independentUltracode && overrides.ultracode === true) return "ultracode";
+  return thinking;
+}
+var CLAUDE_SDK_FEATURE_KEYS = { fast_mode: "fastMode", ultracode: "ultracode" };
+function claudeFeatureSettings(overrides, support) {
+  const flags = {};
+  for (const key of CLAUDE_FEATURE_KEYS) {
+    const value = claudeSdkFeatureOverride(overrides[key], support[key]);
+    if (value !== void 0) flags[CLAUDE_SDK_FEATURE_KEYS[key]] = value;
+  }
+  return flags;
+}
+function claudeSdkFeatureOverride(value, supported) {
+  return supported === true || supported === void 0 && value === false ? value : void 0;
+}
+function claudeFeatureChanges(previous, previousSupport, next, nextSupport) {
+  const flags = {};
+  for (const key of CLAUDE_FEATURE_KEYS) {
+    const old = claudeSdkFeatureOverride(previous[key], previousSupport[key]);
+    const value = claudeSdkFeatureOverride(next[key], nextSupport[key]);
+    if (value !== void 0 && old !== value) flags[CLAUDE_SDK_FEATURE_KEYS[key]] = value;
+    if (old === true && nextSupport[key] !== true) flags[CLAUDE_SDK_FEATURE_KEYS[key]] = false;
+  }
+  return flags;
+}
+async function discoverQueryModels(query) {
+  if (!query.supportedModels) return void 0;
+  try {
+    const infos = await withTimeout(query.supportedModels(), 3e3, "Claude model discovery timed out");
+    return infos.length > 0 ? infos.map(modelInfoToProviderModel) : void 0;
+  } catch {
+    return void 0;
+  }
+}
+async function refreshClaudeModelCapabilities(session, query, context) {
+  if (!session.refreshModelCapabilities) return;
+  const model = session.desiredModel;
+  const discovered = await discoverQueryModels(query);
+  if (session.query !== query || session.closed || session.desiredModel !== model) return;
+  const sdkModels = discovered ?? session.sdkModels;
+  const selected = resolveClaudeModelCapabilities(model, sdkModels) ?? (session.runtimeModel === null ? null : resolveClaudeModelCapabilities(session.runtimeModel, sdkModels));
+  const retryDiscovery = discovered === void 0 && query.supportedModels !== void 0;
+  if (!selected) {
+    session.refreshModelCapabilities = retryDiscovery;
+    return;
+  }
+  const support = claudeFeatureSupport(selected, session.independentUltracode);
+  const overrides = { ...session.featureOverrides };
+  const thinking = migrateClaudeThinking(session.desiredThinking, overrides, selected, session.independentUltracode);
+  const flags = claudeFeatureChanges(session.featureOverrides, session.featureSupport, overrides, support);
+  let needsRestart = thinking !== session.desiredThinking;
+  if (!needsRestart && Object.keys(flags).length > 0) {
+    if (query.applyFlagSettings) {
+      try {
+        await query.applyFlagSettings(flags);
+      } catch {
+        needsRestart = true;
+      }
+    } else needsRestart = true;
+  }
+  if (session.query !== query || session.closed || session.desiredModel !== model) return;
+  const changed = support.fast_mode !== session.featureSupport.fast_mode || support.ultracode !== session.featureSupport.ultracode || thinking !== session.desiredThinking;
+  session.sdkModels = sdkModels;
+  session.featureSupport = support;
+  session.featureOverrides = overrides;
+  session.desiredThinking = thinking;
+  session.queryRestartNeeded ||= needsRestart;
+  session.contextWindowMaxTokens = selected.contextWindowMaxTokens ?? session.contextWindowMaxTokens;
+  session.refreshModelCapabilities = retryDiscovery;
+  if (changed) context.emit({ type: "session.config", sessionId: session.id, config: configStateFor(session) });
+}
 var catalogModelsCache = null;
+async function probeSessionModels(config2, context, executable) {
+  const env = { ...process.env, ...omitTranslationBridgeEnv(config2.env) };
+  const sdkSettings = config2.providerOptions?.settings;
+  const attempt = await probeModelsOnce(context, executable, {
+    cwd: config2.cwd,
+    env,
+    settingSources: ["user", "project", "local"],
+    ...sdkSettings?.env ? { settings: { env: sdkSettings.env } } : {}
+  }, 3e3);
+  if (attempt.kind === "ok") return attempt.models;
+  const override = sdkSettings?.env?.ANTHROPIC_DEFAULT_FABLE_MODEL ?? env.ANTHROPIC_DEFAULT_FABLE_MODEL;
+  return typeof override === "string" && override.trim() && config2.model === "fable" ? [{ id: "fable", label: "Fable", resolvedModel: override.trim() }] : [];
+}
 function resetCatalogModelsCacheForTests() {
   catalogModelsCache = null;
 }
@@ -58125,7 +59160,11 @@ async function probeModels(context) {
   for (let index = 0; index < attempts; index += 1) {
     if (index > 0) await sleep(retryDelaysMs[index - 1] ?? retryDelaysMs.at(-1) ?? 0);
     const timeoutMs = attemptTimeoutsMs[index] ?? attemptTimeoutsMs.at(-1) ?? 1e4;
-    const attempt = await probeModelsOnce(context, executable, configDir, timeoutMs);
+    const attempt = await probeModelsOnce(context, executable, {
+      cwd: process.env.USERPROFILE ?? process.env.HOME ?? process.cwd(),
+      env: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
+      settingSources: ["user"]
+    }, timeoutMs);
     if (attempt.kind === "unsupported") break;
     if (attempt.kind === "ok") {
       if (index > 0) {
@@ -58144,20 +59183,18 @@ async function probeModels(context) {
   }
   return rememberCatalog(await completeClaudeCatalog([], configDir, await version2));
 }
-async function probeModelsOnce(context, executable, configDir, timeoutMs) {
+async function probeModelsOnce(context, executable, options, timeoutMs) {
   const abort = new AbortController();
   const sink = new ClaudeMessageInput();
   try {
     const query = context.queryFactory({ prompt: sink.iterable, options: {
-      cwd: process.env.USERPROFILE ?? process.env.HOME ?? process.cwd(),
-      env: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
+      ...options,
       abortController: abort,
       persistSession: false,
       tools: [],
       mcpServers: {},
       strictMcpConfig: true,
-      settingSources: ["user"],
-      settings: { disableAllHooks: true },
+      settings: { ...options.settings, disableAllHooks: true },
       ...executable !== null ? { pathToClaudeCodeExecutable: executable } : {}
     } });
     if (!query.supportedModels) return { kind: "unsupported" };
@@ -58181,7 +59218,7 @@ function rememberCatalog(catalog) {
   return catalog;
 }
 function sleep(ms2) {
-  return new Promise((resolve6) => setTimeout(resolve6, ms2));
+  return new Promise((resolve7) => setTimeout(resolve7, ms2));
 }
 function modelInfoToProviderModel(info) {
   const thinkingOptions = thinkingOptionsForModel(info);
@@ -58189,6 +59226,11 @@ function modelInfoToProviderModel(info) {
   return {
     id: info.value,
     label: info.displayName ?? info.value,
+    resolvedModel: info.resolvedModel,
+    supportsFastMode: info.supportsFastMode,
+    supportsEffort: info.supportsEffort,
+    supportedEffortLevels: info.supportedEffortLevels,
+    supportsAdaptiveThinking: info.supportsAdaptiveThinking,
     ...info.description !== void 0 ? { description: info.description } : {},
     ...manifest?.contextWindowMaxTokens !== void 0 ? { contextWindowMaxTokens: manifest.contextWindowMaxTokens } : {},
     thinkingOptions,
@@ -58240,7 +59282,7 @@ function waitForPermissionResponse(session, permissionId, request, toolOptions, 
   if (session.sink.clearsPermissions) {
     return Promise.resolve({ behavior: "deny", message: "Superseded by a follow-up prompt" });
   }
-  return new Promise((resolve6) => {
+  return new Promise((resolve7) => {
     const abort = () => {
       const pending = session.pendingPermissions.get(permissionId);
       if (!pending) return;
@@ -58250,7 +59292,7 @@ function waitForPermissionResponse(session, permissionId, request, toolOptions, 
       emit({ type: "session.permission_resolved", sessionId: session.id, permissionId });
     };
     session.pendingPermissions.set(permissionId, {
-      resolve: resolve6,
+      resolve: resolve7,
       cleanup: () => toolOptions.signal.removeEventListener("abort", abort),
       ...question !== void 0 ? { question } : {},
       ...plan ? { plan: true } : {}
@@ -58376,15 +59418,15 @@ async function respondToPermission(session, permissionId, response, context) {
     result = { behavior: "deny", message: response.message ?? "Denied", interrupt: response.interrupt };
   } else if (pending.question) {
     const question = pending.question;
-    result = await new Promise((resolve6) => {
-      void resolveQuestionAllow(question, response, resolve6, context, session.contextKey);
+    result = await new Promise((resolve7) => {
+      void resolveQuestionAllow(question, response, resolve7, context, session.contextKey);
     });
   } else {
     result = { behavior: "allow", updatedInput: response.updatedInput, updatedPermissions: response.updatedPermissions };
     if (pending.plan) {
       const targetMode = response.selectedActionId === "implement_resume" && session.planResumeMode === "bypassPermissions" ? "bypassPermissions" : "acceptEdits";
       try {
-        await applyConfigChanges(session, { mode: targetMode });
+        await applyConfigChanges(session, { mode: targetMode }, context);
         if (session.forkConfiguration) emit({ type: "session.persistence", sessionId: session.id, persistence: claudePersistence(session) });
         emit({ type: "session.config", sessionId: session.id, config: configStateFor(session) });
       } catch (error62) {
@@ -58398,7 +59440,7 @@ async function respondToPermission(session, permissionId, response, context) {
   pending.resolve(result);
   emit({ type: "session.permission_resolved", sessionId: session.id, permissionId });
 }
-async function resolveQuestionAllow(question, response, resolve6, context, contextKey) {
+async function resolveQuestionAllow(question, response, resolve7, context, contextKey) {
   try {
     const values = await context.loadValues();
     const translate = values.translatePrompts ? (text) => context.translator.translate(text, "user-to-agent", { contextKey, priority: true }) : async (text) => text;
@@ -58408,13 +59450,13 @@ async function resolveQuestionAllow(question, response, resolve6, context, conte
       response.updatedInput,
       translate
     );
-    resolve6({
+    resolve7({
       behavior: "allow",
       updatedInput: { ...stripQuestionUiMetadata(question.requestInput), answers },
       updatedPermissions: response.updatedPermissions
     });
   } catch (error62) {
-    resolve6({
+    resolve7({
       behavior: "deny",
       message: `Translating the answers failed, so the question was declined: ${describe3(error62)}`
     });
@@ -58559,7 +59601,7 @@ function finishDeadQuery(session, message, emit) {
 }
 function startAutonomousTurn(session, emit) {
   if (session.autonomous !== null) return;
-  const turnId = (0, import_node_crypto7.randomUUID)();
+  const turnId = (0, import_node_crypto6.randomUUID)();
   session.autonomous = { turnId };
   emit({ type: "session.turn", sessionId: session.id, turnId, state: "started" });
 }
@@ -58574,6 +59616,26 @@ function settleAutonomousTurn(session, emit, state, error62) {
     state,
     ...error62 !== void 0 ? { error: { message: error62 } } : {}
   });
+}
+function observeFastRuntime(session, message, emit) {
+  const state = message.fast_mode_state;
+  const reason = message.fast_mode_disabled_reason;
+  if (state === void 0 && reason === void 0) return;
+  const previous = session.fastRuntime;
+  if (state === previous?.state && reason === previous?.reason) return;
+  session.fastRuntime = { state, reason };
+  const requested = session.featureOverrides.fast_mode ?? session.inheritedFeatures.fast_mode;
+  const wasUnavailable = previous?.reason !== void 0 || previous?.state === "cooldown";
+  const unavailable = reason !== void 0 || state === "cooldown";
+  if (requested === true && unavailable && !wasUnavailable) {
+    emit({ type: "session.notice", sessionId: session.id, notice: {
+      id: "claude-fast-unavailable",
+      severity: "warning",
+      title: "Claude Fast is unavailable",
+      description: "Claude is using standard speed. The Fast preference is still enabled."
+    } });
+  }
+  emit({ type: "session.config", sessionId: session.id, config: configStateFor(session) });
 }
 function handleSdkMessage(session, message, context) {
   const emit = (event) => context.emit(event);
@@ -58594,11 +59656,16 @@ function handleSdkMessage(session, message, context) {
       emit({ type: "session.persistence", sessionId: session.id, persistence: claudePersistence(session) });
     }
     if (message.model) {
-      if (session.runtimeModel !== null && session.runtimeModel !== message.model) session.cacheInvalidate?.();
+      if (session.runtimeModel !== message.model) {
+        if (session.runtimeModel !== null) session.cacheInvalidate?.();
+        session.fastRuntime = void 0;
+        session.refreshModelCapabilities = true;
+      }
       session.runtimeModel = message.model;
       session.contextWindowMaxTokens = findClaudeModel(message.model)?.contextWindowMaxTokens ?? session.contextWindowMaxTokens;
     }
     if (isClaudeMode(message.permissionMode)) observePermissionMode(session, message.permissionMode);
+    observeFastRuntime(session, message, emit);
     emit({ type: "session.config", sessionId: session.id, config: configStateFor(session) });
   }
   if (message.type === "system" && message.subtype === "session_state_changed") {
@@ -58737,6 +59804,7 @@ function handleSdkMessage(session, message, context) {
     return;
   }
   if (message.type === "result") {
+    observeFastRuntime(session, message, emit);
     session.mainTurnInFlight = false;
     session.compacting = false;
     const missingConversation = readMissingConversationError(message, session.claudeSessionId);
