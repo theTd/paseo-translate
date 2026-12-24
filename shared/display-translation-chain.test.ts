@@ -289,3 +289,14 @@ describe("runDisplayTranslationChain", () => {
     expect(harness.rpcs.unaryCalls).toBe(0);
   });
 });
+
+it("does not replay an exhausted route until a new attempt", async () => {
+  const harness = createHarness({ start: async n => {
+    if (n === 1) throw new Error("Translation endpoints unavailable (network)");
+    return "reconnected";
+  } });
+  expect((await runDisplayTranslationChain(harness.rpcs, harness.callbacks)).status).toBe("failed");
+  expect(harness.rpcs.startCalls).toBe(1);
+  expect(harness.rpcs.unaryCalls).toBe(0);
+  expect((await runDisplayTranslationChain(harness.rpcs, harness.callbacks)).status).toBe("translated");
+});

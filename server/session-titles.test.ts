@@ -56,6 +56,19 @@ function session(title?: string): ProviderSessionSummary {
 }
 
 describe("session title display translation", () => {
+  it("recovers the Claude original without a live agent ID or network call", async () => {
+    const cacheStore = createMemoryTranslationCacheStore();
+    const deps = { loadConfig: async () => values, cacheStore, originalNamespace: "claude:" };
+    const writer = createTranslator({ ...deps, allowFallback: id => id === "live", fetchFn: translatingFetch() });
+    const title = await writer.translate("Hallo Welt", "user-to-agent", { contextKey: "live" });
+    const reader = createTranslator(deps);
+    const sessions = await translateSessionTitlesForDisplay([session(title)], {
+      loadValues: async () => ({ translateResponses: false }), translator: reader,
+    });
+    expect(sessions[0].title).toBe("Hallo Welt");
+    expect(createTranslator({ loadConfig: deps.loadConfig, cacheStore }).restoreOriginalFragment(title)).toBeUndefined();
+  });
+
   it("restores the exact prompt-time original without an endpoint call", async () => {
     const cacheStore = createMemoryTranslationCacheStore();
     const translator = createTranslator({

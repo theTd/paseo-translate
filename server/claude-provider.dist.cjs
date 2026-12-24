@@ -33289,16 +33289,8 @@ var import_provider = require("@getpaseo/plugin/server/provider");
 var import_node_crypto3 = require("node:crypto");
 
 // shared/translation-retry.ts
+var TRANSLATION_ROUTE_FAILED = "Translation endpoints unavailable";
 var TRANSLATION_BUSY_MESSAGE = "Translation is busy; try again in a moment";
-function isPermanentTranslationHttpRefusal(error51) {
-  const message = error51 instanceof Error ? error51.message : String(error51);
-  const status = /\bHTTP (\d{3})\b/.exec(message)?.[1];
-  if (status === void 0) return false;
-  const code = Number(status);
-  if (code < 400 || code > 499 || code === 408 || code === 429) return false;
-  if (code === 400 || code === 422) return !/stream/i.test(message);
-  return true;
-}
 
 // server/memory-probe.ts
 var MEGABYTE = 1024 * 1024;
@@ -33372,16 +33364,120 @@ var LlmRequestCanceledError = class extends Error {
 function isTranslationCanceled(error51) {
   return error51 instanceof LlmRequestCanceledError || error51 instanceof Error && error51.name === "LlmRequestCanceledError";
 }
+var EndpointUnavailable = class extends Error {
+  constructor(message, reason, kind) {
+    super(message);
+    this.reason = reason;
+    this.kind = kind;
+    this.name = "EndpointUnavailable";
+  }
+};
+function isTransportFailure(error51) {
+  return error51 instanceof Error && error51.name === "EndpointUnavailable" && "kind" in error51 && error51.kind === "transport";
+}
+var StreamRefusedError = class extends Error {
+  constructor() {
+    super(...arguments);
+    this.name = "StreamRefusedError";
+  }
+};
+var InvalidCompletionError = class extends Error {
+  constructor(message) {
+    super("Invalid translation response: " + message);
+    this.name = "InvalidCompletionError";
+  }
+};
+function fields(value) {
+  return value && typeof value === "object" ? value : {};
+}
+function failureKind(value) {
+  const payload = fields(Array.isArray(value) ? value[0] : value);
+  const error51 = fields(fields(payload.response).error ?? payload.error ?? payload);
+  for (const code of [error51.code, error51.status, error51.type]) {
+    switch (code) {
+      case "insufficient_quota":
+      case "billing_hard_limit_reached":
+      case "insufficient_balance":
+      case "RESOURCE_EXHAUSTED":
+      case "rate_limit_exceeded":
+      case 402:
+      case 429:
+        return "quota";
+      case "UNAVAILABLE":
+      case "DEADLINE_EXCEEDED":
+      case "server_error":
+      case 408:
+      case 500:
+      case 502:
+      case 503:
+      case 504:
+        return "service";
+    }
+  }
+  return void 0;
+}
+function providerFailure(kind, message) {
+  const reason = kind === "quota" ? "quota exceeded" : "service unavailable";
+  return new EndpointUnavailable(message ?? "Translation endpoint reported " + reason, reason, kind);
+}
+function httpError(status, body, stream = false) {
+  const message = `Translation endpoint returned HTTP ${status}`;
+  if (status === 402 || status === 408 || status === 429 || status >= 500) {
+    return new EndpointUnavailable(message, `HTTP ${status}`, status === 402 || status === 429 ? "quota" : "service");
+  }
+  if (status === 400 || status === 403 || status === 422) {
+    let kind;
+    try {
+      kind = failureKind(JSON.parse(body));
+    } catch {
+    }
+    if (kind) return providerFailure(kind, message);
+    if (stream && status !== 403 && /\bstream(?:ing)?\b/i.test(body) && /unsupported|not (?:supported|allowed|permitted)|does not support|unknown (?:field|parameter)|must be false|disabled/i.test(body)) {
+      return new StreamRefusedError(`Translation endpoint refused the stream (HTTP ${status})`);
+    }
+  }
+  return new Error(message);
+}
+function validatePayload(value, event) {
+  const payload = fields(Array.isArray(value) ? value[0] : value);
+  const response = fields(payload.response ?? payload);
+  const finish = Array.isArray(payload.choices) ? payload.choices[0]?.finish_reason : void 0;
+  const failed = event === "error" || event === "response.error" || event === "response.failed" || event === "response.incomplete" || event === "response.cancelled" || event === "response.canceled" || response.error || payload.error || response.incomplete_details || response.status === "failed" || response.status === "incomplete" || response.status === "cancelled" || finish != null && finish !== "" && finish !== "stop";
+  if (!failed) return;
+  const kind = failureKind(value);
+  if (kind) throw providerFailure(kind);
+  throw new InvalidCompletionError("endpoint reported an unsuccessful completion");
+}
+function parseCompletion(protocol, body) {
+  let parsed;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    throw new InvalidCompletionError("unexpected response");
+  }
+  validatePayload(parsed, String(fields(parsed).type));
+  if (protocol === "responses" && fields(parsed).status != null && fields(parsed).status !== "completed") {
+    throw new InvalidCompletionError("response did not complete");
+  }
+  const content = readResponseText(protocol, parsed);
+  if (typeof content !== "string" || content.trim().length === 0) {
+    throw new InvalidCompletionError("no message text");
+  }
+  return content;
+}
 function createLlmClient(config2, options = {}) {
   const fetchFn = options.fetchFn ?? fetch;
-  async function postCompletions(messages, stream, signal) {
+  async function postCompletions(messages, stream, request) {
+    const signal = request?.signal;
     if (signal?.aborted) throw new LlmRequestCanceledError();
+    const remaining = (request?.deadline ?? Infinity) - Date.now();
+    if (remaining <= 0) throw new EndpointUnavailable("Translation deadline reached", "timeout", "transport");
     const path4 = config2.protocol === "responses" ? "/responses" : "/chat/completions";
     const url2 = `${config2.baseUrl.replace(/\/+$/, "")}${path4}`;
     const headers = { "content-type": "application/json" };
     if (config2.apiKey.length > 0) headers.authorization = `Bearer ${config2.apiKey}`;
     const controller = new AbortController();
-    let timer = setTimeout(() => controller.abort(), config2.timeoutMs);
+    let timer = setTimeout(() => controller.abort(), Math.min(config2.timeoutMs, remaining));
     const onCallerAbort = () => controller.abort();
     signal?.addEventListener("abort", onCallerAbort, { once: true });
     const release = () => {
@@ -33390,7 +33486,8 @@ function createLlmClient(config2, options = {}) {
     };
     const touch = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => controller.abort(), config2.timeoutMs);
+      const budget = request?.buffered ? (request.deadline ?? Infinity) - Date.now() : Infinity;
+      timer = setTimeout(() => controller.abort(), Math.min(config2.timeoutMs, budget));
     };
     try {
       const body = config2.protocol === "responses" ? buildResponsesBody(config2, messages, stream) : buildChatBody(config2, messages, stream);
@@ -33398,6 +33495,7 @@ function createLlmClient(config2, options = {}) {
       createSizeWatch({ label: "llm.req" }).report(payload.length, `stream=${stream}`);
       const donePost = step.start("http.post", `chars=${payload.length} stream=${stream}`);
       const response = await fetchFn(url2, {
+        redirect: "manual",
         method: "POST",
         headers,
         body: payload,
@@ -33406,35 +33504,41 @@ function createLlmClient(config2, options = {}) {
         // fetch-side signal type.
         signal: controller.signal
       }).finally(donePost);
-      return { response, url: url2, release, touch, abort: () => controller.abort() };
+      return { response, release, touch, abort: () => controller.abort() };
     } catch (error51) {
       release();
       if (signal?.aborted) throw new LlmRequestCanceledError();
-      throw new Error(
-        `Translation endpoint request failed after ${config2.timeoutMs}ms (${url2}): ${describeError(error51)}`,
-        { cause: error51 }
+      const code = fields(fields(error51).cause).code ?? fields(error51).code;
+      if (typeof code === "string" && /CERT|TLS|SSL|ERR_INVALID/.test(code)) {
+        throw new InvalidCompletionError("check endpoint URL, headers and TLS configuration");
+      }
+      throw new EndpointUnavailable(
+        `Translation endpoint request failed: ${describeNetworkError(error51)}`,
+        controller.signal.aborted ? "timeout" : "network",
+        "transport"
       );
     }
   }
   return {
     async complete(messages, requestOptions) {
       const signal = requestOptions?.signal;
-      const { response, url: url2, release, abort } = await postCompletions(messages, false, signal);
+      const { response, release, abort } = await postCompletions(messages, false, requestOptions);
       let body;
-      let status;
-      let ok2;
+      const status = response.status;
+      const ok2 = response.ok;
       try {
-        status = response.status;
-        ok2 = response.ok;
         const doneBody = step.start("http.body");
         body = await readBoundedResponseText(response).finally(doneBody);
         createSizeWatch({ label: "llm.resp" }).report(body.length);
       } catch (error51) {
         abort();
         if (signal?.aborted) throw new LlmRequestCanceledError();
-        throw new Error(
-          `Translation endpoint request failed after ${config2.timeoutMs}ms (${url2}): ${describeError(error51)}`,
-          { cause: error51 }
+        if (!ok2) throw httpError(status, "");
+        if (error51 instanceof Error && error51.message.startsWith("Translation endpoint response exceeded")) throw error51;
+        throw new EndpointUnavailable(
+          `Translation endpoint request failed: ${describeNetworkError(error51)}`,
+          "response interrupted",
+          "transport"
         );
       } finally {
         release();
@@ -33443,69 +33547,56 @@ function createLlmClient(config2, options = {}) {
         } catch {
         }
       }
-      if (!ok2) {
-        throw new Error(`Translation endpoint returned HTTP ${status}: ${excerpt(body)}`);
-      }
-      let content;
-      try {
-        const parsed = JSON.parse(body);
-        content = readResponseText(config2.protocol, parsed);
-      } catch (error51) {
-        throw new Error(`Translation endpoint returned an unexpected response: ${excerpt(body)}`, {
-          cause: error51
-        });
-      }
-      if (typeof content !== "string" || content.length === 0) {
-        throw new Error(`Translation endpoint returned no message text: ${excerpt(body)}`);
-      }
-      return content;
+      if (!ok2) throw httpError(status, body);
+      return parseCompletion(config2.protocol, body);
     },
     async stream(messages, onDelta, requestOptions) {
       const signal = requestOptions?.signal;
-      const { response, url: url2, release, touch, abort } = await postCompletions(messages, true, signal);
+      const { response, release, touch, abort } = await postCompletions(messages, true, requestOptions);
       try {
         if (!response.ok) {
           const body = await readBoundedResponseText(response).catch(() => "");
-          throw new Error(
-            `Translation endpoint refused the stream (HTTP ${response.status}): ${excerpt(body)}`
-          );
+          throw httpError(response.status, body, true);
         }
         if (response.body === null) {
-          throw new Error("Translation endpoint returned an empty stream");
+          throw new EndpointUnavailable("Translation endpoint returned an empty stream", "empty stream", "transport");
         }
         const contentType = response.headers.get("content-type") ?? "";
         if (!contentType.includes("text/event-stream")) {
           const doneBody = step.start("http.body", "non-sse");
-          const body = await readBoundedResponseText(response).finally(doneBody);
+          const body = await readBoundedResponseText(response).catch((error51) => {
+            if (error51 instanceof Error && error51.message.startsWith("Translation endpoint response exceeded")) throw error51;
+            throw new EndpointUnavailable("Translation endpoint response interrupted", "response interrupted", "transport");
+          }).finally(doneBody);
           createSizeWatch({ label: "llm.resp" }).report(body.length, "non-sse");
-          let content;
-          try {
-            content = readResponseText(config2.protocol, JSON.parse(body));
-          } catch (error51) {
-            throw new Error(
-              `Translation endpoint returned an unexpected response: ${excerpt(body)}`,
-              { cause: error51 }
-            );
-          }
-          if (typeof content !== "string" || content.length === 0) {
-            throw new Error(`Translation endpoint returned no message text: ${excerpt(body)}`);
-          }
+          const content = parseCompletion(config2.protocol, body);
           onDelta(content);
           return content;
         }
         try {
+          let waitingForText = requestOptions?.deadline !== void 0;
           return await readSseDeltas(
             response.body,
-            onDelta,
-            (parsed) => readStreamDelta(config2.protocol, parsed),
-            touch
+            (delta) => {
+              if (waitingForText && delta.length) {
+                waitingForText = false;
+                touch();
+              }
+              onDelta(delta);
+            },
+            config2.protocol,
+            () => {
+              if (!waitingForText) touch();
+            },
+            config2.allowLegacyEof
           );
         } catch (error51) {
           if (signal?.aborted) throw new LlmRequestCanceledError();
           if (error51 instanceof Error && error51.name === "AbortError") {
-            throw new Error(
-              `Translation endpoint stream stalled for ${config2.timeoutMs}ms (${url2})`,
-              { cause: error51 }
+            throw new EndpointUnavailable(
+              `Translation endpoint stream stalled for ${config2.timeoutMs}ms`,
+              "stream timeout",
+              "transport"
             );
           }
           throw error51;
@@ -33572,9 +33663,12 @@ function readResponseText(protocol, parsed) {
   if (!Array.isArray(output)) return void 0;
   let text = "";
   for (const item of output) {
-    if (item.type !== "message" || !Array.isArray(item.content)) continue;
+    if (!item || item.type !== "message" || !Array.isArray(item.content)) continue;
+    if (item.status != null && item.status !== "completed") {
+      throw new InvalidCompletionError("message did not complete");
+    }
     for (const part of item.content) {
-      if (part.type === "output_text" && typeof part.text === "string") text += part.text;
+      if (part?.type === "output_text" && typeof part.text === "string") text += part.text;
     }
   }
   return text.length > 0 ? text : void 0;
@@ -33591,7 +33685,7 @@ var SSE_EVENT_SLICE = 2048;
 var SSE_MAX_EVENTS = 2e5;
 var SSE_MAX_CHARS = 4e5;
 var SSE_MAX_DURATION_MS = 10 * 6e4;
-async function readSseDeltas(body, onDelta, readDelta, onChunk) {
+async function readSseDeltas(body, onDelta, protocol, onChunk, allowLegacyEof = false) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   const size = createSizeWatch({ label: "llm.sse" });
@@ -33601,6 +33695,24 @@ async function readSseDeltas(body, onDelta, readDelta, onChunk) {
   const doneLoop = step.start("sse.loop");
   let buffer = "";
   let accumulated = "";
+  let completed = false;
+  const readDelta = (parsed, eventName) => {
+    if (parsed === "[DONE]") {
+      completed = true;
+      return;
+    }
+    if (!parsed || typeof parsed !== "object") throw new InvalidCompletionError("malformed stream frame");
+    const event = fields(parsed);
+    const type = typeof event.type === "string" ? event.type : eventName;
+    validatePayload(event, type);
+    if (type !== eventName && eventName) validatePayload(event, eventName);
+    const delta = readStreamDelta(protocol, parsed);
+    if (completed && delta) throw new InvalidCompletionError("text after stream completion");
+    if (type === "response.completed" || Array.isArray(event.choices) && event.choices[0]?.finish_reason === "stop") {
+      completed = true;
+    }
+    return delta;
+  };
   let eventCount = 0;
   let receivedBytes = 0;
   const startedAt = Date.now();
@@ -33620,7 +33732,10 @@ async function readSseDeltas(body, onDelta, readDelta, onChunk) {
   try {
     for (; ; ) {
       const doneRead = step.start("sse.read");
-      const { done, value } = await reader.read().finally(doneRead);
+      const { done, value } = await reader.read().catch((error51) => {
+        if (error51 instanceof Error && error51.name === "AbortError") throw error51;
+        throw new EndpointUnavailable("Translation stream interrupted", "connection lost", "transport");
+      }).finally(doneRead);
       if (value !== void 0) {
         receivedBytes += value.byteLength;
         wire.report(receivedBytes);
@@ -33680,8 +33795,11 @@ async function readSseDeltas(body, onDelta, readDelta, onChunk) {
         await yieldToEventLoop().finally(doneYield);
       }
     }
-    if (accumulated.length === 0) {
-      throw new Error("Translation endpoint streamed no message text");
+    if (!accumulated.trim()) {
+      throw new EndpointUnavailable("Translation endpoint streamed no message text", "empty stream", "transport");
+    }
+    if (!completed && !allowLegacyEof) {
+      throw new EndpointUnavailable("Translation stream ended before completion", "connection lost", "transport");
     }
     return accumulated;
   } finally {
@@ -33732,24 +33850,34 @@ function consumeSseEvents(buffer, readDelta, onEvent, onData, budget = Number.PO
     processed += 1;
     if (event.length === 0) continue;
     let payload = "";
+    let eventName = "";
     let hasData = false;
     for (const line of event.split(/\r\n|\r|\n/)) {
       const trimmed = line.trim();
+      if (trimmed.startsWith("event:")) eventName = trimmed.slice(6).trim();
       if (!trimmed.startsWith("data:")) continue;
       const value = trimmed.slice("data:".length).trim();
       payload = hasData ? `${payload}
 ${value}` : value;
       hasData = true;
     }
-    if (!hasData || payload === "[DONE]") continue;
+    if (!hasData || !payload.trim() || /^(?:ping|keep[- ]?alive)$/i.test(payload.trim())) {
+      if (eventName) validatePayload({}, eventName);
+      continue;
+    }
+    if (payload === "[DONE]") {
+      if (eventName) validatePayload({}, eventName);
+      readDelta(payload, eventName);
+      continue;
+    }
     let parsed;
     try {
       parsed = JSON.parse(payload);
     } catch {
-      continue;
+      throw new InvalidCompletionError("malformed stream frame");
     }
     onEvent();
-    const delta = readDelta(parsed);
+    const delta = readDelta(parsed, eventName);
     if (delta !== void 0) onData(delta);
   }
   return { rest, processed };
@@ -33765,12 +33893,9 @@ function findEventBoundary(buffer) {
   if (cr !== -1) return { index: cr, length: 2 };
   return null;
 }
-function excerpt(body) {
-  const flattened = body.replace(/\s+/g, " ").trim();
-  return flattened.length > 300 ? `${flattened.slice(0, 300)}\u2026` : flattened;
-}
-function describeError(error51) {
-  return error51 instanceof Error ? error51.message : String(error51);
+function describeNetworkError(error51) {
+  const code = fields(fields(error51).cause).code ?? fields(error51).message;
+  return typeof code === "string" && /^(ECONNRESET|ECONNREFUSED|EPIPE|ENOTFOUND|EAI_AGAIN|ETIMEDOUT)$/.test(code) ? code : "endpoint down";
 }
 async function completeStreamFirst(client, messages, onDelta = () => void 0, options) {
   try {
@@ -33779,211 +33904,9 @@ async function completeStreamFirst(client, messages, onDelta = () => void 0, opt
     if (isTranslationCanceled(error51) || options?.signal?.aborted) {
       throw isTranslationCanceled(error51) ? error51 : new LlmRequestCanceledError();
     }
-    if (isPermanentTranslationHttpRefusal(error51)) throw error51;
+    if (!(error51 instanceof StreamRefusedError)) throw error51;
     return client.complete(messages, options);
   }
-}
-
-// server/translation-inflight.ts
-var step2 = createStepTracer();
-function createTranslationInflightRegistry() {
-  const entries = /* @__PURE__ */ new Map();
-  function wait(key, entry, options) {
-    const signal = options?.signal;
-    const onProgress = options?.onProgress;
-    return new Promise((resolve7, reject) => {
-      if (signal?.aborted) {
-        reject(new LlmRequestCanceledError());
-        return;
-      }
-      if (options?.recover) entry.recoveries?.add(options.recover);
-      if (signal === void 0) entry.pinned = true;
-      entry.waiters += 1;
-      if (onProgress !== void 0) {
-        if (entry.partial.length > 0) safeNotify(onProgress, entry.partial);
-        entry.listeners.add(onProgress);
-      }
-      let settled = false;
-      const leave = () => {
-        settled = true;
-        if (onProgress !== void 0) entry.listeners.delete(onProgress);
-        signal?.removeEventListener("abort", onAbort);
-        if (options?.recover) entry.recoveries?.delete(options.recover);
-        entry.waiters -= 1;
-      };
-      const onAbort = () => {
-        if (settled) return;
-        leave();
-        reject(new LlmRequestCanceledError());
-        if (entry.waiters === 0 && !entry.pinned) {
-          if (entries.get(key) === entry) entries.delete(key);
-          entry.controller.abort();
-        }
-      };
-      signal?.addEventListener("abort", onAbort, { once: true });
-      entry.done.then(
-        (text) => {
-          if (settled) return;
-          leave();
-          resolve7(text);
-        },
-        (error51) => {
-          if (settled) return;
-          leave();
-          reject(error51);
-        }
-      );
-    });
-  }
-  return {
-    has(key) {
-      return entries.has(key);
-    },
-    join(key, options) {
-      const entry = entries.get(key);
-      return entry === void 0 ? void 0 : wait(key, entry, options);
-    },
-    start(key, produce, options) {
-      if (entries.has(key)) throw new Error(`Invariant: translation already in flight for ${key}`);
-      if (options?.signal?.aborted === true) return Promise.reject(new LlmRequestCanceledError());
-      const controller = new AbortController();
-      const entry = {
-        recoveries: options?.display ? /* @__PURE__ */ new Set() : void 0,
-        partial: "",
-        listeners: /* @__PURE__ */ new Set(),
-        done: Promise.resolve(""),
-        waiters: 0,
-        pinned: false,
-        controller
-      };
-      entries.set(key, entry);
-      entry.done = (async () => produce({
-        signal: controller.signal,
-        progress(text) {
-          const done = step2.start("inflight.progress", `chars=${text.length} listeners=${entry.listeners.size}`);
-          entry.partial = text;
-          for (const listener of entry.listeners) safeNotify(listener, text);
-          done();
-        }
-      }))().catch((error51) => {
-        const recover = entry.recoveries?.values().next().value;
-        if (!recover || controller.signal.aborted || isTranslationCanceled(error51)) throw error51;
-        return recover();
-      }).finally(() => {
-        if (entries.get(key) === entry) entries.delete(key);
-      });
-      entry.done.catch(() => void 0);
-      return wait(key, entry, options);
-    },
-    stats() {
-      let partialChars = 0;
-      for (const entry of entries.values()) partialChars += entry.partial.length;
-      return { entries: entries.size, partialChars };
-    }
-  };
-}
-function safeNotify(listener, text) {
-  try {
-    listener(text);
-  } catch {
-  }
-}
-
-// server/translation-upstream.ts
-var MAX_CONCURRENT_UPSTREAM = 6;
-var MAX_QUEUED_UPSTREAM = 64;
-var PRIORITY_UPSTREAM_HEADROOM = 2;
-function createUpstreamGate(options = {}) {
-  const maxConcurrent = Math.max(1, options.maxConcurrent ?? MAX_CONCURRENT_UPSTREAM);
-  const maxQueued = Math.max(0, options.maxQueued ?? MAX_QUEUED_UPSTREAM);
-  const priorityLimit = maxConcurrent + Math.max(0, options.priorityHeadroom ?? PRIORITY_UPSTREAM_HEADROOM);
-  const priorityQueue = [];
-  const displayQueue = [];
-  let active = 0;
-  function queuedCount() {
-    return priorityQueue.length + displayQueue.length;
-  }
-  function queueFor(entry) {
-    return entry.priority ? priorityQueue : displayQueue;
-  }
-  function dequeue(entry) {
-    const queue = queueFor(entry);
-    const index = queue.indexOf(entry);
-    if (index >= 0) queue.splice(index, 1);
-  }
-  function detach(entry) {
-    if (entry.onAbort !== void 0) {
-      entry.signal?.removeEventListener("abort", entry.onAbort);
-      entry.onAbort = void 0;
-    }
-  }
-  function start(entry) {
-    entry.queued = false;
-    detach(entry);
-    active += 1;
-    void (async () => {
-      try {
-        entry.resolve(await entry.task());
-      } catch (error51) {
-        entry.reject(error51);
-      } finally {
-        active -= 1;
-        drain();
-      }
-    })();
-  }
-  function limitFor(priority) {
-    return priority ? priorityLimit : maxConcurrent;
-  }
-  function drain() {
-    while (active < priorityLimit && priorityQueue.length > 0) {
-      start(priorityQueue.shift());
-    }
-    while (active < maxConcurrent && displayQueue.length > 0) {
-      start(displayQueue.shift());
-    }
-  }
-  return {
-    run(task, waitOptions) {
-      const signal = waitOptions?.signal;
-      if (signal?.aborted) return Promise.reject(new LlmRequestCanceledError());
-      return new Promise((resolve7, reject) => {
-        const entry = {
-          task,
-          resolve: (value) => resolve7(value),
-          reject,
-          signal,
-          priority: waitOptions?.priority === true,
-          queued: true
-        };
-        if (active < limitFor(entry.priority)) {
-          start(entry);
-          return;
-        }
-        if (!entry.priority && displayQueue.length >= maxQueued) {
-          reject(new Error(TRANSLATION_BUSY_MESSAGE));
-          return;
-        }
-        queueFor(entry).push(entry);
-        const onAbort = () => {
-          if (!entry.queued) return;
-          entry.queued = false;
-          dequeue(entry);
-          detach(entry);
-          reject(new LlmRequestCanceledError());
-        };
-        entry.onAbort = onAbort;
-        signal?.addEventListener("abort", onAbort, { once: true });
-      });
-    },
-    stats() {
-      return {
-        active,
-        queued: queuedCount(),
-        priorityQueued: priorityQueue.length
-      };
-    }
-  };
 }
 
 // shared/translate.ts
@@ -48542,6 +48465,28 @@ var TRANSLATION_TEXT_LIMIT = 1e5;
 var TRANSLATION_CACHE_CAPACITY = 1e4;
 var TRANSLATION_CACHE_CHAR_CAPACITY = 4e7;
 var translateDirectionSchema = external_exports.enum(["user-to-agent", "agent-to-user"]);
+var MAX_FALLBACK_ENDPOINTS = 4;
+var GOOGLE_NMT_URL = "https://translation.googleapis.com/language/translate/v2";
+function nmtLanguage(input) {
+  const name = input.trim().toLowerCase().replace(/_/g, "-");
+  if (/^(en|en-us|en-gb|english|英文|英语)$/.test(name)) return "en";
+  if (/^(zh|zh-cn|zh-hans|zh-hans-cn|chinese|simplified chinese|中文|简体中文)$/.test(name)) return "zh-CN";
+  return void 0;
+}
+var fallbackEndpoint = external_exports.object({
+  baseUrl: external_exports.string().trim().url().refine((raw) => {
+    try {
+      const url2 = new URL(raw);
+      const local = ["localhost", "127.0.0.1", "[::1]"].includes(url2.hostname);
+      return !url2.username && !url2.password && !/[?#]/.test(raw) && (url2.protocol === "https:" || local && url2.protocol === "http:");
+    } catch {
+      return false;
+    }
+  }),
+  apiKey: external_exports.string().trim(),
+  model: external_exports.string().trim().min(1),
+  protocol: external_exports.enum(["responses", "chat-completions", "google-nmt"])
+}).refine((e) => e.protocol !== "google-nmt" || e.model === "nmt" && e.baseUrl === GOOGLE_NMT_URL && !!e.apiKey);
 var translateSettings = (0, import_plugin.defineSettings)({
   id: "translate",
   scope: "host",
@@ -48560,6 +48505,8 @@ var translateSettings = (0, import_plugin.defineSettings)({
     endpointProtocol: external_exports.enum(["responses", "chat-completions"]).default("responses"),
     /** Opt in to Fast processing. Unset leaves the endpoint's default tier intact. */
     endpointFastMode: external_exports.boolean().optional(),
+    primaryPosition: external_exports.number().int().min(0).max(MAX_FALLBACK_ENDPOINTS).optional(),
+    fallbackEndpoints: external_exports.array(fallbackEndpoint).max(MAX_FALLBACK_ENDPOINTS).optional(),
     /**
      * Reasoning effort sent with each translation request (OpenAI-compatible).
      * "default" omits the parameter; "none" sends reasoning_effort "none" to
@@ -48799,6 +48746,451 @@ function resolveTranslationBatchSystemPrompt(settings, pair) {
   return `${basePromptWithContext(settings, pair)} ${TRANSLATION_BATCH_ADDENDUM}${extraRulesBlock(settings)}`;
 }
 
+// server/google-nmt.ts
+var literal2 = /\x60+[^\x60\r\n]*\x60+|https?:\/\/[^\s)\]]+|!?\[[^\[\]]*\]\([^()]*\)|(?:\b[\w.-]{1,256})?\/[\w.\/-]+|--[\w-]+|\b[a-zA-Z0-9]+(?:[_.][a-zA-Z0-9]+)+\b|\b[a-z]+[A-Z]\w*\b|\*\*|~~|__|\|/g;
+function plan(texts, batch) {
+  const queries = [];
+  const used = new Set(texts.flatMap((text) => text.match(/__PT[0-9]+_/g) ?? []));
+  let id2 = 0;
+  while (used.has("__PT" + id2 + "_")) id2++;
+  const prefix = "__PT" + id2 + "_";
+  const token = new RegExp(prefix + "([0-9]+)__", "g");
+  const lines = texts.map((text) => {
+    let fence = "";
+    return text.split(/(\r\n|\r|\n)/).map((line) => {
+      const boundary = /^\s*(\x60{3,}|~{3,})/.exec(line)?.[1];
+      if (fence) {
+        if (boundary?.startsWith(fence) && line.trim() === boundary) fence = "";
+        return () => line;
+      }
+      if (boundary) {
+        fence = boundary;
+        return () => line;
+      }
+      if (!line.trim()) return () => line;
+      if (/^(?: {4}|\t)/.test(line) && !new RegExp("\\p{Script=Han}", "u").test(line) && /^\s*(?:[{}]|(?:const|let|var|def|class|function)\s|[\w.]+(?:\s*=|\())/.test(line)) return () => line;
+      const start = /^\s*(?:(?:#+|>|[-+*]|\d+[.)])\s+)*/.exec(line)[0];
+      const body = line.slice(start.length).trimEnd();
+      const end = line.slice(start.length + body.length);
+      const originals = [];
+      const masked = body.replace(literal2, (part) => prefix + (originals.push(part) - 1) + "__");
+      if (!/[\p{L}]/u.test(masked.replace(token, ""))) return () => line;
+      if (Buffer.byteLength(JSON.stringify(masked)) >= 94e3) {
+        const error51 = new InvalidCompletionError("Line exceeds the Google NMT request limit");
+        if (!batch) throw error51;
+        return () => {
+          throw error51;
+        };
+      }
+      const index = queries.push(masked) - 1;
+      return (answers) => {
+        const seen = /* @__PURE__ */ new Set();
+        const answer = answers[index]?.trim();
+        if (!answer) throw invalid();
+        const restored = answer.replace(token, (_3, raw) => {
+          const n = Number(raw);
+          if (String(n) !== raw || n >= originals.length || seen.has(n)) throw invalid();
+          seen.add(n);
+          return originals[n];
+        });
+        if (seen.size !== originals.length || restored.includes(prefix)) throw invalid();
+        return start + restored + end;
+      };
+    });
+  });
+  return { queries, restore: (answers, failure) => lines.map((parts) => {
+    try {
+      return parts.map((part) => part(answers)).join("");
+    } catch {
+      return failure ?? invalid();
+    }
+  }) };
+}
+function isGoogleQuota(body) {
+  try {
+    const error51 = JSON.parse(body)?.error;
+    return /^(?:Daily Limit Exceeded|User Rate Limit Exceeded)\.?$/i.test(error51?.message) || Array.isArray(error51?.errors) && error51.errors.some((entry) => entry?.reason === "dailyLimitExceeded" || entry?.reason === "userRateLimitExceeded");
+  } catch {
+    return false;
+  }
+}
+function invalid() {
+  return new InvalidCompletionError("Google NMT did not preserve the translation structure");
+}
+async function translateNmt(input, apiKey, deadline, signal, fetchFn = fetch) {
+  const source = nmtLanguage(input.pair.source);
+  const target = nmtLanguage(input.pair.target);
+  if (!source || !target || source === target || !apiKey) throw new InvalidCompletionError("Invalid Google NMT settings");
+  if (signal?.aborted) throw new LlmRequestCanceledError();
+  const { queries, restore } = plan(input.texts, !!input.batch);
+  const base = { source, target, model: "nmt", format: "text" };
+  const chunks = [];
+  let bytes = 0;
+  for (const text of queries) {
+    const size = Buffer.byteLength(JSON.stringify(text)) + 1;
+    if (!chunks.length || chunks[chunks.length - 1].length === 128 || bytes + size > 94e3) {
+      chunks.push([]);
+      bytes = 0;
+    }
+    chunks[chunks.length - 1].push(text);
+    bytes += size;
+  }
+  const answers = [];
+  let failure;
+  for (const q2 of chunks) {
+    if (signal?.aborted) throw new LlmRequestCanceledError();
+    const ms2 = deadline - Date.now();
+    if (ms2 <= 0) {
+      failure = new EndpointUnavailable("Google NMT timed out", "timeout", "transport");
+      break;
+    }
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    const timer = setTimeout(stop, ms2);
+    signal?.addEventListener("abort", stop, { once: true });
+    try {
+      const response = await fetchFn(GOOGLE_NMT_URL, {
+        method: "POST",
+        redirect: "manual",
+        headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
+        body: JSON.stringify({ ...base, q: q2 }),
+        signal: controller.signal
+      });
+      const body = await readBoundedResponseText(response);
+      if (response.status === 403 && isGoogleQuota(body)) {
+        throw new EndpointUnavailable("Google NMT quota exceeded", "quota", "quota");
+      }
+      if (!response.ok) throw httpError(response.status, body);
+      let rows;
+      try {
+        rows = JSON.parse(body)?.data?.translations;
+      } catch {
+        throw invalid();
+      }
+      if (!Array.isArray(rows) || rows.length !== q2.length) throw invalid();
+      for (const row of rows) {
+        const text = row?.translatedText;
+        answers.push(typeof text === "string" && !/[\r\n]/.test(text) ? text : "");
+      }
+    } catch (error51) {
+      if (signal?.aborted) throw new LlmRequestCanceledError();
+      failure = error51 instanceof EndpointUnavailable || error51 instanceof InvalidCompletionError || error51 instanceof Error && /^Translation endpoint returned HTTP \d+$/.test(error51.message) ? error51 : new EndpointUnavailable("Google NMT request failed", controller.signal.aborted ? "timeout" : "network", "transport");
+      break;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+      controller.abort();
+    }
+  }
+  if (signal?.aborted) throw new LlmRequestCanceledError();
+  const results = restore(answers, failure);
+  if (!input.batch) {
+    const error51 = results.find((item) => item instanceof Error);
+    if (error51) throw error51;
+  }
+  return results;
+}
+
+// server/translation-fallback.ts
+function createTranslationClient(primary, backups, options) {
+  if (!backups?.length) return createLlmClient(primary, options);
+  function exhausted(reason) {
+    const error51 = new Error(TRANSLATION_ROUTE_FAILED + " (" + reason + ")");
+    error51.name = "TranslationRouteExhausted";
+    return error51;
+  }
+  const endpoints = [...backups];
+  endpoints.splice(Math.min(options.primaryPosition ?? 0, endpoints.length), 0, primary);
+  function canAdvance(error51, index) {
+    if (error51 instanceof EndpointUnavailable) return true;
+    if (!(error51 instanceof Error)) return false;
+    if (index > 0 && /^Translation endpoint returned HTTP (400|401|403|404)$/.test(error51.message)) return true;
+    return endpoints[index].protocol === "google-nmt" && error51.name === "InvalidCompletionError";
+  }
+  async function run(messages, request, onDelta, start = 0, onSuccess = options.onSuccess) {
+    const deadline = Math.min(request?.deadline ?? Infinity, Date.now() + 2 * primary.timeoutMs);
+    let emitted = false;
+    for (let index = start; index < endpoints.length; index++) {
+      const endpoint = endpoints[index];
+      if (request?.signal?.aborted) throw new LlmRequestCanceledError();
+      if (deadline <= Date.now()) break;
+      const timeoutMs = index === 0 ? primary.timeoutMs : Math.max(1, Math.min(primary.timeoutMs, Math.floor((deadline - Date.now()) / (endpoints.length - index))));
+      const attempt = { ...request, deadline: Math.min(deadline, Date.now() + timeoutMs) };
+      const success2 = (text) => {
+        onSuccess?.(endpoint === primary ? void 0 : endpoint);
+        return text;
+      };
+      try {
+        if (endpoint.protocol === "google-nmt") {
+          const source = request?.translationSource ?? options.source;
+          if (!source) continue;
+          const rows = await translateNmt(source, endpoint.apiKey, attempt.deadline, request?.signal, options.fetchFn);
+          if (source.batch) {
+            const producers = rows.map(() => endpoint);
+            if (rows.every((row) => row instanceof Error)) throw rows[0];
+            for (const [i, row] of rows.entries()) {
+              if (!(row instanceof Error) || !canAdvance(row, index) || index + 1 === endpoints.length) continue;
+              try {
+                rows[i] = await run(source.batch.messages(i), {
+                  signal: request?.signal,
+                  deadline,
+                  translationSource: { texts: [source.texts[i]], pair: source.pair }
+                }, void 0, index + 1, (provider) => {
+                  producers[i] = provider;
+                });
+              } catch (error51) {
+                if (isTranslationCanceled(error51)) throw error51;
+                rows[i] = error51 instanceof Error ? error51 : row;
+              }
+            }
+            source.batch.accept(rows, producers);
+            return "";
+          }
+          const result = rows[0];
+          if (result instanceof Error) throw result;
+          if (!request?.buffered) onDelta?.(result);
+          return success2(result);
+        }
+        const client = createLlmClient({ ...endpoint, protocol: endpoint.protocol, timeoutMs, allowLegacyEof: false }, options);
+        if (!onDelta) return success2(await client.complete(messages, attempt));
+        try {
+          return success2(await client.stream(messages, (delta) => {
+            if (delta && !request?.buffered) emitted = true;
+            onDelta(delta);
+          }, attempt));
+        } catch (error51) {
+          if (!(error51 instanceof StreamRefusedError) || emitted) throw error51;
+          return success2(await client.complete(messages, attempt));
+        }
+      } catch (error51) {
+        if (request?.signal?.aborted || isTranslationCanceled(error51)) throw new LlmRequestCanceledError();
+        if (emitted) {
+          const failure = new Error(TRANSLATION_ROUTE_FAILED + " (stream interrupted)");
+          if (isTransportFailure(error51)) failure.name = "TranslationStreamInterrupted";
+          throw failure;
+        }
+        if (index + 1 < endpoints.length && canAdvance(error51, index)) continue;
+        if (!(error51 instanceof EndpointUnavailable)) throw error51;
+        if (index === endpoints.length - 1) {
+          throw exhausted(error51.reason);
+        }
+      }
+    }
+    throw exhausted("timeout");
+  }
+  return {
+    complete: (messages, request) => run(messages, request),
+    stream: (messages, onDelta, request) => run(messages, request, onDelta)
+  };
+}
+
+// server/translation-inflight.ts
+var step2 = createStepTracer();
+function createTranslationInflightRegistry() {
+  const entries = /* @__PURE__ */ new Map();
+  function wait(key, entry, options) {
+    const signal = options?.signal;
+    const onProgress = options?.onProgress;
+    return new Promise((resolve7, reject) => {
+      if (signal?.aborted) {
+        reject(new LlmRequestCanceledError());
+        return;
+      }
+      if (options?.recover) entry.recoveries?.add(options.recover);
+      if (signal === void 0) entry.pinned = true;
+      entry.waiters += 1;
+      if (onProgress !== void 0) {
+        if (entry.partial.length > 0) safeNotify(onProgress, entry.partial);
+        entry.listeners.add(onProgress);
+      }
+      let settled = false;
+      const leave = () => {
+        settled = true;
+        if (onProgress !== void 0) entry.listeners.delete(onProgress);
+        signal?.removeEventListener("abort", onAbort);
+        if (options?.recover) entry.recoveries?.delete(options.recover);
+        entry.waiters -= 1;
+      };
+      const onAbort = () => {
+        if (settled) return;
+        leave();
+        reject(new LlmRequestCanceledError());
+        if (entry.waiters === 0 && !entry.pinned) {
+          if (entries.get(key) === entry) entries.delete(key);
+          entry.controller.abort();
+        }
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      entry.done.then(
+        (text) => {
+          if (settled) return;
+          leave();
+          resolve7(text);
+        },
+        (error51) => {
+          if (settled) return;
+          leave();
+          reject(error51);
+        }
+      );
+    });
+  }
+  return {
+    has(key) {
+      return entries.has(key);
+    },
+    join(key, options) {
+      const entry = entries.get(key);
+      return entry === void 0 ? void 0 : wait(key, entry, options);
+    },
+    start(key, produce, options) {
+      if (entries.has(key)) throw new Error(`Invariant: translation already in flight for ${key}`);
+      if (options?.signal?.aborted === true) return Promise.reject(new LlmRequestCanceledError());
+      const controller = new AbortController();
+      const entry = {
+        recoveries: options?.display ? /* @__PURE__ */ new Set() : void 0,
+        partial: "",
+        listeners: /* @__PURE__ */ new Set(),
+        done: Promise.resolve(""),
+        waiters: 0,
+        pinned: false,
+        controller
+      };
+      entries.set(key, entry);
+      entry.done = (async () => produce({
+        signal: controller.signal,
+        progress(text) {
+          const done = step2.start("inflight.progress", `chars=${text.length} listeners=${entry.listeners.size}`);
+          entry.partial = text;
+          for (const listener of entry.listeners) safeNotify(listener, text);
+          done();
+        }
+      }))().catch((error51) => {
+        if (controller.signal.aborted || !(error51 instanceof Error)) throw error51;
+        const transport = isTransportFailure(error51) || error51.name === "TranslationStreamInterrupted";
+        if (!transport && error51.name !== "EndpointUnavailable" && error51.name !== "TranslationRouteExhausted") throw error51;
+        for (const recover of entry.recoveries ?? []) {
+          const result = recover({ partial: entry.partial.length > 0, transport, sharedSignal: controller.signal });
+          if (result) return result;
+        }
+        throw error51;
+      }).finally(() => {
+        if (entries.get(key) === entry) entries.delete(key);
+      });
+      entry.done.catch(() => void 0);
+      return wait(key, entry, options);
+    },
+    stats() {
+      let partialChars = 0;
+      for (const entry of entries.values()) partialChars += entry.partial.length;
+      return { entries: entries.size, partialChars };
+    }
+  };
+}
+function safeNotify(listener, text) {
+  try {
+    listener(text);
+  } catch {
+  }
+}
+
+// server/translation-upstream.ts
+var MAX_CONCURRENT_UPSTREAM = 6;
+var MAX_QUEUED_UPSTREAM = 64;
+var PRIORITY_UPSTREAM_HEADROOM = 2;
+function createUpstreamGate(options = {}) {
+  const maxConcurrent = Math.max(1, options.maxConcurrent ?? MAX_CONCURRENT_UPSTREAM);
+  const maxQueued = Math.max(0, options.maxQueued ?? MAX_QUEUED_UPSTREAM);
+  const priorityLimit = maxConcurrent + Math.max(0, options.priorityHeadroom ?? PRIORITY_UPSTREAM_HEADROOM);
+  const priorityQueue = [];
+  const displayQueue = [];
+  let active = 0;
+  function queuedCount() {
+    return priorityQueue.length + displayQueue.length;
+  }
+  function queueFor(entry) {
+    return entry.priority ? priorityQueue : displayQueue;
+  }
+  function dequeue(entry) {
+    const queue = queueFor(entry);
+    const index = queue.indexOf(entry);
+    if (index >= 0) queue.splice(index, 1);
+  }
+  function detach(entry) {
+    if (entry.onAbort !== void 0) {
+      entry.signal?.removeEventListener("abort", entry.onAbort);
+      entry.onAbort = void 0;
+    }
+  }
+  function start(entry) {
+    entry.queued = false;
+    detach(entry);
+    active += 1;
+    void (async () => {
+      try {
+        entry.resolve(await entry.task());
+      } catch (error51) {
+        entry.reject(error51);
+      } finally {
+        active -= 1;
+        drain();
+      }
+    })();
+  }
+  function limitFor(priority) {
+    return priority ? priorityLimit : maxConcurrent;
+  }
+  function drain() {
+    while (active < priorityLimit && priorityQueue.length > 0) {
+      start(priorityQueue.shift());
+    }
+    while (active < maxConcurrent && displayQueue.length > 0) {
+      start(displayQueue.shift());
+    }
+  }
+  return {
+    run(task, waitOptions) {
+      const signal = waitOptions?.signal;
+      if (signal?.aborted) return Promise.reject(new LlmRequestCanceledError());
+      return new Promise((resolve7, reject) => {
+        const entry = {
+          task,
+          resolve: (value) => resolve7(value),
+          reject,
+          signal,
+          priority: waitOptions?.priority === true,
+          queued: true
+        };
+        if (active < limitFor(entry.priority)) {
+          start(entry);
+          return;
+        }
+        if (!entry.priority && displayQueue.length >= maxQueued) {
+          reject(new Error(TRANSLATION_BUSY_MESSAGE));
+          return;
+        }
+        queueFor(entry).push(entry);
+        const onAbort = () => {
+          if (!entry.queued) return;
+          entry.queued = false;
+          dequeue(entry);
+          detach(entry);
+          reject(new LlmRequestCanceledError());
+        };
+        entry.onAbort = onAbort;
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    },
+    stats() {
+      return {
+        active,
+        queued: queuedCount(),
+        priorityQueued: priorityQueue.length
+      };
+    }
+  };
+}
+
 // server/translation-cache-store.ts
 function createLruEntries() {
   const entries = /* @__PURE__ */ new Map();
@@ -48891,7 +49283,7 @@ async function completeWithHiddenBackend(backend, request, timeoutMs, deadline =
       if (recovery || request.signal.aborted || isTranslationCanceled(error51)) throw error51;
     }
   }
-  return attempt(deadline - Date.now(), (signal) => request.client.complete(request.messages, { signal }));
+  return attempt(deadline - Date.now(), (signal) => request.client.complete(request.messages, { signal, deadline }));
 }
 
 // server/prompt-text.ts
@@ -48980,11 +49372,11 @@ function originalFragmentKey(translatedFragment) {
   if (normalized.length === 0) return null;
   return `${ORIGINAL_FRAGMENT_KEY_PREFIX}${(0, import_node_crypto3.createHash)("sha256").update(normalized, "utf8").digest("hex")}`;
 }
-function rememberOriginalFragment(cache, translated, original) {
+function rememberOriginalFragment(cache, translated, original, prefix = "") {
   if (original.trim().length === 0) return;
   const key = originalFragmentKey(translated);
   if (key === null) return;
-  cache.set(key, original);
+  cache.set(prefix + key, original);
 }
 var CJK_SOURCE_LANGUAGE_RE = /^(?:zh|ja|ko)\b|chinese|japanese|korean|中文|汉语|漢語|日本語|한국어/i;
 var ENGLISH_TARGET_LANGUAGE_RE = /^en\b|^english$/i;
@@ -49024,11 +49416,11 @@ function legacyCacheKey(key) {
     return void 0;
   }
   if (typeof parsed !== "object" || parsed === null) return void 0;
-  const fields = { ...parsed };
-  if (!("protocol" in fields) && !("scope" in fields)) return void 0;
-  delete fields["protocol"];
-  delete fields["scope"];
-  return `${prefix}${JSON.stringify(fields)}`;
+  const fields2 = { ...parsed };
+  if (!("protocol" in fields2) && !("scope" in fields2)) return void 0;
+  delete fields2["protocol"];
+  delete fields2["scope"];
+  return `${prefix}${JSON.stringify(fields2)}`;
 }
 var sharedUpstreamGates = /* @__PURE__ */ new WeakMap();
 function upstreamGateFor(deps) {
@@ -49044,6 +49436,20 @@ function createTranslator(deps) {
   const cache = legacyAwareStore(deps.cacheStore ?? createMemoryTranslationCacheStore());
   const inflight = deps.inflight ?? createTranslationInflightRegistry();
   const upstream = upstreamGateFor(deps);
+  function scopedSettings(values, key) {
+    if (!values.fallbackEndpoints?.length || deps.allowFallback?.(key)) return values;
+    return { ...values, fallbackEndpoints: void 0 };
+  }
+  const claudePrefix = (id2) => deps.originalNamespace ?? (deps.allowFallback?.(id2) ? "claude:" : "");
+  function lookupTranslation(key, values) {
+    const primary = cache.get(key);
+    if (primary !== void 0) return primary;
+    for (const endpoint of values.fallbackEndpoints ?? []) {
+      const backup = cache.get(backupPrefix(endpoint) + key);
+      if (backup !== void 0) return backup;
+    }
+    return void 0;
+  }
   const backendCache = /* @__PURE__ */ new Map();
   async function backendFor(scopeKey) {
     if (scopeKey === void 0 || deps.backendFactory === void 0) return void 0;
@@ -49057,7 +49463,7 @@ function createTranslator(deps) {
   async function prepareCacheLookup(text, direction, contextKey) {
     if (text.trim().length === 0) return { trivial: text };
     const doneConfig = step4.start("lookup.config");
-    const values = await deps.loadConfig().finally(doneConfig);
+    const values = scopedSettings(await deps.loadConfig().finally(doneConfig), contextKey);
     const pair = resolveLanguagePair(values, direction);
     if (direction === "user-to-agent" && isUntranslatableForPair(text, pair)) {
       return { trivial: text };
@@ -49109,7 +49515,7 @@ function createTranslator(deps) {
     }) : void 0;
     doneSnapshot();
     const doneCache = step4.start("cache.get");
-    const cached2 = cache.get(key);
+    const cached2 = lookupTranslation(key, values);
     doneCache();
     if (cached2 !== void 0) {
       if (scopeKey !== void 0) deps.context?.touch(scopeKey);
@@ -49117,8 +49523,10 @@ function createTranslator(deps) {
     }
     const promptCacheKey = scopeKey === void 0 ? void 0 : resolveSessionPromptCacheKey(scopeKey);
     if (scopeKey !== void 0) await backendFor(scopeKey);
-    const client = createLlmClient(
+    const source = { prefix: "", nmt: false };
+    const client = createTranslationClient(
       {
+        allowLegacyEof: !values.fallbackEndpoints?.length,
         baseUrl: values.endpointBaseUrl,
         apiKey: values.endpointApiKey,
         model: values.endpointModel,
@@ -49132,7 +49540,16 @@ function createTranslator(deps) {
         // prefix, so they send no key.
         ...promptCacheKey !== void 0 ? { promptCacheKey } : {}
       },
-      { fetchFn: deps.fetchFn }
+      values.fallbackEndpoints,
+      {
+        fetchFn: deps.fetchFn,
+        primaryPosition: values.primaryPosition,
+        source: { texts: [text], pair },
+        onSuccess: (backup) => {
+          source.prefix = backup ? backupPrefix(backup) : "";
+          source.nmt = backup?.protocol === "google-nmt";
+        }
+      }
     );
     const systemContent = snapshot !== void 0 && snapshot.memory.length > 0 ? `${systemPrompt}
 
@@ -49148,8 +49565,14 @@ ${snapshot.memory}` : systemPrompt;
       }
     }
     const userContent = wrapTranslationInput(text);
+    const route = routeDigest(values);
     return {
       key,
+      source,
+      originalPrefix: claudePrefix(contextKey),
+      readCache: () => lookupTranslation(key, values),
+      inflightKey: route ? key + ":" + route : key,
+      totalTimeoutMs: values.translationTimeoutMs * (route ? 2 : 1),
       client,
       prefixMessages: messages,
       systemPrompt,
@@ -49184,9 +49607,9 @@ ${snapshot.memory}` : prepared.systemPrompt;
   }
   function commitTranslation(prepared, source, translated, direction) {
     const done = step4.start("commit", `chars=${translated.length}`);
-    cache.set(prepared.key, translated);
-    if (direction === "user-to-agent") rememberOriginalFragment(cache, translated, source);
-    if (prepared.recordContext !== void 0) {
+    cache.set(prepared.source.prefix + prepared.key, translated);
+    if (direction === "user-to-agent") rememberOriginalFragment(cache, translated, source, prepared.originalPrefix);
+    if (prepared.recordContext !== void 0 && !prepared.source.nmt) {
       deps.context?.record(
         prepared.recordContext.scopeKey,
         direction,
@@ -49228,11 +49651,11 @@ ${snapshot.memory}` : prepared.systemPrompt;
               signal: sessionSignal,
               onDelta
             };
-            if (backend === void 0) return completeStreamFirst(request.client, [...request.messages], onDelta, { signal: sessionSignal });
+            if (backend === void 0 || backend.kind === "http") return completeStreamFirst(request.client, [...request.messages], onDelta, { signal: sessionSignal });
             try {
               return await backend.stream(request);
             } catch (error51) {
-              if (accumulated.length > 0) throw error51;
+              if (accumulated.length > 0 || sessionSignal.aborted || isTranslationCanceled(error51)) throw error51;
               return completeStreamFirst(request.client, [...request.messages], onDelta, { signal: sessionSignal });
             }
           },
@@ -49258,20 +49681,21 @@ ${snapshot.memory}` : prepared.systemPrompt;
               messages: requestMessagesAtExecution(prepared),
               signal: sessionSignal
             };
-            if (prepared.recordContext && promptBackend) {
+            if (promptBackend || recoveryDeadline !== void 0) {
               return completeWithHiddenBackend(
                 promptBackend,
                 request,
                 prepared.timeoutMs,
-                recoveryDeadline ?? Date.now() + prepared.timeoutMs,
+                recoveryDeadline ?? Date.now() + prepared.totalTimeoutMs,
                 recoveryDeadline !== void 0
               );
             }
             const backend = await backendFor(prepared.recordContext?.scopeKey);
-            if (backend === void 0) return request.client.complete([...request.messages], { signal: request.signal });
+            if (backend === void 0 || backend.kind === "http") return request.client.complete([...request.messages], { signal: request.signal });
             try {
               return await backend.complete(request);
-            } catch {
+            } catch (error51) {
+              if (sessionSignal.aborted || isTranslationCanceled(error51)) throw error51;
               return request.client.complete([...request.messages], { signal: request.signal });
             }
           },
@@ -49284,11 +49708,11 @@ ${snapshot.memory}` : prepared.systemPrompt;
     };
   }
   function joinOrStart(prepared, produce, options) {
-    const joined = inflight.join(prepared.key, options);
+    const joined = inflight.join(prepared.inflightKey, options);
     if (joined !== void 0) return joined;
-    const committed = cache.get(prepared.key);
+    const committed = prepared.readCache();
     if (committed !== void 0) return Promise.resolve(committed);
-    return inflight.start(prepared.key, produce, options);
+    return inflight.start(prepared.inflightKey, produce, options);
   }
   async function joinBounded(joined, timeoutMs, outer) {
     const controller = new AbortController();
@@ -49340,21 +49764,40 @@ ${snapshot.memory}` : prepared.systemPrompt;
         })
       }
     ];
+    let positional;
     const output = await runInTranslationSession(
       first,
       "display",
       (sessionSignal) => upstream.run(
-        () => completeStreamFirst(first.client, messages, () => void 0, { signal: sessionSignal }),
+        () => completeStreamFirst(first.client, messages, void 0, {
+          signal: sessionSignal,
+          buffered: true,
+          translationSource: {
+            texts: packTexts,
+            pair,
+            batch: {
+              messages: (i) => requestMessagesAtExecution(packPrepared[i]),
+              accept(rows, producers) {
+                positional = rows;
+                producers.forEach((producer, i) => {
+                  packPrepared[i].source.prefix = producer ? backupPrefix(producer) : "";
+                  packPrepared[i].source.nmt = producer?.protocol === "google-nmt";
+                });
+              }
+            }
+          }
+        }),
         { signal: sessionSignal, priority }
       ),
       signal
     );
-    const parsed = parseTranslationBatch(output, packTexts.length, nonce);
+    const parsed = positional ?? parseTranslationBatch(output, packTexts.length, nonce);
     if (parsed === null) return null;
     parsed.forEach((translated, offset) => {
       const prepared = packPrepared[offset];
       const source = packTexts[offset];
-      if (prepared !== void 0 && source !== void 0) {
+      if (prepared !== void 0 && source !== void 0 && typeof translated === "string") {
+        if (!positional) Object.assign(prepared.source, first.source);
         commitTranslation(prepared, source, translated, direction);
       }
     });
@@ -49378,10 +49821,10 @@ ${snapshot.memory}` : prepared.systemPrompt;
     async getCachedTranslation(text, direction, options) {
       const lookup = await prepareCacheLookup(text, direction, options?.contextKey);
       if ("trivial" in lookup) return lookup.trivial;
-      return cache.get(lookup.key);
+      return lookupTranslation(lookup.key, lookup.values);
     },
     async rememberPromptDisplay(fragments, options) {
-      const values = await deps.loadConfig();
+      const values = scopedSettings(await deps.loadConfig(), options?.contextKey);
       const scope = promptDisplayScope(values, options?.contextKey);
       const prose = fragments.filter((fragment) => !isSerializedAttachment(fragment.original));
       const variants = prose.length === fragments.length ? [fragments] : [fragments, prose];
@@ -49391,41 +49834,76 @@ ${snapshot.memory}` : prepared.systemPrompt;
         const parts = promptTranslationParts(original);
         if (parts === null) continue;
         const display = translated.slice(parts.prefix.length);
-        cache.set(promptDisplayKey(values, parts.body, scope), display);
+        const providers = /* @__PURE__ */ new Set();
+        for (const fragment of variant) {
+          const part = promptTranslationParts(fragment.original);
+          if (!part || fragment.original === fragment.translated) continue;
+          const rawKey = promptDisplayKey(values, part.body, scope).slice(PROMPT_DISPLAY_KEY_PREFIX.length);
+          const result = fragment.translated.slice(part.prefix.length);
+          if (cache.get(rawKey) === result) continue;
+          for (const endpoint of values.fallbackEndpoints ?? []) {
+            const prefix = backupPrefix(endpoint);
+            if (cache.get(prefix + rawKey) === result) providers.add(prefix);
+          }
+        }
+        const namespace = deps.allowFallback?.(options?.contextKey) ? "claude:" : "";
+        const write = (key) => {
+          if (providers.size) cache.set("routed:" + key, JSON.stringify({ providers: [...providers], display }));
+          else cache.set(namespace + key, display);
+        };
+        write(promptDisplayKey(values, parts.body, scope));
         if (scope !== void 0) {
-          cache.set(promptDisplayKey(values, parts.body), display);
+          write(promptDisplayKey(values, parts.body));
         }
       }
     },
     async restorePromptDisplay(text, options) {
-      const values = await deps.loadConfig();
+      const values = scopedSettings(await deps.loadConfig(), options?.contextKey);
       const scope = promptDisplayScope(values, options?.contextKey);
-      const own = cache.get(promptDisplayKey(values, text, scope));
+      const read = (key) => {
+        const saved = cache.get(claudePrefix(options?.contextKey) + key) ?? cache.get(key);
+        if (saved !== void 0 || !values.fallbackEndpoints?.length) return saved;
+        const raw = cache.get("routed:" + key);
+        if (!raw) return void 0;
+        try {
+          const { providers, display } = JSON.parse(raw);
+          const enabled = values.fallbackEndpoints.map(backupPrefix);
+          if (typeof display === "string" && Array.isArray(providers) && providers.every((p) => enabled.includes(p))) return display;
+        } catch {
+        }
+        return void 0;
+      };
+      const own = read(promptDisplayKey(values, text, scope));
       if (own !== void 0 || scope === void 0) return own;
-      return cache.get(promptDisplayKey(values, text));
+      return read(promptDisplayKey(values, text));
     },
     async translate(text, direction, options) {
       const prepared = await setup(text, direction, options?.contextKey);
       if ("trivial" in prepared) return prepared.trivial;
       if ("cached" in prepared) {
-        if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, text);
+        if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, text, claudePrefix(options?.contextKey));
         return prepared.cached;
       }
       const promptBackend = direction === "user-to-agent" && prepared.recordContext ? options?.promptBackend : void 0;
-      if (inflight.has(prepared.key)) {
-        const deadline = Date.now() + prepared.timeoutMs;
+      if (inflight.has(prepared.inflightKey)) {
+        const deadline = Date.now() + prepared.totalTimeoutMs;
+        const canRecover = direction === "user-to-agent" && options?.priority;
         const joined = await joinBounded(
-          (signal) => inflight.join(prepared.key, {
+          (signal) => inflight.join(prepared.inflightKey, {
             signal,
-            // A display job may have started HTTP before this prompt. Keep
-            // one shared result even if that request fails, without retrying HTTP.
-            recover: promptBackend && (() => completeProducer(prepared, text, direction, {
-              priority: true,
-              promptBackend,
-              recoveryDeadline: deadline
-            })({ signal }))
+            // A connection loss allows one shared unary pass. A spent route
+            // can only be rescued by the submitting session's hidden backend.
+            recover: canRecover ? ({ partial: partial2, transport, sharedSignal }) => {
+              const hidden = partial2 && transport ? void 0 : promptBackend;
+              if (!hidden && !transport) return void 0;
+              return completeProducer(prepared, text, direction, {
+                priority: true,
+                promptBackend: hidden,
+                recoveryDeadline: deadline
+              })({ signal: hidden ? signal : sharedSignal });
+            } : void 0
           }),
-          prepared.timeoutMs,
+          prepared.totalTimeoutMs,
           options?.signal
         );
         if (joined !== void 0) return joined;
@@ -49440,7 +49918,7 @@ ${snapshot.memory}` : prepared.systemPrompt;
       const prepared = await setup(text, direction, options?.contextKey);
       if ("trivial" in prepared) return prepared.trivial;
       if ("cached" in prepared) {
-        if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, text);
+        if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, text, claudePrefix(options?.contextKey));
         return prepared.cached;
       }
       return joinOrStart(prepared, streamProducer(prepared, text, direction, options?.priority === true), {
@@ -49479,20 +49957,20 @@ ${snapshot.memory}` : prepared.systemPrompt;
           continue;
         }
         if ("cached" in prepared) {
-          if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, source);
+          if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, source, claudePrefix(options?.contextKey));
           finish(index, prepared.cached);
           continue;
         }
-        const committed = cache.get(prepared.key);
+        const committed = prepared.readCache();
         if (committed !== void 0) {
           finish(index, committed);
           continue;
         }
         misses.set(index, prepared);
-        if (inflight.has(prepared.key) || freshKeys.has(prepared.key)) {
+        if (inflight.has(prepared.inflightKey) || freshKeys.has(prepared.inflightKey)) {
           followers.push(index);
         } else {
-          freshKeys.add(prepared.key);
+          freshKeys.add(prepared.inflightKey);
           fresh.push(index);
         }
       }
@@ -49513,7 +49991,8 @@ ${snapshot.memory}` : prepared.systemPrompt;
           const produce = streamProducer(prepared, texts[index] ?? "", direction, priority);
           track(
             index,
-            inflight.start(prepared.key, (context) => packLane(() => produce(context)), {
+            inflight.start(prepared.inflightKey, (context) => packLane(() => produce(context)), {
+              display: true,
               onProgress: progressFor(index),
               signal: signals?.[index]
             })
@@ -49539,22 +50018,23 @@ ${snapshot.memory}` : prepared.systemPrompt;
           track(
             index,
             inflight.start(
-              prepared.key,
+              prepared.inflightKey,
               async (context) => {
                 context.signal.addEventListener("abort", leavePack, { once: true });
                 const parsed = await packWork;
                 const translated = parsed?.[position];
+                if (translated instanceof Error) throw translated;
                 if (translated !== void 0) return translated;
                 return fallbackLane(() => streamProducer(prepared, source, direction, priority)(context));
               },
-              { onProgress: progressFor(index), signal: signals?.[index] }
+              { display: true, onProgress: progressFor(index), signal: signals?.[index] }
             )
           );
         });
       }
       for (const index of followers) {
         const prepared = misses.get(index);
-        const joined = inflight.join(prepared.key, {
+        const joined = inflight.join(prepared.inflightKey, {
           onProgress: progressFor(index),
           signal: signals?.[index]
         });
@@ -49571,10 +50051,10 @@ ${snapshot.memory}` : prepared.systemPrompt;
       }
       return results;
     },
-    restoreOriginalFragment(translatedFragment) {
+    restoreOriginalFragment(translatedFragment, contextKey) {
       const key = originalFragmentKey(translatedFragment);
       if (key === null) return void 0;
-      return cache.get(key);
+      return cache.get(claudePrefix(contextKey) + key) ?? cache.get(key);
     }
   };
 }
@@ -49603,6 +50083,14 @@ function cacheKey(input) {
     ...input.scopeKey !== void 0 ? { scope: input.scopeKey } : {},
     text: digest(input.text)
   });
+}
+function backupPrefix(endpoint) {
+  return "claude:backup:" + digest(JSON.stringify([endpoint.baseUrl, endpoint.model, endpoint.protocol])) + ":";
+}
+function routeDigest(values) {
+  const backups = values.fallbackEndpoints;
+  if (!backups?.length) return void 0;
+  return digest(JSON.stringify([values.primaryPosition ?? 0, backups.map(backupPrefix)]));
 }
 function digest(value) {
   return (0, import_node_crypto3.createHash)("sha256").update(value, "utf8").digest("hex");
@@ -50505,8 +50993,8 @@ function describeRunningTool(name, input) {
     };
   }
   if (trimmed === "ExitPlanMode") {
-    const plan = readString(input, "plan");
-    if (plan !== void 0) return { type: "plan", text: plan };
+    const plan2 = readString(input, "plan");
+    if (plan2 !== void 0) return { type: "plan", text: plan2 };
     return { type: "plain_text", label: trimmed, text: readInputJson(input) };
   }
   if (SHELL_NAMES.has(trimmed)) {
@@ -52703,7 +53191,13 @@ function createTranslateClaudeProvider(deps) {
   const forkClaudeSession = deps.forkSession ?? ((id2, options) => forkSession.forkSession(id2, options));
   const listeners = /* @__PURE__ */ new Set();
   const sessions = /* @__PURE__ */ new Map();
-  const translator = createTranslator({ ...deps, backendFactory: void 0 });
+  const translator = createTranslator({
+    ...deps,
+    backendFactory: void 0,
+    // Session-list titles are local to this provider and have no live agent ID.
+    originalNamespace: "claude:",
+    allowFallback: (id2) => id2 === void 0 || deps.allowFallback?.(id2) === true
+  });
   const unregisterForks = /* @__PURE__ */ new Map();
   const versionCache = /* @__PURE__ */ new Map();
   const context = {
@@ -53404,7 +53898,7 @@ async function replayHistory(session, history, context, signal) {
 async function buildReplayRestore(context, contextKey) {
   const lookupExact = (fragment) => {
     try {
-      return context.translator.restoreOriginalFragment(fragment);
+      return context.translator.restoreOriginalFragment(fragment, contextKey);
     } catch {
       return void 0;
     }
@@ -54563,7 +55057,7 @@ function requestPermission(session, toolName, input, toolOptions, context) {
   }
   return requestToolPermission(session, toolName, input, toolOptions, context);
 }
-function waitForPermissionResponse(session, permissionId, request, toolOptions, emit, question, plan = false) {
+function waitForPermissionResponse(session, permissionId, request, toolOptions, emit, question, plan2 = false) {
   if (session.closed || toolOptions.signal.aborted) {
     return Promise.resolve({ behavior: "deny", message: "Permission request expired" });
   }
@@ -54583,7 +55077,7 @@ function waitForPermissionResponse(session, permissionId, request, toolOptions, 
       resolve: resolve7,
       cleanup: () => toolOptions.signal.removeEventListener("abort", abort),
       ...question !== void 0 ? { question } : {},
-      ...plan ? { plan: true } : {}
+      ...plan2 ? { plan: true } : {}
     });
     toolOptions.signal.addEventListener("abort", abort, { once: true });
     emit({ type: "session.permission", sessionId: session.id, request });

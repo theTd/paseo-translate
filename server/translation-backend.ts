@@ -62,7 +62,7 @@ export async function completeWithHiddenBackend(
   }
 
   if (backend) {
-    // Reserve half the budget for HTTP when the hidden query stalls.
+    // Leave a full primary attempt and half a backup attempt under a 2x budget.
     const budget = Math.min(deadline - Date.now(), Math.ceil(timeoutMs / 2));
     try {
       return await attempt(budget, (signal) => backend.complete({ ...request, signal }));
@@ -71,5 +71,5 @@ export async function completeWithHiddenBackend(
       if (recovery || request.signal.aborted || isTranslationCanceled(error)) throw error;
     }
   }
-  return attempt(deadline - Date.now(), (signal) => request.client.complete(request.messages, { signal }));
+  return attempt(deadline - Date.now(), (signal) => request.client.complete(request.messages, { signal, deadline }));
 }

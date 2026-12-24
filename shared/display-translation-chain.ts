@@ -9,6 +9,7 @@ import {
   classifyTranslationError,
   displayStreamIdleTimeoutMs,
   retryDelayMs,
+  routeExhausted,
 } from "./translation-retry";
 
 /**
@@ -135,6 +136,7 @@ export async function runDisplayTranslationChain(
         if (attemptError instanceof ChainCancelled || callbacks.isCancelled()) {
           return { status: "cancelled" };
         }
+        if (routeExhausted(attemptError)) return { status: "failed", error: attemptError };
         lastError = attemptError;
         const kind = classifyTranslationError(attemptError);
         if (kind === "fatal" || attempt >= DISPLAY_STREAM_MAX_ATTEMPTS) break;
@@ -158,6 +160,7 @@ export async function runDisplayTranslationChain(
           if (fallbackError instanceof ChainCancelled || callbacks.isCancelled()) {
             return { status: "cancelled" };
           }
+          if (routeExhausted(fallbackError)) return { status: "failed", error: fallbackError };
           lastError = fallbackError;
           const kind = classifyTranslationError(fallbackError);
           if (attempt >= DISPLAY_UNARY_MAX_ATTEMPTS || kind === "fatal") break;

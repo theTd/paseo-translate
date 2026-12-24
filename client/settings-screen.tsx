@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
-import { Text, TextInput } from "react-native";
+import { Pressable, Text, TextInput, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useRpc, useSettings, type PluginSurfaceProps, type SettingsState } from "@getpaseo/plugin/client";
 import {
@@ -13,6 +13,9 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import {
   BUILT_IN_TRANSLATION_PROMPT_TEMPLATE,
+  GOOGLE_NMT_URL,
+  isNmtPair,
+  MAX_FALLBACK_ENDPOINTS,
   resolveTranslationSystemPrompt,
   translateProvidersRpc,
   translateSettings,
@@ -27,13 +30,19 @@ import {
 
 type ReadySettings = Extract<SettingsState<typeof translateSettings.schema>, { status: "ready" }>;
 
+import { loadOrder, moveRow, saveOrder, type FallbackDraft, type FallbackEndpoint } from "./endpoint-order";
+
 interface Draft {
   revision: string;
   endpointBaseUrl: string;
   endpointApiKey: string;
+  endpointKeyVersion: number;
   endpointModel: string;
   endpointProtocol: TranslateSettingsValues["endpointProtocol"];
   endpointFastMode: boolean;
+  // A single null marks the original endpoint, whose fields are edited above.
+  // Move whole rows so uncontrolled credential inputs follow their endpoint.
+  endpointOrder: (FallbackDraft | null)[];
   reasoningEffort: TranslateSettingsValues["translationReasoningEffort"];
   systemPrompt: string;
   domainContext: string;
@@ -60,13 +69,16 @@ interface Draft {
 
 function draftFrom(settings: ReadySettings): Draft {
   const values = settings.values;
+  const endpointOrder = loadOrder(values);
   return {
     revision: settings.revision,
     endpointBaseUrl: values.endpointBaseUrl,
     endpointApiKey: values.endpointApiKey,
+    endpointKeyVersion: 0,
     endpointModel: values.endpointModel,
     endpointProtocol: values.endpointProtocol,
     endpointFastMode: values.endpointFastMode ?? false,
+    endpointOrder,
     reasoningEffort: values.translationReasoningEffort,
     systemPrompt: values.translationSystemPrompt,
     domainContext: values.translationDomainContext,
@@ -157,13 +169,58 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
   readyRef.current = ready;
   const active = draft ?? (ready === null ? null : draftFrom(ready));
 
-  const patch = useCallback((changes: Partial<Draft>) => {
+  const patch = useCallback((changes: Partial<Draft> | ((draft: Draft) => Partial<Draft>)) => {
     setDraftError(null);
     setDraft((current) => {
       const base = current ?? (readyRef.current === null ? null : draftFrom(readyRef.current));
-      return base === null ? null : { ...base, ...changes };
+      return base === null ? null : { ...base, ...(typeof changes === "function" ? changes(base) : changes) };
     });
   }, []);
+
+  function addFallback() {
+    patch(({ endpointOrder }) => ({
+      endpointOrder: [
+        ...endpointOrder,
+        {
+          rowId: Math.max(...endpointOrder.map((entry) => entry?.rowId ?? -1)) + 1,
+          keyVersion: 0, baseUrl: "", apiKey: "", model: "", protocol: "chat-completions",
+        },
+      ],
+    }));
+  }
+
+  function editFallback(row: FallbackDraft, changes: Partial<FallbackEndpoint>) {
+    patch(({ endpointOrder }) => ({
+      endpointOrder: endpointOrder.map((entry) => {
+        if (entry?.rowId !== row.rowId) return entry;
+        // Ignore delayed input events after switching services or replacing the key field.
+        const wasNmt = entry.protocol === "google-nmt";
+        if (wasNmt !== (row.protocol === "google-nmt")) return entry;
+        if (changes.apiKey !== undefined && row.keyVersion !== entry.keyVersion) return entry;
+        const next = { ...entry, ...changes };
+        const isNmt = next.protocol === "google-nmt";
+        if (wasNmt !== isNmt) {
+          next.baseUrl = isNmt ? GOOGLE_NMT_URL : "";
+          next.model = isNmt ? "nmt" : "";
+        }
+        if (wasNmt !== isNmt || next.baseUrl !== entry.baseUrl) {
+          next.apiKey = "";
+          next.keyVersion++;
+        }
+        return next;
+      }),
+    }));
+  }
+
+  function removeFallback(rowId: number) {
+    patch(({ endpointOrder }) => ({
+      endpointOrder: endpointOrder.filter((entry) => entry?.rowId !== rowId),
+    }));
+  }
+
+  function moveEndpoint(rowId: number | undefined, offset: -1 | 1) {
+    patch(({ endpointOrder }) => ({ endpointOrder: moveRow(endpointOrder, rowId, offset) }));
+  }
 
   const pickProvider = useCallback(
     (id: string) => {
@@ -186,10 +243,15 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
   );
 
   const changeBaseUrl = useCallback(
-    (endpointBaseUrl: string) => patch({ endpointBaseUrl }),
+    (endpointBaseUrl: string) => patch((current) => current.endpointBaseUrl === endpointBaseUrl
+      ? {} : { endpointBaseUrl, endpointApiKey: "", endpointKeyVersion: current.endpointKeyVersion + 1 }),
     [patch],
   );
-  const changeApiKey = useCallback((endpointApiKey: string) => patch({ endpointApiKey }), [patch]);
+  const changeApiKey = useCallback(
+    (endpointApiKey: string) => patch((current) =>
+      current.endpointKeyVersion === active?.endpointKeyVersion ? { endpointApiKey } : {}),
+    [active?.endpointKeyVersion, patch],
+  );
   const changeModel = useCallback((endpointModel: string) => patch({ endpointModel }), [patch]);
   const changeEndpointProtocol = useCallback(
     (endpointProtocol: Draft["endpointProtocol"]) => patch({ endpointProtocol }),
@@ -332,6 +394,16 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
       .trim()
       .split(/\s+/)
       .filter((part) => part.length > 0);
+    const { fallbackEndpoints, primaryPosition } = saveOrder(active.endpointOrder);
+    if (fallbackEndpoints.some((entry) => entry.protocol === "google-nmt" &&
+      (!entry.apiKey.trim() || !isNmtPair(active.userLanguage, active.agentLanguage)))) {
+      setDraftError(t("invalidNmt"));
+      return;
+    }
+    if (!translateSettings.schema.shape.fallbackEndpoints.safeParse(fallbackEndpoints).success) {
+      setDraftError(t("invalidFallback"));
+      return;
+    }
     const saved = await ready.save(
       {
         endpointBaseUrl: active.endpointBaseUrl,
@@ -339,6 +411,8 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
         endpointModel: active.endpointModel,
         endpointProtocol: active.endpointProtocol,
         endpointFastMode: active.endpointFastMode,
+        fallbackEndpoints,
+        primaryPosition,
         translationReasoningEffort: active.reasoningEffort,
         // An unedited copy of the seeded built-in template resolves to the
         // same prompt, but saved verbatim it would stop following built-in
@@ -412,10 +486,35 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
     );
   }
 
-  // Uncontrolled SettingsInputs re-read initialValue only on mount. The key
-  // changes exclusively when a discard or save resets the displayed values,
-  // so typing never remounts the focused input.
+  // SettingsInput only reads initialValue on mount. Reset the whole form after
+  // saving/discarding, and just the key field when its destination changes.
   const formKey = String(formResetCount);
+  const protocolOptions = [
+    { label: t("protocolResponses"), value: "responses" as const },
+    { label: t("protocolChatCompletions"), value: "chat-completions" as const },
+  ];
+  const fallbackProtocols = [
+    ...protocolOptions,
+    { label: "Google Cloud Translation (NMT)", value: "google-nmt" as const },
+  ];
+  const fallbackAction = (label: string, onPress: () => void) => (
+    <Pressable accessibilityRole="button" disabled={settings.saving} onPress={onPress}>
+      <Text style={{ color: theme.colors.foreground, paddingVertical: 8 }}>{label}</Text>
+    </Pressable>
+  );
+  const priorityRow = (row: FallbackDraft | null, index: number) => (
+    <SettingsRow
+      label={t("fallbackNumber", { n: index + 1 })}
+      hint={row === null ? t("originalEndpoint", { model: active.endpointModel }) : undefined}
+    >
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16 }}>
+        {index > 0 && fallbackAction(t("moveUp"), () => moveEndpoint(row?.rowId, -1))}
+        {index + 1 < active.endpointOrder.length &&
+          fallbackAction(t("moveDown"), () => moveEndpoint(row?.rowId, 1))}
+        {row !== null && fallbackAction(t("removeFallback"), () => removeFallback(row.rowId))}
+      </View>
+    </SettingsRow>
+  );
   const customPromptVisible = customPromptOpen || active.systemPrompt.trim().length > 0;
   // Live preview of exactly what the model receives for replies, from the
   // draft (unsaved edits included) and the shared resolver the server uses.
@@ -459,7 +558,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
       </SettingsSection>
 
       <SettingsSection title={t("sectionEndpoint")}>
-        <SettingsCard key={`endpoint-${formKey}`}>
+        <SettingsCard key={`endpoint-${formKey}-${active.revision}`}>
           <SettingsInput
             label={t("endpointUrl")}
             hint={t("endpointUrlHint")}
@@ -468,6 +567,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
             disabled={settings.saving}
           />
           <SettingsInput
+            key={active.endpointKeyVersion}
             label={t("apiKey")}
             hint={t("apiKeyHint")}
             initialValue={active.endpointApiKey}
@@ -485,10 +585,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
             label={t("endpointProtocol")}
             hint={t("endpointProtocolHint")}
             value={active.endpointProtocol}
-            options={[
-              { label: t("protocolResponses"), value: "responses" as const },
-              { label: t("protocolChatCompletions"), value: "chat-completions" as const },
-            ]}
+            options={protocolOptions}
             disabled={settings.saving}
             onValueChange={changeEndpointProtocol}
           />
@@ -522,6 +619,61 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
             disabled={settings.saving}
           />
         </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection
+        title={t("claudeFallbacks")}
+        info={<Text style={mutedStyle}>{t("claudeFallbacksHint")}</Text>}
+      >
+        {active.endpointOrder.length > 1 && active.endpointOrder.map((row, index) => row === null ? (
+          <SettingsCard key="original">{priorityRow(row, index)}</SettingsCard>
+        ) : (
+          <SettingsCard key={`fallback-${formKey}-${active.revision}-${row.rowId}`}>
+            {priorityRow(row, index)}
+            <SettingsSelect
+              label={t("endpointProtocol")}
+              value={row.protocol}
+              options={fallbackProtocols}
+              hint={row.protocol === "google-nmt" ? t("nmtHint") : undefined}
+              disabled={settings.saving}
+              onValueChange={(protocol) => editFallback(row, { protocol })}
+            />
+            {row.protocol !== "google-nmt" && (
+              <SettingsInput
+                label={t("endpointUrl")}
+                initialValue={row.baseUrl}
+                onChangeText={(baseUrl) => editFallback(row, { baseUrl })}
+                disabled={settings.saving}
+              />
+            )}
+            <SettingsInput
+              key={row.keyVersion}
+              label={t("apiKey")}
+              initialValue={row.apiKey}
+              onChangeText={(apiKey) => editFallback(row, { apiKey })}
+              disabled={settings.saving}
+              secureTextEntry
+            />
+            {row.protocol !== "google-nmt" && (
+              <SettingsInput
+                label={t("model")}
+                initialValue={row.model}
+                onChangeText={(model) => editFallback(row, { model })}
+                disabled={settings.saving}
+              />
+            )}
+          </SettingsCard>
+        ))}
+        {active.endpointOrder.length - 1 < MAX_FALLBACK_ENDPOINTS && (
+          <SettingsCard>
+            <SettingsAction
+              label={t("sectionEndpoint")}
+              actionLabel={t("addFallback")}
+              disabled={settings.saving}
+              onPress={addFallback}
+            />
+          </SettingsCard>
+        )}
       </SettingsSection>
 
       <SettingsSection title={t("sectionScope")} info={sectionInfo}>

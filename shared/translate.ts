@@ -101,6 +101,40 @@ export const TRANSLATION_CACHE_CHAR_CAPACITY = 40_000_000;
 export const translateDirectionSchema = z.enum(["user-to-agent", "agent-to-user"]);
 export type TranslateDirection = z.output<typeof translateDirectionSchema>;
 
+export const MAX_FALLBACK_ENDPOINTS = 4;
+
+export const GOOGLE_NMT_URL = "https://translation.googleapis.com/language/translate/v2";
+
+export function nmtLanguage(input: string): "en" | "zh-CN" | undefined {
+  const name = input.trim().toLowerCase().replace(/_/g, "-");
+  if (/^(en|en-us|en-gb|english|英文|英语)$/.test(name)) return "en";
+  if (/^(zh|zh-cn|zh-hans|zh-hans-cn|chinese|simplified chinese|中文|简体中文)$/.test(name)) return "zh-CN";
+  return undefined;
+}
+
+export function isNmtPair(source: string, target: string): boolean {
+  const from = nmtLanguage(source);
+  const to = nmtLanguage(target);
+  return !!from && !!to && from !== to;
+}
+
+const fallbackEndpoint = z.object({
+  baseUrl: z.string().trim().url().refine((raw) => {
+    try {
+      const url = new URL(raw);
+      const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+      return !url.username && !url.password && !/[?#]/.test(raw) &&
+        (url.protocol === "https:" || (local && url.protocol === "http:"));
+    } catch {
+      return false;
+    }
+  }),
+  apiKey: z.string().trim(),
+  model: z.string().trim().min(1),
+  protocol: z.enum(["responses", "chat-completions", "google-nmt"]),
+}).refine(e => e.protocol !== "google-nmt" ||
+  (e.model === "nmt" && e.baseUrl === GOOGLE_NMT_URL && !!e.apiKey));
+
 /**
  * Settings live on the host and survive plugin reloads. Every field has a
  * default so a fresh install parses as `ready` and the settings form opens;
@@ -126,6 +160,8 @@ export const translateSettings = defineSettings({
     endpointProtocol: z.enum(["responses", "chat-completions"]).default("responses"),
     /** Opt in to Fast processing. Unset leaves the endpoint's default tier intact. */
     endpointFastMode: z.boolean().optional(),
+    primaryPosition: z.number().int().min(0).max(MAX_FALLBACK_ENDPOINTS).optional(),
+    fallbackEndpoints: z.array(fallbackEndpoint).max(MAX_FALLBACK_ENDPOINTS).optional(),
     /**
      * Reasoning effort sent with each translation request (OpenAI-compatible).
      * "default" omits the parameter; "none" sends reasoning_effort "none" to

@@ -760,6 +760,7 @@ describe("notification preview shares the reply translation", () => {
               controller.enqueue(encoder.encode(sse(head)));
               await release.promise;
               controller.enqueue(encoder.encode(sse(tail)));
+              controller.enqueue(encoder.encode("data: [DONE]\n\n"));
               controller.close();
             },
           }) as unknown as ConstructorParameters<typeof Response>[0],
@@ -791,6 +792,7 @@ describe("notification preview shares the reply translation", () => {
           start(controller) {
             controller.enqueue(encoder.encode(sse("# ")));
             controller.enqueue(encoder.encode(sse(`Title\n\n${"甲".repeat(300)}`)));
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
             controller.close();
           },
         }) as unknown as ConstructorParameters<typeof Response>[0],

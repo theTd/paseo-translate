@@ -1,4 +1,4 @@
-import { isTranslationCanceled, LlmRequestCanceledError } from "./llm-client";
+import { isTransportFailure, LlmRequestCanceledError } from "./llm-client";
 import { createStepTracer } from "./memory-probe";
 
 const step = createStepTracer();
@@ -25,7 +25,11 @@ const step = createStepTracer();
  */
 export interface InflightWaitOptions {
   /** A live prompt can rescue a display request that failed first. */
-  recover?: () => Promise<string>;
+  recover?: (failure: {
+    partial: boolean;
+    transport: boolean;
+    sharedSignal: AbortSignal;
+  }) => Promise<string> | undefined;
   /** Only display producers accept a recovery from a later caller. */
   display?: boolean;
   /** Full accumulated text so far: replayed on join, then on every update. */
@@ -68,7 +72,7 @@ export type TranslationInflightStats = {
 };
 
 interface InflightEntry {
-  recoveries?: Set<() => Promise<string>>;
+  recoveries?: Set<NonNullable<InflightWaitOptions["recover"]>>;
   partial: string;
   listeners: Set<(text: string) => void>;
   done: Promise<string>;
@@ -167,9 +171,17 @@ export function createTranslationInflightRegistry(): TranslationInflightRegistry
             done();
           },
         }))().catch((error) => {
-        const recover = entry.recoveries?.values().next().value;
-        if (!recover || controller.signal.aborted || isTranslationCanceled(error)) throw error;
-        return recover();
+        // Only a live submitting prompt can recover an unavailable display
+        // request. Names also work across the bundled and host module copies.
+        if (controller.signal.aborted || !(error instanceof Error)) throw error;
+        const transport = isTransportFailure(error) || error.name === "TranslationStreamInterrupted";
+        if (!transport && error.name !== "EndpointUnavailable" && error.name !== "TranslationRouteExhausted") throw error;
+        for (const recover of entry.recoveries ?? []) {
+          const result = recover({ partial: entry.partial.length > 0, transport, sharedSignal: controller.signal });
+          // No new deltas. The final unary result replaces the display text.
+          if (result) return result;
+        }
+        throw error;
       }).finally(() => {
         if (entries.get(key) === entry) entries.delete(key);
       });

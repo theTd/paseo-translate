@@ -282,19 +282,205 @@ describe("fail-closed prompt path joining a display translation", () => {
   it("keeps its own timeout as the hard bound", async () => {
     const calls: HeldCall[] = [];
     const never = new Promise<void>(() => undefined);
-    const deps = sharedDeps(
-      heldFetch(calls, never, (text) => text),
-      settingsValues({ translationTimeoutMs: 200 }),
-    );
-    const translator = createTranslator(deps);
+    const deps = sharedDeps(heldFetch(calls, never, (text) => text));
+    // Keep the display alive past the prompt deadline. A stream timeout
+    // should not race this test or need a redundant unary retry.
+    const translator = createTranslator({ ...deps, loadConfig: async () => settingsValues({ translationTimeoutMs: 200 }) });
     const manager = createTranslateStreamManager(deps, { coalesceDelayMs: 0 });
-    await manager.start({ text: "Hallo", direction: "user-to-agent", sessionKey: "a" });
+    const { jobId } = await manager.start({ text: "Hallo", direction: "user-to-agent", sessionKey: "a" });
     await until(() => calls.length === 1);
     const startedAt = Date.now();
     await expect(translator.translate("Hallo", "user-to-agent", { contextKey: "a" })).rejects.toThrow(
       "waiting for a running translation",
     );
     expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.signal?.aborted).toBe(false);
+    manager.cancel({ jobId });
     manager.dispose();
+  });
+});
+
+describe("a live prompt joining interrupted display output", () => {
+  it.each([false, true])("replaces partial output once using a fresh unary answer (backup: %s)", async (withBackup) => {
+    const gate = deferred();
+    const fetchFn = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
+      const body = new ReadableStream({
+        async start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'));
+          await gate.promise;
+          controller.error(new TypeError("connection reset"));
+        },
+      });
+      return new Response(body as unknown as ConstructorParameters<typeof Response>[0], {
+        headers: { "content-type": "text/event-stream" },
+      });
+    }).mockResolvedValueOnce(Response.json({ choices: [{ message: { content: "fresh answer" } }] }));
+    const deps = sharedDeps(fetchFn, settingsValues({
+      fallbackEndpoints: withBackup
+        ? [{ baseUrl: "https://backup.example", model: "b", apiKey: "", protocol: "chat-completions" }]
+        : [],
+    }));
+    // A Codex-like caller has no Claude route predicate at all.
+    if (withBackup) deps.allowFallback = () => true;
+    const join = vi.spyOn(deps.inflight!, "join");
+    const translator = createTranslator(deps);
+    const text = "Bitte repariere die Tests";
+    const opts = { contextKey: "agent" };
+    const partials: string[] = [];
+    const display = translator.translateStream(text, "user-to-agent", (delta) => partials.push(delta), opts);
+    await until(() => partials.length === 1);
+    const prompt = translator.translate(text, "user-to-agent", { ...opts, priority: true });
+    await until(() => join.mock.calls.some(([, options]) => Boolean(options?.recover)));
+    gate.resolve();
+    await expect(Promise.all([display, prompt])).resolves.toEqual(["fresh answer", "fresh answer"]);
+    expect(partials).toEqual(["partial"]);
+    expect(fetchFn.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).stream)).toEqual([true, false]);
+    await expect(translator.getCachedTranslation(text, "user-to-agent", opts)).resolves.toBe("fresh answer");
+    expect(deps.inflight!.stats().entries).toBe(0);
+  });
+
+  it("drops the repair attempt when the submitting prompt leaves before the stream breaks", async () => {
+    const registry = createTranslationInflightRegistry();
+    const gate = deferred();
+    const display = registry.start("key", async ({ progress }) => {
+      progress("partial");
+      await gate.promise;
+      throw Object.assign(new Error("connection lost"), { name: "TranslationStreamInterrupted" });
+    }, { display: true });
+    const stop = new AbortController();
+    const recover = vi.fn(async () => "unexpected");
+    const prompt = registry.join("key", { recover, signal: stop.signal })!;
+    stop.abort();
+    await expect(prompt).rejects.toThrow("canceled");
+    gate.resolve();
+    await expect(display).rejects.toThrow("connection lost");
+    expect(recover).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    new Error("Translation endpoints unavailable (HTTP 503)"),
+    new Error("Translation endpoint returned HTTP 401"),
+    new Error("Translation endpoint stream exceeded 100 bytes"),
+    Object.assign(new Error("canceled"), { name: "LlmRequestCanceledError" }),
+  ])("does not replay a non-recoverable failure: %s", async (error) => {
+    const registry = createTranslationInflightRegistry();
+    const gate = deferred();
+    const display = registry.start("key", async ({ progress }) => {
+      progress("partial");
+      await gate.promise;
+      throw error;
+    }, { display: true });
+    const recover = vi.fn(async () => "unexpected");
+    const prompt = registry.join("key", { recover })!;
+    gate.resolve();
+    await expect(Promise.all([display, prompt])).rejects.toBe(error);
+    expect(recover).not.toHaveBeenCalled();
+  });
+});
+
+describe("display and prompt recovery lifetimes", () => {
+  const text = "Bitte repariere die Tests";
+  const backup = { baseUrl: "https://backup.example", model: "mt", apiKey: "", protocol: "chat-completions" as const };
+
+  async function joinDisplay(deps: TranslatorDeps, promptBackend?: TranslationBackend) {
+    const manager = createTranslateStreamManager(deps, { coalesceDelayMs: 0 });
+    const join = vi.spyOn(deps.inflight!, "join");
+    const stop = new AbortController();
+    const { jobId } = await manager.start({ text, direction: "user-to-agent", sessionKey: "agent" });
+    await until(() => deps.inflight!.stats().entries === 1);
+    const prompt = createTranslator(deps).translate(text, "user-to-agent", {
+      contextKey: "agent", priority: true, signal: stop.signal, promptBackend,
+    });
+    await until(() => join.mock.calls.some(([, options]) => Boolean(options?.recover)));
+    return { manager, jobId, stop, prompt };
+  }
+
+  it("keeps a Codex prompt's unary recovery alive for display after the prompt is canceled", async () => {
+    const gate = deferred();
+    const answer = deferred();
+    const calls: HeldCall[] = [];
+    const fetchFn = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
+      await gate.promise;
+      throw new TypeError("connection lost before output");
+    }).mockImplementation(heldFetch(calls, answer.promise, () => "recovered"));
+    const { manager, jobId, prompt, stop } = await joinDisplay(sharedDeps(fetchFn));
+    try {
+      gate.resolve();
+      await until(() => calls.length === 1);
+      stop.abort();
+      await expect(prompt).rejects.toThrow("canceled");
+      expect(calls[0]?.signal?.aborted).toBe(false);
+      expect(calls[0]?.stream).toBe(false);
+      answer.resolve();
+      await expect(pollUntilDone(manager, jobId)).resolves.toBe("recovered");
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    } finally { answer.resolve(); manager.dispose(); }
+  });
+
+  it.each([401, 402, 413, 429, 503])("does not retry HTTP %i without a backup", async status => {
+    const gate = deferred();
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () => {
+      await gate.promise;
+      return new Response("", { status });
+    });
+    const { manager, jobId, prompt } = await joinDisplay(sharedDeps(fetchFn));
+    try {
+      gate.resolve();
+      await expect(prompt).rejects.toThrow(`HTTP ${status}`);
+      await expect(pollUntilDone(manager, jobId)).rejects.toThrow(`HTTP ${status}`);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    } finally { manager.dispose(); }
+  });
+
+  it("terminates a live reply job when its shared backend is canceled", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const deps = sharedDeps(fetchFn, settingsValues({ translationContextEnabled: true }));
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const canceled = async () => { throw Object.assign(new Error("canceled"), { name: "LlmRequestCanceledError" }); };
+    deps.backendFactory = { create: () => ({ kind: "codex", complete: canceled, stream: canceled, close: async () => {} }) };
+    const manager = createTranslateStreamManager(deps, { coalesceDelayMs: 0 });
+    try {
+      const { jobId } = await manager.start({ text: "Done.", direction: "agent-to-user", sessionKey: "agent" });
+      await expect(pollUntilDone(manager, jobId)).rejects.toThrow("canceled");
+      await expect(manager.poll({ jobId })).rejects.toThrow("Unknown translation job");
+      expect(fetchFn).not.toHaveBeenCalled();
+    } finally { manager.dispose(); }
+  });
+
+  it.each(["disabled", "success", "stop", "close"])("recovers an exhausted route only via opt-in hidden Claude (%s)", async mode => {
+    const gate = deferred();
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () => {
+      await gate.promise;
+      return new Response("", { status: 429 });
+    });
+    const deps = sharedDeps(fetchFn, settingsValues({ fallbackEndpoints: [backup], translationContextEnabled: true }));
+    deps.allowFallback = () => true;
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const lifetime = new AbortController();
+    const hidden = vi.fn(async () => mode === "success" ? "answer" : new Promise<string>(() => {}));
+    const backend: TranslationBackend = {
+      kind: "claude", closedSignal: lifetime.signal, complete: hidden, stream: hidden, close: async () => lifetime.abort(),
+    };
+    const { manager, jobId, prompt, stop } = await joinDisplay(deps, mode === "disabled" ? undefined : backend);
+    try {
+      gate.resolve();
+      if (mode === "disabled") {
+        await expect(prompt).rejects.toThrow("Translation endpoints unavailable");
+        await expect(pollUntilDone(manager, jobId)).rejects.toThrow("Translation endpoints unavailable");
+      } else if (mode === "success") {
+        await expect(prompt).resolves.toBe("answer");
+        await expect(pollUntilDone(manager, jobId)).resolves.toBe("answer");
+      } else {
+        await until(() => hidden.mock.calls.length === 1);
+        if (mode === "stop") stop.abort();
+        else await backend.close();
+        await expect(prompt).rejects.toThrow("canceled");
+        await expect(pollUntilDone(manager, jobId)).rejects.toThrow("canceled");
+        await expect(manager.poll({ jobId })).rejects.toThrow("Unknown translation job");
+      }
+      expect(hidden).toHaveBeenCalledTimes(mode === "disabled" ? 0 : 1);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    } finally { manager.dispose(); }
   });
 });

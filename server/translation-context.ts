@@ -1,4 +1,5 @@
-import { completeStreamFirst, createLlmClient, type ChatMessage } from "./llm-client";
+import { createTranslationClient } from "./translation-fallback";
+import { completeStreamFirst, type ChatMessage } from "./llm-client";
 import { createStepTracer } from "./memory-probe";
 
 /**
@@ -31,6 +32,7 @@ export interface TranslationContextSnapshot {
 export interface TranslationContextManagerDeps {
   loadConfig(): Promise<TranslateSettingsValues>;
   fetchFn?: typeof fetch;
+  allowFallback?: (key: string) => boolean;
   /**
    * Persistence for compacted terminology memories (keyed by scope), so a
    * daemon restart keeps the established conventions. The translation cache
@@ -51,6 +53,7 @@ export interface TranslationContextManagerDeps {
 }
 
 interface ScopeState {
+  claudeScope?: boolean;
   memory: string;
   turns: Record<TranslateDirection, TranslationTurn[]>;
   /** Sum of kept turn text lengths across both directions. */
@@ -193,8 +196,11 @@ export function createTranslationContextManager(deps: TranslationContextManagerD
   async function compact(scopeKey: string, state: ScopeState, values: TranslateSettingsValues) {
     state.compacting = true;
     try {
-      const client = createLlmClient(
+      // NMT translates source text only. Never send it compaction instructions.
+      const backups = state.claudeScope ? values.fallbackEndpoints?.filter(e => e.protocol !== "google-nmt") : undefined;
+      const client = createTranslationClient(
         {
+          allowLegacyEof: !backups?.length,
           baseUrl: values.endpointBaseUrl,
           apiKey: values.endpointApiKey,
           model: values.endpointModel,
@@ -206,14 +212,19 @@ export function createTranslationContextManager(deps: TranslationContextManagerD
             ? { promptCacheKey: deps.promptCacheKeys.resolve(scopeKey).key }
             : {}),
         },
-        { fetchFn: deps.fetchFn },
+        backups,
+        {
+          fetchFn: deps.fetchFn,
+          primaryPosition: values.fallbackEndpoints?.slice(0, values.primaryPosition ?? 0)
+            .filter(e => e.protocol !== "google-nmt").length,
+        },
       );
       // Revision captured before the endpoint await: a record() landing
       // mid-compaction produced a turn the distilled memory never saw, so the
       // scope must stay dirty and re-arm the idle policy instead of going
       // clean with a stale memory.
       const revision = nextSequence;
-      const memory = await completeStreamFirst(client, buildCompactionMessages(state, values));
+      const memory = await completeStreamFirst(client, buildCompactionMessages(state, values), undefined, { buffered: true });
       const trimmed = memory.trim();
       if (trimmed.length === 0) return;
       state.memory = trimmed.slice(0, CONTEXT_MEMORY_LIMIT);
@@ -309,6 +320,9 @@ export function createTranslationContextManager(deps: TranslationContextManagerD
       nextSequence += 1;
       state.turns[direction].push(turn);
       state.chars += user.length + assistant.length;
+      // A later close or history-cache eviction must not change the owner
+      // of a pending compaction. Credentials are always loaded at execution.
+      state.claudeScope = deps.allowFallback?.(scopeKey);
       state.dirty = true;
       state.lastActivityAt = now();
     },

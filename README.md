@@ -187,6 +187,34 @@ Then open the plugin's **Translate** settings screen in the app and configure:
 - **Endpoint protocol** — **Responses** (`/v1/responses`, the default; the
   current OpenAI API) or **Chat Completions** (`/v1/chat/completions`, the
   lowest common denominator). Switch if your gateway has no Responses route
+- **Claude Code translation order** — add up to four services to the original
+  endpoint. Use **Move up** or **Move down** to choose which to try first, then
+  save. For example, move Google NMT above OpenAI to use it first. The order
+  affects new requests. Cached text is reused until the producing endpoint
+  is removed. Without additional services the original endpoint runs alone.
+  For English and Simplified Chinese, choose **Google Cloud Translation (NMT)**
+  and supply a Cloud Translation Basic API key. This sends plain text to Google's
+  fixed v2 endpoint, without the conversation, glossary or translation prompt.
+  It preserves line breaks and protects common Markdown and code spans. It is
+  not a full Markdown parser. A missing or duplicated placeholder fails the
+  translation. NMT does not summarize context or add turns to translation history.
+  Other backups need their own base URL, model, protocol and credentials. For example,
+  choose Chat Completions for Gemini's OpenAI-compatible base URL
+  `https://generativelanguage.googleapis.com/v1beta/openai`. Use HTTPS except on
+  loopback. Keys are stored in the host's plugin settings like the primary key.
+  Enabling this can send the text, translation instructions and context to
+  another service and may incur charges.
+  On billing/quota errors, HTTP 408/429/5xx or connection failures, the plugin
+  tries the next service in order. The first service gets its normal timeout. When
+  backups are configured, the total budget is twice that timeout for a completion
+  or the first visible text, including any hidden attempt. The display-only
+  unary RPC stops at 25 seconds even if that leaves no time for a backup.
+  An active stream uses an idle timeout. Cancellation and first-service authentication
+  failures stop the chain. A partial stream is never spliced or cached. A waiting
+  prompt may request a complete replacement once within its remaining time.
+  Reordering backups preserves cached translations. Removing a backup stops
+  reuse of its endpoint-specific translations. The policy covers prompts,
+  display, notifications and context compaction for confirmed Claude sessions.
 - **API Fast** (`endpointFastMode`) is off by default. Enable it for OpenAI or
   compatible endpoints that support `service_tier: "fast"`. The plugin sends
   that field on Responses and Chat Completions requests when enabled.
