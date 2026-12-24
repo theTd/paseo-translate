@@ -25,7 +25,7 @@ import type { TranslationContextManager } from "./translation-context";
 import { createStepTracer } from "./memory-probe";
 import type { PromptCacheKeyManager } from "./prompt-cache-key";
 import type { TranslationSessionManager } from "./translation-session";
-import type { TranslationBackend, TranslationBackendFactory } from "./translation-backend";
+import { completeWithHiddenBackend, type TranslationBackend, type TranslationBackendFactory } from "./translation-backend";
 import {
   TRANSLATION_TEXT_LIMIT,
   displayTranslationDirectionEnabled,
@@ -111,6 +111,8 @@ export interface TranslatorDeps {
 
 /** Per-call options for translate/translateStream. */
 export interface TranslateCallOptions {
+  /** Session-owned backend for contextual, non-streaming calls only. */
+  promptBackend?: TranslationBackend;
   /**
    * Agent session the text belongs to. With translationContextEnabled, the
    * request is conditioned on that session's transcript and the result is
@@ -637,8 +639,9 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     prepared: PreparedMiss,
     source: string,
     direction: TranslateDirection,
-    priority = false,
-  ): (context: InflightProducerContext) => Promise<string> {
+    route: { priority?: boolean; promptBackend?: TranslationBackend; recoveryDeadline?: number },
+  ): (context: Pick<InflightProducerContext, "signal">) => Promise<string> {
+    const { priority, promptBackend, recoveryDeadline } = route;
     return async ({ signal }) => {
       const done = step.start("endpoint.complete", `chars=${prepared.requestContent.length}`);
       const translated = await runInTranslationSession(
@@ -646,12 +649,16 @@ export function createTranslator(deps: TranslatorDeps): Translator {
         "prompt",
         (sessionSignal) => upstream.run(
           async () => {
-            const backend = await backendFor(prepared.recordContext?.scopeKey);
             const request = {
               client: prepared.client,
               messages: requestMessagesAtExecution(prepared),
               signal: sessionSignal,
             };
+            if (prepared.recordContext && promptBackend) {
+              return completeWithHiddenBackend(promptBackend, request, prepared.timeoutMs,
+                recoveryDeadline ?? Date.now() + prepared.timeoutMs, recoveryDeadline !== undefined);
+            }
+            const backend = await backendFor(prepared.recordContext?.scopeKey);
             if (backend === undefined) return request.client.complete([...request.messages], { signal: request.signal });
             try {
               return await backend.complete(request);
@@ -874,16 +881,26 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       // in-flight request makes both see one result: the bubble shows
       // exactly what the agent received, billed once.
       // (The producer's commit records the reverse entry for every waiter.)
+      const promptBackend = direction === "user-to-agent" && prepared.recordContext ? options?.promptBackend : undefined;
       if (inflight.has(prepared.key)) {
+        const deadline = Date.now() + prepared.timeoutMs;
         const joined = await joinBounded(
-          (signal) => inflight.join(prepared.key, { signal }),
+          (signal) => inflight.join(prepared.key, {
+            signal,
+            // A display job may have started HTTP before this prompt. Keep
+            // one shared result even if that request fails, without retrying HTTP.
+            recover: promptBackend && (() => completeProducer(prepared, text, direction, {
+              priority: true, promptBackend, recoveryDeadline: deadline,
+            })({ signal })),
+          }),
           prepared.timeoutMs,
           options?.signal,
         );
         if (joined !== undefined) return joined;
       }
-      // Still synchronous since setup: nothing can start this key meanwhile.
-      return joinOrStart(prepared, completeProducer(prepared, text, direction, options?.priority === true), {
+      const produce = completeProducer(prepared, text, direction, { priority: options?.priority, promptBackend });
+      return joinOrStart(prepared, produce, {
+        display: !options?.priority && !promptBackend,
         signal: options?.signal,
       });
     },
@@ -895,6 +912,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
         return prepared.cached;
       }
       return joinOrStart(prepared, streamProducer(prepared, text, direction, options?.priority === true), {
+        display: true,
         onProgress: deltaForwarder(onDelta),
         signal: options?.signal,
       });
@@ -1237,7 +1255,7 @@ export function createTranslateStreamManager(
           item.job.done = true;
           item.job.updatedAt = Date.now();
         } catch (error) {
-          if (!isTranslationCanceled(error)) fail(item, error);
+          if (!item.job.abort.signal.aborted) fail(item, error);
         }
       }
       return;

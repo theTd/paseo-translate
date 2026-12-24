@@ -1,4 +1,5 @@
-import { completeStreamFirst, type ChatMessage, type LlmClient } from "./llm-client";
+import { completeStreamFirst, isTranslationCanceled, LlmRequestCanceledError, type ChatMessage, type LlmClient } from "./llm-client";
+import { withTimeout } from "./with-timeout";
 
 export interface TranslationBackendRequest {
   messages: readonly ChatMessage[];
@@ -9,6 +10,8 @@ export interface TranslationBackendRequest {
 
 export interface TranslationBackend {
   readonly kind: "http" | "acp" | "claude" | "codex";
+  /** Independent of the shared display request, which can outlive this session. */
+  readonly closedSignal?: AbortSignal;
   complete(request: TranslationBackendRequest): Promise<string>;
   stream(request: TranslationBackendRequest): Promise<string>;
   close(): Promise<void>;
@@ -27,4 +30,46 @@ export function createHttpTranslationBackend(): TranslationBackend {
       completeStreamFirst(client, [...messages], onDelta ?? (() => undefined), { signal }),
     close: async () => undefined,
   };
+}
+
+/** Bound even a non-cooperative SDK, without turning cancellation into an HTTP request. */
+export async function completeWithHiddenBackend(
+  backend: TranslationBackend | undefined,
+  request: TranslationBackendRequest,
+  timeoutMs: number,
+  deadline = Date.now() + timeoutMs,
+  recovery = false,
+): Promise<string> {
+  async function attempt(ms: number, run: (signal: AbortSignal) => Promise<string>) {
+    if (request.signal.aborted || backend?.closedSignal?.aborted) throw new LlmRequestCanceledError();
+    if (ms <= 0) throw new Error("Translation timed out");
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    request.signal.addEventListener("abort", abort, { once: true });
+    backend?.closedSignal?.addEventListener("abort", abort, { once: true });
+    try {
+      const work = run(controller.signal);
+      const canceled = new Promise<never>((_, reject) => {
+        if (controller.signal.aborted) reject(new LlmRequestCanceledError());
+        else controller.signal.addEventListener("abort", () => reject(new LlmRequestCanceledError()), { once: true });
+      });
+      return await withTimeout(Promise.race([work, canceled]), ms, "Translation timed out");
+    } finally {
+      request.signal.removeEventListener("abort", abort);
+      backend?.closedSignal?.removeEventListener("abort", abort);
+      controller.abort();
+    }
+  }
+
+  if (backend) {
+    // Reserve half the budget for HTTP when the hidden query stalls.
+    const budget = Math.min(deadline - Date.now(), Math.ceil(timeoutMs / 2));
+    try {
+      return await attempt(budget, (signal) => backend.complete({ ...request, signal }));
+    } catch (error) {
+      // A hidden recovery already followed an HTTP failure. Never loop back.
+      if (recovery || request.signal.aborted || isTranslationCanceled(error)) throw error;
+    }
+  }
+  return attempt(deadline - Date.now(), (signal) => request.client.complete(request.messages, { signal }));
 }

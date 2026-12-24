@@ -90,7 +90,8 @@ import {
   type TranslateSettingsValues,
 } from "../shared/translate";
 import { createStepTracer } from "./memory-probe";
-import { createClaudeHiddenTranslationBackendFactory } from "./claude-translation-backend";
+import { createClaudeHiddenTranslationBackend, resolveHiddenOptions } from "./claude-translation-backend";
+import type { TranslationBackend } from "./translation-backend";
 import { withTimeout } from "./with-timeout";
 
 const streamStep = createStepTracer();
@@ -273,6 +274,8 @@ interface ClaudeSession {
    * display-path translations of one conversation share a transcript.
    */
   contextKey: string;
+  translationBackend: TranslationBackend;
+  translationAbort: AbortController;
   translatedSystemPrompt: string | null;
   /** Configured overrides applied at query start and live where possible. */
   desiredModel: string | null;
@@ -374,38 +377,9 @@ export function createTranslateClaudeProvider(deps: ClaudeProviderDeps): Provide
     sdkForkSession.forkSession(id, options));
   const listeners = new Set<(event: ProviderEvent) => void>();
   const sessions = new Map<string, ClaudeSession>();
-  const hiddenBackends = new Map<string, import("./translation-backend").TranslationBackend>();
-  const hiddenBackendFactory = createClaudeHiddenTranslationBackendFactory({
-    queryFactory: (params) => queryFactory(params) as import("./claude-translation-backend").ClaudeQuery,
-    optionsFactory: (sessionKey, signal) => {
-      const session = sessions.get(sessionKey);
-      if (session === undefined) throw new Error("Claude translation session is not open");
-      const values = session.config;
-      const providerOptions = resolveProviderOptions(session.config);
-      const options: Options = {
-        cwd: values.cwd,
-        env: { ...process.env, ...omitTranslationBridgeEnv(values.env) },
-        abortController: abortControllerFor(signal),
-        includePartialMessages: true,
-        persistSession: false,
-        settingSources: ["user", "project", "local"],
-        systemPrompt: { type: "preset", preset: "claude_code" },
-        allowDangerouslySkipPermissions: true,
-        permissionMode: "dontAsk",
-        ...(session.desiredModel !== null ? { model: session.desiredModel } : {}),
-        ...providerOptions.spread,
-        ...(Object.keys(providerOptions.settings).length > 0 ? { settings: providerOptions.settings } : {}),
-      };
-      return options;
-    },
-  });
-  const translator = createTranslator({ ...deps, backendFactory: {
-    create: async (sessionKey) => {
-      const backend = await hiddenBackendFactory.create(sessionKey);
-      hiddenBackends.set(sessionKey, backend);
-      return backend;
-    },
-  } });
+  // The agent-scoped transcript outlives each provider session. Bind hidden
+  // queries to the owning session at call time, outside the transcript cache.
+  const translator = createTranslator({ ...deps, backendFactory: undefined });
   const unregisterForks = new Map<string, () => void>();
   // The installed binary can change, so keep one short-lived probe per path.
   const versionCache = new Map<string | null, { until: number; value: Promise<string | undefined> }>();
@@ -430,7 +404,6 @@ export function createTranslateClaudeProvider(deps: ClaudeProviderDeps): Provide
     }),
     forkClaudeSession,
     forkCoordinator: deps.forkCoordinator,
-    hiddenBackends,
     cacheCoordinator: deps.cacheCoordinator,
     unregisterForks,
     loadValues: () => deps.loadConfig(),
@@ -488,8 +461,6 @@ export function createTranslateClaudeProvider(deps: ClaudeProviderDeps): Provide
           for (const session of sessions.values()) {
             const close = async () => {
               unregisterForks.get(session.id)?.();
-              await hiddenBackends.get(session.id)?.close().catch(() => undefined);
-              hiddenBackends.delete(session.id);
               await teardownSession(session);
             };
             if (deps.forkCoordinator) await deps.forkCoordinator.exclusive(session.contextKey, close);
@@ -509,7 +480,6 @@ interface DispatchContext {
   configUpdates: ClaudeForkCoordinator;
   cacheCoordinator?: import("./claude-cache-compaction").ClaudeCacheCompactionCoordinator;
   forkCoordinator?: ClaudeForkCoordinator;
-  hiddenBackends: Map<string, import("./translation-backend").TranslationBackend>;
   unregisterForks: Map<string, () => void>;
   sessions: Map<string, ClaudeSession>;
   openingSessions: Map<string, AbortController>;
@@ -576,8 +546,6 @@ async function dispatch(
       context.unregisterForks.delete(input.sessionId);
       context.sessions.delete(input.sessionId);
       if (session !== undefined) {
-        await context.hiddenBackends.get(input.sessionId)?.close().catch(() => undefined);
-        context.hiddenBackends.delete(input.sessionId);
         await teardownSession(session);
       }
       context.emit({ type: "session.closed", sessionId: input.sessionId });
@@ -903,6 +871,15 @@ async function openSession(
     id: input.sessionId,
     config: input.config,
     contextKey,
+    translationAbort: new AbortController(),
+    translationBackend: createClaudeHiddenTranslationBackend({
+      queryFactory: context.queryFactory,
+      optionsFactory: () => {
+        const { settings, spread } = resolveProviderOptions(session.config);
+        return resolveHiddenOptions(session.config.cwd, session.config.env, settings, spread.extraArgs,
+          session.desiredModel, executable);
+      },
+    }),
     translatedSystemPrompt,
     desiredModel: input.config.model === "default" ? null : readConfigured(input.config.model),
     runtimeModel: null,
@@ -1483,14 +1460,14 @@ async function promptSession(
       const values = await context.loadValues();
       const args = values.translatePrompts && prompt.arguments.trim()
         ? await context.translator.translate(prompt.arguments, "user-to-agent", {
-            contextKey: session.contextKey,
+            ...translationOptions(session, values),
             priority: true,
           })
         : prompt.arguments;
       blocks = [{ type: "text", text: `/${prompt.name}${args.trim() ? ` ${args}` : ""}` }];
     } else {
       original = rawPromptText(prompt.content);
-      blocks = await buildMessageBlocks(prompt.content, context, session.contextKey);
+      blocks = await buildMessageBlocks(prompt.content, context, session);
     }
     if (session.closed || session.active !== active) return;
     await ensureQuery(session, context, active);
@@ -1579,6 +1556,8 @@ async function interruptSession(session: ClaudeSession, context: DispatchContext
   }
   context.cacheCoordinator?.invalidate(session.contextKey);
   session.cancellationEpoch += 1;
+  session.translationAbort.abort();
+  session.translationAbort = new AbortController();
   const active = session.active;
   const query = session.query;
   const sink = session.sink;
@@ -1669,7 +1648,7 @@ async function steerSession(
   }
   let blocks: SdkContentBlock[];
   try {
-    blocks = await buildMessageBlocks(input.prompt.input.content, context, session.contextKey);
+    blocks = await buildMessageBlocks(input.prompt.input.content, context, session);
   } catch (error) {
     context.emit({
       type: "session.prompt_result",
@@ -1752,6 +1731,14 @@ function isImageMimeType(
   return IMAGE_MIME_TYPES.has(mimeType);
 }
 
+function translationOptions(session: ClaudeSession, values: TranslateSettingsValues) {
+  return {
+    contextKey: session.contextKey,
+    promptBackend: values.claudePromptTranslationOptIn === true ? session.translationBackend : undefined,
+    signal: session.translationAbort.signal,
+  };
+}
+
 /**
  * Translates text blocks and flattens the rest. Image blocks with a Claude
  * supported mime type travel natively; every other structured attachment
@@ -1761,12 +1748,13 @@ function isImageMimeType(
 async function buildMessageBlocks(
   content: ReadonlyArray<{ type?: unknown; text?: unknown; data?: unknown; mimeType?: unknown } | unknown>,
   context: DispatchContext,
-  contextKey: string,
+  session: ClaudeSession,
 ): Promise<SdkContentBlock[]> {
   const values = await context.loadValues();
+  const options = translationOptions(session, values);
   const translate = values.translatePrompts
     ? (text: string) =>
-        context.translator.translate(text, "user-to-agent", { contextKey, priority: true })
+        context.translator.translate(text, "user-to-agent", { ...options, priority: true })
     : async (text: string) => text;
   const blocks: SdkContentBlock[] = [];
   const displayFragments: PromptTranslationFragment[] = [];
@@ -1814,7 +1802,7 @@ async function buildMessageBlocks(
     const [command] = blocks.splice(slashCommandIndex, 1);
     blocks.push(command);
   }
-  if (values.translatePrompts) await context.translator.rememberPromptDisplay(displayFragments, { contextKey });
+  if (values.translatePrompts) await context.translator.rememberPromptDisplay(displayFragments, { contextKey: session.contextKey });
   return blocks;
 }
 
@@ -2786,7 +2774,7 @@ async function requestQuestionPermission(
     const values = await context.loadValues();
     if (values.translateResponses) {
       translatedQuestions = await translateQuestionsForDisplay(originalQuestions, (text) =>
-        context.translator.translate(text, "agent-to-user", { contextKey: session.contextKey }),
+        context.translator.translate(text, "agent-to-user", { contextKey: session.contextKey, signal: session.translationAbort.signal }),
       );
     }
   } catch {
@@ -2835,7 +2823,7 @@ async function respondToPermission(
   } else if (pending.question) {
     const question = pending.question;
     result = await new Promise<PermissionResultLike | null>((resolve) => {
-      void resolveQuestionAllow(question, response, resolve, context, session.contextKey);
+      void resolveQuestionAllow(question, response, resolve, context, session);
     });
   } else {
     result = { behavior: "allow", updatedInput: response.updatedInput, updatedPermissions: response.updatedPermissions };
@@ -2871,13 +2859,14 @@ async function resolveQuestionAllow(
   response: Extract<ProviderPermissionResponse, { behavior: "allow" }>,
   resolve: (response: PermissionResultLike | null) => void,
   context: DispatchContext,
-  contextKey: string,
+  session: ClaudeSession,
 ): Promise<void> {
   try {
     const values = await context.loadValues();
+    const options = translationOptions(session, values);
     const translate = values.translatePrompts
       ? (text: string) =>
-          context.translator.translate(text, "user-to-agent", { contextKey, priority: true })
+          context.translator.translate(text, "user-to-agent", { ...options, priority: true })
       : async (text: string) => text;
     const answers = await resolveQuestionAnswers(
       question.translatedQuestions,
@@ -3889,6 +3878,8 @@ function noteRewindAnchor(
 async function teardownSession(session: ClaudeSession): Promise<void> {
   if (session.closed) return;
   session.closed = true;
+  session.translationAbort.abort();
+  await session.translationBackend.close().catch(() => undefined);
   session.cacheUnregister?.();
   session.cancellationEpoch += 1;
   session.sink.close();
@@ -3904,11 +3895,4 @@ async function teardownSession(session: ClaudeSession): Promise<void> {
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function abortControllerFor(signal: AbortSignal): AbortController {
-  const controller = new AbortController();
-  if (signal.aborted) controller.abort();
-  else signal.addEventListener("abort", () => controller.abort(), { once: true });
-  return controller;
 }

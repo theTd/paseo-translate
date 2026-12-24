@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   translateSettings,
   unwrapTranslationInput,
@@ -7,6 +7,9 @@ import {
 import { createTranslateStreamManager, createTranslator, type TranslatorDeps } from "./translate";
 import { createMemoryTranslationCacheStore } from "./translation-cache-store";
 import { createTranslationInflightRegistry } from "./translation-inflight";
+import { createTranslationContextManager } from "./translation-context";
+import { createTranslationSessionManager } from "./translation-session";
+import type { TranslationBackend } from "./translation-backend";
 
 /**
  * Cross-path sharing of one endpoint request per text: the fail-closed
@@ -134,6 +137,49 @@ describe("one endpoint request per text across paths", () => {
     await expect(pollUntilDone(manager, jobId)).resolves.toBe(received);
     expect(calls).toHaveLength(1);
     manager.dispose();
+  });
+
+  it.each([200, 503])("shares one result when display HTTP starts first and returns %s", async (status) => {
+    const gate = deferred();
+    const fetchFn = vi.fn(async () => {
+      await gate.promise;
+      return new Response(JSON.stringify({ choices: [{ message: { content: "From HTTP" } }] }), { status });
+    });
+    const deps = sharedDeps(fetchFn);
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    deps.sessionManager = createTranslationSessionManager({ idleSessionMs: 0 });
+    const join = vi.spyOn(deps.inflight!, "join");
+    const manager = createTranslateStreamManager(deps, { coalesceDelayMs: 0 });
+    const hidden = vi.fn(async () => "From Claude");
+    const promptBackend: TranslationBackend = { kind: "claude", complete: hidden, stream: hidden, close: async () => {} };
+    const text = "Bitte repariere die Tests";
+    try {
+      const { jobId } = await manager.start({ text, direction: "user-to-agent", sessionKey: "agent" });
+      await until(() => fetchFn.mock.calls.length > 0);
+      const prompt = createTranslator(deps).translate(text, "user-to-agent", { contextKey: "agent", priority: true, promptBackend });
+      await until(() => join.mock.calls.some(([, options]) => Boolean(options?.recover)));
+      const calls = fetchFn.mock.calls.length;
+      gate.resolve();
+      const expected = status === 200 ? "From HTTP" : "From Claude";
+      await expect(prompt).resolves.toBe(expected);
+      await expect(pollUntilDone(manager, jobId)).resolves.toBe(expected);
+      expect(hidden).toHaveBeenCalledTimes(status === 200 ? 0 : 1);
+      expect(fetchFn.mock.calls.length).toBeLessThanOrEqual(calls + 1); // stream refusal can retry once as JSON
+      expect(deps.context.snapshot("agent", "user-to-agent", { hardCapChars: 100_000 }).turns).toHaveLength(1);
+    } finally { gate.resolve(); manager.dispose(); deps.sessionManager.close(); }
+  });
+
+  it("keeps question display translation on HTTP even with a prompt backend", async () => {
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: "Frage" } }] })));
+    const deps = sharedDeps(fetchFn);
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const hidden = vi.fn(async () => "Unexpected");
+    await expect(createTranslator(deps).translate("Question", "agent-to-user", {
+      contextKey: "agent",
+      promptBackend: { kind: "claude", complete: hidden, stream: hidden, close: async () => {} },
+    })).resolves.toBe("Frage");
+    expect(hidden).not.toHaveBeenCalled();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
   it("lets a second client's display job join the first one's request", async () => {

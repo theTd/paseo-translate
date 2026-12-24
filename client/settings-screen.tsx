@@ -53,6 +53,7 @@ interface Draft {
   translateReasoning: boolean;
   translateAllTimelines: boolean;
   translationContextEnabled: boolean;
+  claudePromptTranslationOptIn: boolean;
   uiLanguage: UiLanguageSetting;
   innerAgentEnv: ReadySettings["values"]["innerAgentEnv"];
 }
@@ -85,6 +86,7 @@ function draftFrom(settings: ReadySettings): Draft {
     translateReasoning: values.translateReasoning,
     translateAllTimelines: values.translateAllTimelines,
     translationContextEnabled: values.translationContextEnabled,
+    claudePromptTranslationOptIn: values.claudePromptTranslationOptIn === true,
     uiLanguage: values.uiLanguage,
     innerAgentEnv: values.innerAgentEnv,
   };
@@ -259,6 +261,10 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
     (translationContextEnabled: boolean) => patch({ translationContextEnabled }),
     [patch],
   );
+  const toggleClaudeHiddenTranslation = useCallback(
+    (claudePromptTranslationOptIn: boolean) => patch({ claudePromptTranslationOptIn }),
+    [patch],
+  );
   const togglePrompts = useCallback(
     (translatePrompts: boolean) => patch({ translatePrompts }),
     [patch],
@@ -356,6 +362,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
         translateReasoning: active.translateReasoning,
         translateAllTimelines: active.translateAllTimelines,
         translationContextEnabled: active.translationContextEnabled,
+        claudePromptTranslationOptIn: active.claudePromptTranslationOptIn,
         translationContextIdleMinutes: contextIdleMinutes,
         translationContextMaxChars: contextMaxChars,
         uiLanguage: active.uiLanguage,
@@ -639,6 +646,13 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
           />
           {active.translationContextEnabled ? (
             <>
+              <SettingsSwitch
+                label={t("claudeHiddenTranslation")}
+                hint={t("claudeHiddenTranslationHint")}
+                value={active.claudePromptTranslationOptIn}
+                onValueChange={toggleClaudeHiddenTranslation}
+                disabled={settings.saving || !active.translatePrompts}
+              />
               <SettingsInput
                 label={t("contextIdleMinutes")}
                 hint={t("contextIdleHint")}
