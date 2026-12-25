@@ -278,3 +278,14 @@ it("checks authorization again before sending another Google chunk", async () =>
     undefined, fetchFn, async () => false)).rejects.toThrow("settings changed");
   expect(fetchFn).toHaveBeenCalledTimes(1);
 });
+
+it("keeps an unreadable Google 403 from forwarding the text to a backup", async () => {
+  const settings = translateSettings.schema.parse({ endpoints: [backup, llm] });
+  const denied = new Response(new ReadableStream({
+    start(controller) { controller.error(new Error("lost response body")); },
+  }) as unknown as ConstructorParameters<typeof Response>[0], { status: 403 });
+  const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(denied);
+  const tr = createTranslator({ loadConfig: async () => settings, fetchFn, providerFor: () => "translate-codex" });
+  await expect(tr.translate("Private text", "user-to-agent")).rejects.toThrow("HTTP 403");
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+});

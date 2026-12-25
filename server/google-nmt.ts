@@ -15,7 +15,37 @@ export interface TranslationSource {
 
 // Keep opaque spans local. Translate prose in complete lines so the service
 // can move an identifier to a different place in the translated sentence.
-const literal = /\x60+[^\x60\r\n]*\x60+|https?:\/\/[^\s)\]]+|!?\[[^\[\]]*\]\([^()]*\)|(?:\b[\w.-]{1,256})?\/[\w.\/-]+|--[\w-]+|\b[a-zA-Z0-9]+(?:[_.][a-zA-Z0-9]+)+\b|\b[a-z]+[A-Z]\w*\b|\*\*|~~|__|\|/g;
+function maskInline(text: string, save: (value: string) => string): string {
+  // A code span ends at the next run of exactly the same width. Index
+  // runs once so an unmatched opener never rescans the rest of the line.
+  const previous = new Map<number, number>();
+  const ends = new Map<number, number>();
+  for (const match of text.matchAll(/\x60+/g)) {
+    const width = match[0].length;
+    const start = previous.get(width);
+    if (start !== undefined) ends.set(start, match.index + width);
+    previous.set(width, match.index);
+  }
+  const literal = /\x60+|!?\[([^\[\]]*)\]\((?:[^()]|\([^()]*\))*\)|https?:\/\/[^\s)\]\x60]+|(?:\b[\w.-]{1,256})?\/[\w.\/-]+|--[\w-]+|\b[a-zA-Z0-9]+(?:[_.][a-zA-Z0-9]+)+\b|\b[a-z]+[A-Z]\w*\b|\*\*|~~|__|\|/g;
+  let masked = "";
+  let cursor = 0;
+  for (let match; (match = literal.exec(text)); ) {
+    const [part, label] = match;
+    masked += text.slice(cursor, match.index);
+    if (label && part.startsWith("[")) {
+      // Keep the two delimiters adjacent in the token table. A label
+      // cannot contain brackets, so masking its literals recurses once.
+      const open = save("[");
+      const close = save(part.slice(1 + label.length));
+      masked += open + maskInline(label, save) + close;
+    } else {
+      literal.lastIndex = ends.get(match.index) ?? literal.lastIndex;
+      masked += save(text.slice(match.index, literal.lastIndex));
+    }
+    cursor = literal.lastIndex;
+  }
+  return masked + text.slice(cursor);
+}
 
 function plan(texts: readonly string[], batch: boolean, maxChars: number) {
   const queries: string[] = [];
@@ -25,24 +55,37 @@ function plan(texts: readonly string[], batch: boolean, maxChars: number) {
   const prefix = "__PT" + id + "_";
   const token = new RegExp(prefix + "([0-9]+)__", "g");
   const lines = texts.map(text => {
-    let fence = "";
+    let fence: { marker: string; quotes: string } | undefined;
     return text.split(/(\r\n|\r|\n)/).map(line => {
-      const boundary = /^\s*(\x60{3,}|~{3,})/.exec(line)?.[1];
-      if (fence) {
-        if (boundary?.startsWith(fence) && line.trim() === boundary) fence = "";
-        return () => line;
+      // A list continues with indentation, while quote markers repeat.
+      // A quoted fence inside a plain code block is still code.
+      if (fence?.quotes && line.trim() && !line.replace(/\s/g, "").startsWith(fence.quotes)) {
+        // Leaving the quote also ends an unclosed fence inside it.
+        fence = undefined;
       }
-      if (boundary) { fence = boundary; return () => line; }
+      const boundary = /^\s*((?:>\s*|(?:[-+*]|\d+[.)])\s+)*)(\x60{3,}|~{3,})/.exec(line);
+      if (boundary) {
+        const [, container, marker] = boundary;
+        const rest = line.slice(boundary[0].length);
+        if (fence) {
+          if (marker.startsWith(fence.marker) && !rest.trim() && container.replace(/\s/g, "") === fence.quotes) fence = undefined;
+          return () => line;
+        }
+        if (marker.startsWith("~") || !rest.includes("`")) {
+          fence = { marker, quotes: container.replace(/[^>]/g, "") };
+        }
+      }
+      if (fence) return () => line;
       if (!line.trim()) return () => line;
       // Four spaces also occur in ordinary nested lists. Preserve code-like
       // indentation, but do not silently skip prose.
-      if (/^(?: {4}|\t)/.test(line) && !/\p{Script=Han}/u.test(line) &&
+      if (/^(?: {4}|\t)/.test(line) &&
           /^\s*(?:[{}]|(?:const|let|var|def|class|function)\s|[\w.]+(?:\s*=|\())/.test(line)) return () => line;
       const start = /^\s*(?:(?:#+|>|[-+*]|\d+[.)])\s+)*/.exec(line)![0];
       const body = line.slice(start.length).trimEnd();
       const end = line.slice(start.length + body.length);
       const originals: string[] = [];
-      const masked = body.replace(literal, part => prefix + (originals.push(part) - 1) + "__");
+      const masked = maskInline(body, part => prefix + (originals.push(part) - 1) + "__");
       if (!/[\p{L}]/u.test(masked.replace(token, ""))) return () => line;
       if (Buffer.byteLength(JSON.stringify(masked)) >= 94_000 ||
           (masked.length > maxChars && Array.from(masked).length > maxChars)) {
@@ -55,9 +98,19 @@ function plan(texts: readonly string[], batch: boolean, maxChars: number) {
         const seen = new Set<number>();
         const answer = answers[index]?.trim();
         if (!answer || /[\r\n]/.test(answer)) throw invalid();
-        const restored = answer.replace(token, (_, raw: string) => {
+        let link: { close: number; start: number } | undefined;
+        const restored = answer.replace(token, (marker, raw: string, offset: number) => {
           const n = Number(raw);
           if (String(n) !== raw || n >= originals.length || seen.has(n)) throw invalid();
+          if (originals[n] === "[") {
+            if (link || answer[offset - 1] === "!") throw invalid();
+            link = { close: n + 1, start: offset + marker.length };
+          } else if (originals[n].startsWith("](")) {
+            if (link?.close !== n) throw invalid();
+            const label = answer.slice(link.start, offset);
+            if (!label.trim() || /[\[\]]/.test(label)) throw invalid();
+            link = undefined;
+          }
           seen.add(n);
           return originals[n];
         });
@@ -137,7 +190,11 @@ export async function translateGoogle(input: TranslationSource,
         headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
         body: JSON.stringify({ ...base, q }), signal: controller.signal as RequestInit["signal"],
       });
-      const body = await readBoundedResponseText(response);
+      const body = await readBoundedResponseText(response).catch(error => {
+        // A lost error body must not turn a known denial into a transport retry.
+        if (!response.ok) throw httpError(response.status, "");
+        throw error;
+      });
       if (response.status === 403 && isGoogleQuota(body)) {
         throw new EndpointUnavailable("Google Cloud Translation quota exceeded", "quota", "quota");
       }

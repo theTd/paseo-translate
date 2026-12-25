@@ -18,6 +18,7 @@ import {
   type CatalogProbeTiming,
   type ModelInfoLike,
 } from "./claude-provider";
+import { resolveHiddenOptions } from "./claude-translation-backend";
 import { ClaudeForkCoordinator } from "./claude-fork-coordinator";
 import { EMIT_BATCH_SIZE } from "./provider-emit-pacing";
 import { ClaudeCacheCompactionCoordinator } from "./claude-cache-compaction";
@@ -324,9 +325,10 @@ async function createHarness(
 ) {
   const fake = createFakeFactory();
   const { claudeVersion, ...settings } = overrides ?? {};
+  const loadConfig = vi.fn(async () => ({ ...values, ...settings }));
   const provider = createTranslateClaudeProvider({
     resolveVersion: async () => claudeVersion,
-    loadConfig: async () => ({ ...values, ...settings }),
+    loadConfig,
     fetchFn,
     queryFactory: fake.factory,
     forkCoordinator,
@@ -344,7 +346,7 @@ async function createHarness(
   const events: ProviderEvent[] = [];
   registration.onEvent((event) => events.push(event));
   const send = (input: ProviderInput) => registration.send(input);
-  return { fake, registration, events, send };
+  return { fake, registration, events, send, loadConfig };
 }
 
 async function waitFor(
@@ -495,6 +497,42 @@ describe("translate claude provider", () => {
       expect(http).not.toHaveBeenCalled();
       expect(context.snapshot("stable-agent", "user-to-agent", { hardCapChars: 100_000 }).turns).toHaveLength(2);
     } finally { await registration.close(); }
+  });
+
+  it.each(["message", "command"])("respects Stop during %s while translation settings load", async type => {
+    const context = createTranslationContextManager({ loadConfig: async () => values, sweepIntervalMs: 0 });
+    const http = vi.fn(translatingFetch());
+    const { fake, send, registration, loadConfig } = await createHarness({ claudePromptTranslationOptIn: true },
+      undefined, undefined, context, undefined, http);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    try {
+      await send(openInput);
+      const waiting = vi.fn(async () => { await gate; return { ...values, claudePromptTranslationOptIn: true }; });
+      loadConfig.mockImplementationOnce(waiting);
+      const input = promptInput("Stop me");
+      if (type === "command") input.prompt.input = { type: "command", name: "help", arguments: "Stop me" };
+      const pending = send(input);
+      await vi.waitFor(() => expect(waiting).toHaveBeenCalled());
+      await send({ type: "session.interrupt", requestId: "stop", sessionId: "s" });
+      release();
+      await pending;
+      expect(http).not.toHaveBeenCalled();
+      expect(fake.state.hiddenOptions).toHaveLength(0);
+      expect(fake.state.received).toHaveLength(0);
+    } finally { release(); await registration.close(); }
+  });
+
+  it("rejects hidden account overrides in inline environment, CLI flags and custom settings", async () => {
+    const dir = await fsp.mkdtemp(pathP.join(osP.tmpdir(), "translate-isolation-"));
+    try {
+      await expect(resolveHiddenOptions(dir, {}, { env: { HOME: dir } }, {}, null, null)).rejects.toThrow("isolate");
+      for (const flag of ["settings", "setting-sources"]) {
+        await expect(resolveHiddenOptions(dir, {}, {}, { [flag]: "custom" }, null, null)).rejects.toThrow("isolate");
+      }
+      await fsp.writeFile(pathP.join(dir, "settings.json"), "{}");
+      await expect(resolveHiddenOptions(dir, { CLAUDE_CONFIG_DIR: dir }, {}, {}, null, null)).rejects.toThrow("isolate");
+    } finally { await fsp.rm(dir, { recursive: true, force: true }); }
   });
 
   it("stops a hidden translation without sending the canceled prompt to HTTP or the main query", async () => {

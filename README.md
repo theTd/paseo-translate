@@ -60,7 +60,9 @@ requests on the daemon, even with the app closed.
 **Translate (Claude Code)** uses HTTP by default. With **Translate prompts**
 and **Session translation context** enabled, turn on **Use Claude to translate Claude Code prompts**
 (`claudePromptTranslationOptIn`) to try an isolated query for uncached prompts
-and answers to questions. It uses your Claude quota. Tools, MCP, skills and
+and answers to questions. A query can use your Claude quota. If Paseo
+already started translating the same prompt for display, the plugin shares
+that request instead of starting a second one. Tools, MCP, skills and
 hooks are disabled. If account settings cannot be isolated or the query fails,
 translation uses HTTP. Claude gets at most half the configured timeout within
 the overall budget. System prompts and reply display still use HTTP.

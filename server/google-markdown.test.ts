@@ -1,0 +1,73 @@
+import { expect, it } from "vitest";
+import { translateGoogle } from "./google-nmt";
+
+async function exercise(text: string, translate: (q: string) => string) {
+  const sent: string[] = [];
+  const [result] = await translateGoogle(
+    { texts: [text], pair: { source: "zh-CN", target: "en" } },
+    { apiKey: "fixture", model: "nmt" }, Date.now() + 3000, undefined,
+    async (_, init) => {
+      const { q }: { q: string[] } = JSON.parse(String(init?.body));
+      sent.push(...q);
+      return Response.json({ data: { translations: q.map(line => ({ translatedText: translate(line) })) } });
+    },
+  );
+  return { sent, result };
+}
+
+it("protects entire inline spans with matching backtick runs, including shorter and longer runs inside", async () => {
+  const text = "请检查 ``foo `secret` bar`` 和 `a ``hidden`` b`。";
+  const { sent, result } = await exercise(text, q => q.replace("请检查", "Check").replace("和", "and"));
+  expect(sent).toEqual(["请检查 __PT0_0__ 和 __PT0_1__。"]);
+  expect(result).toBe("Check ``foo `secret` bar`` and `a ``hidden`` b`。");
+});
+
+it.each([
+  "```md\n> ```\nsecret text\n> ```\n```",
+  "> ```ts\r\n> secret text\r\n> ```",
+  "- ```js\n  secret text\n  ```",
+  "1. ~~~js\n   secret text\n   ~~~~",
+  "> - ````\n>   ```\n>   secret text\n>   ````",
+])("keeps a container fence intact and resumes prose after %s", async fence => {
+  const { sent, result } = await exercise("之前\n" + fence + "\n之后", q => q === "之前" ? "Before" : "After");
+  expect(sent).toEqual(["之前", "之后"]);
+  expect(result).toBe("Before\n" + fence + "\nAfter");
+});
+
+it("keeps Han string literals in indented code local without swallowing indented prose", async () => {
+  const code = '    const msg = "你好";\n\tconsole.log("秘密");';
+  const { sent, result } = await exercise(code + "\n    修复登录\n    - 保留接口", q => q === "修复登录" ? "Fix login" : "Keep the API");
+  expect(sent).toEqual(["修复登录", "保留接口"]);
+  expect(result).toBe(code + "\n    Fix login\n    - Keep the API");
+});
+
+it("translates prose link labels while keeping code, destinations and images local", async () => {
+  const text = "[请修复登录](https://example.com)\n[运行 `npm test`](docs/test_(api).md) ![图片](img.png)";
+  const { sent, result } = await exercise(text, q => q.replace("请修复登录", "Fix login").replace("运行", "Run"));
+  expect(sent).toHaveLength(2);
+  expect(sent[0]).toContain("请修复登录");
+  expect(sent[1]).toContain("运行");
+  expect(sent.join(" ")).not.toMatch(/example|docs|npm|img|图片|\[|\]/);
+  expect(result).toBe("[Fix login](https://example.com)\n[Run `npm test`](docs/test_(api).md) ![图片](img.png)");
+});
+
+it.each([
+  "__PT0_1__Fix login__PT0_0__",
+  "__PT0_0__  __PT0_1__",
+  "__PT0_0__Fix](other) [login__PT0_1__",
+])("rejects damaged link delimiters despite complete placeholder counts", async answer => {
+  await expect(exercise("[请修复登录](https://example.com)", () => answer)).rejects.toThrow("structure");
+});
+
+it("accepts reordered whole links but rejects crossed pairs", async () => {
+  const links = "[甲](a) 和 [乙](b)";
+  const moved = await exercise(links, () => "__PT0_2__B__PT0_3__ and __PT0_0__A__PT0_1__");
+  expect(moved.result).toBe("[B](b) and [A](a)");
+  await expect(exercise(links, () => "__PT0_0__A__PT0_3__ and __PT0_2__B__PT0_1__")).rejects.toThrow("structure");
+});
+
+it("resumes prose when leaving a quote that contains an unclosed code fence", async () => {
+  const { sent, result } = await exercise("> ~~~js\n> secret text\n之后", () => "After");
+  expect(sent).toEqual(["之后"]);
+  expect(result).toBe("> ~~~js\n> secret text\nAfter");
+});

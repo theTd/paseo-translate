@@ -188,7 +188,7 @@ const en = {
     "Reuse recent translations to keep terminology consistent. Google Cloud Translation receives no history.",
   claudeHiddenTranslation: "Use Claude to translate Claude Code prompts",
   claudeHiddenTranslationHint:
-    "Requires prompt translation and session context. A separate Claude session tries first and may use your Claude quota.",
+    "Requires prompt translation and session context. A separate Claude query may use your quota. Existing translations are reused.",
   contextIdleMinutes: "Compaction idle time (minutes)",
   contextIdleHint:
     "A session's translation history is compacted into a terminology memory after this many minutes without new translations",
@@ -373,9 +373,9 @@ const zhCN: PluginDictionary = {
   translateAllTimelinesHint: "也翻译原生智能体的回复，仅使用首选接口。原生智能体的输入保持原文。",
   translationContext: "会话翻译上下文",
   translationContextHint: "复用近期译文，保持术语一致。Google Cloud Translation 不会收到历史记录。",
-  claudeHiddenTranslation: "优先用 Claude 翻译 Claude Code 输入",
+  claudeHiddenTranslation: "用 Claude 翻译 Claude Code 输入",
   claudeHiddenTranslationHint:
-    "需开启「翻译提示词」和「会话翻译上下文」。优先使用独立 Claude 会话，可能消耗 Claude 额度。",
+    "需开启提示词翻译和会话上下文。已有译文会直接复用，单独调用 Claude 可能消耗额度。",
   contextIdleMinutes: "压缩空闲时间（分钟）",
   contextIdleHint: "会话的翻译记录在没有新翻译超过该分钟数后，会被压缩成术语记忆",
   contextMaxChars: "翻译记录压缩阈值（字符）",
@@ -553,9 +553,9 @@ const ja: PluginDictionary = {
   translateAllTimelinesHint: "通常のエージェントの返信も最初のサービスだけで翻訳します。入力はそのままです。",
   translationContext: "セッション翻訳コンテキスト",
   translationContextHint: "最近の訳文を使って用語を統一します。Google Cloud Translation に履歴は送信しません。",
-  claudeHiddenTranslation: "Claude Code の入力を Claude で優先的に翻訳",
+  claudeHiddenTranslation: "Claude Code の入力を Claude で翻訳",
   claudeHiddenTranslationHint:
-    "プロンプト翻訳とセッションコンテキストが必要です。別の Claude セッションを優先し、Claude の利用枠を消費する場合があります。",
+    "プロンプト翻訳とセッションコンテキストが必要です。既存の訳を再利用します。別途 Claude を呼び出すと利用枠を消費する場合があります。",
   contextIdleMinutes: "圧縮までのアイドル時間（分）",
   contextIdleHint: "新しい翻訳がこの分数ないセッションの翻訳履歴は、用語メモリに圧縮されます",
   contextMaxChars: "翻訳履歴の圧縮しきい値（文字数）",
@@ -734,9 +734,9 @@ const ko: PluginDictionary = {
   translateAllTimelinesHint: "네이티브 에이전트의 응답도 첫 번째 서비스로만 번역합니다. 입력은 그대로 유지됩니다.",
   translationContext: "세션 번역 컨텍스트",
   translationContextHint: "최근 번역을 활용해 용어를 통일합니다. Google Cloud Translation에는 기록을 보내지 않습니다.",
-  claudeHiddenTranslation: "Claude Code 입력을 Claude로 먼저 번역",
+  claudeHiddenTranslation: "Claude Code 입력을 Claude로 번역",
   claudeHiddenTranslationHint:
-    "프롬프트 번역과 세션 컨텍스트가 필요합니다. 별도 Claude 세션을 먼저 사용하며 할당량이 소모될 수 있습니다.",
+    "프롬프트 번역과 세션 컨텍스트가 필요합니다. 기존 번역을 재사용하며 별도 Claude 요청은 할당량을 사용할 수 있습니다.",
   contextIdleMinutes: "압축 전 유휴 시간(분)",
   contextIdleHint: "이 시간(분) 동안 새 번역이 없는 세션의 번역 기록은 용어 메모리로 압축됩니다",
   contextMaxChars: "번역 기록 압축 임계값(글자 수)",
@@ -925,7 +925,7 @@ const fr: PluginDictionary = {
     "Réutilise les traductions récentes pour harmoniser les termes. Google Cloud Translation ne reçoit aucun historique.",
   claudeHiddenTranslation: "Traduire les prompts Claude Code avec Claude",
   claudeHiddenTranslationHint:
-    "Nécessite la traduction des prompts et le contexte de session. Une session Claude distincte est utilisée en priorité et peut consommer votre quota.",
+    "Nécessite la traduction des prompts et le contexte de session. Les traductions existantes sont réutilisées. Une requête Claude distincte peut consommer votre quota.",
   contextIdleMinutes: "Inactivité avant compaction (minutes)",
   contextIdleHint:
     "L'historique de traduction d'une session est compacté en mémoire terminologique après ce nombre de minutes sans nouvelle traduction",
@@ -1114,7 +1114,7 @@ const es: PluginDictionary = {
     "Reutiliza traducciones recientes para mantener la terminología. Google Cloud Translation no recibe el historial.",
   claudeHiddenTranslation: "Traducir los prompts de Claude Code con Claude",
   claudeHiddenTranslationHint:
-    "Requiere la traducción de instrucciones y el contexto de sesión. Se prueba primero una sesión de Claude independiente que puede consumir tu cuota.",
+    "Requiere traducción de instrucciones y contexto de sesión. Se reutilizan las traducciones existentes. Una consulta aparte a Claude puede consumir tu cuota.",
   contextIdleMinutes: "Inactividad antes de compactar (minutos)",
   contextIdleHint:
     "El historial de traducción de una sesión se compacta en una memoria terminológica tras estos minutos sin nuevas traducciones",
@@ -1299,7 +1299,7 @@ const ru: PluginDictionary = {
     "Недавние переводы помогают сохранять единообразие терминов. История не передаётся в Google Cloud Translation.",
   claudeHiddenTranslation: "Переводить запросы Claude Code через Claude",
   claudeHiddenTranslationHint:
-    "Нужны перевод запросов и контекст сессии. Отдельная сессия Claude используется первой и может расходовать лимит Claude.",
+    "Нужны перевод запросов и контекст сессии. Готовые переводы используются повторно. Отдельный запрос к Claude может расходовать лимит.",
   contextIdleMinutes: "Простой перед сжатием (минуты)",
   contextIdleHint:
     "История переводов сессии сжимается в терминологическую память после стольких минут без новых переводов",
@@ -1487,7 +1487,7 @@ const ptBR: PluginDictionary = {
     "Reutiliza traduções recentes para manter os termos consistentes. O Google Cloud Translation não recebe o histórico.",
   claudeHiddenTranslation: "Traduzir prompts do Claude Code com o Claude",
   claudeHiddenTranslationHint:
-    "Requer tradução de prompts e contexto da sessão. Uma sessão separada do Claude é usada primeiro e pode consumir sua cota.",
+    "Requer tradução de prompts e contexto da sessão. Traduções existentes são reutilizadas. Uma consulta separada ao Claude pode consumir sua cota.",
   contextIdleMinutes: "Inatividade antes de compactar (minutos)",
   contextIdleHint:
     "O histórico de tradução de uma sessão é compactado em uma memória terminológica após esses minutos sem novas traduções",
@@ -1672,7 +1672,7 @@ const ar: PluginDictionary = {
     "يُعاد استخدام الترجمات الأخيرة لتوحيد المصطلحات. لا يُرسل السجل إلى Google Cloud Translation.",
   claudeHiddenTranslation: "ترجمة مطالبات Claude Code باستخدام Claude",
   claudeHiddenTranslationHint:
-    "يتطلب ترجمة المطالبات وسياق الجلسة. تُستخدم جلسة Claude منفصلة أولاً وقد تستهلك من حصتك.",
+    "يتطلب ترجمة المطالبات وسياق الجلسة. يُعاد استخدام الترجمات المتاحة، وقد يستهلك طلب منفصل إلى Claude جزءًا من حصتك.",
   contextIdleMinutes: "مدة الخمول قبل الضغط (بالدقائق)",
   contextIdleHint: "يُضغط سجل ترجمة الجلسة إلى ذاكرة مصطلحات بعد هذه الدقائق دون ترجمات جديدة",
   contextMaxChars: "عتبة ضغط السجل (بالأحرف)",

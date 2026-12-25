@@ -169,6 +169,37 @@ describe("one endpoint request per text across paths", () => {
     } finally { gate.resolve(); manager.dispose(); deps.sessionManager.close(); }
   });
 
+  it("stops the owner's hidden prompt even after display joins, without HTTP fallback", async () => {
+    const fetchFn = vi.fn(async () => new Response("Unexpected"));
+    const deps = sharedDeps(fetchFn);
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const join = vi.spyOn(deps.inflight!, "join");
+    const tr = createTranslator(deps);
+    const gate = deferred();
+    const stop = new AbortController();
+    const text = "Bitte prüfen";
+    let hiddenSignal: AbortSignal | undefined;
+    const promptBackend: TranslationBackend = {
+      kind: "claude", close: async () => {}, stream: vi.fn(),
+      complete: async ({ signal }) => { hiddenSignal = signal; await gate.promise; return "Late answer"; },
+    };
+    const prompt = tr.translate(text, "user-to-agent", {
+      contextKey: "agent", priority: true, promptBackend, signal: stop.signal,
+    });
+    await until(() => Boolean(hiddenSignal));
+    const display = tr.translateStream(text, "user-to-agent", () => {}, { contextKey: "agent" });
+    await until(() => join.mock.calls.some(([, options]) => options?.display === true));
+    const done = Promise.allSettled([prompt, display]);
+    stop.abort();
+    const canceled = hiddenSignal?.aborted;
+    gate.resolve();
+    for (const result of await done) {
+      expect(result).toMatchObject({ status: "rejected", reason: { name: "LlmRequestCanceledError" } });
+    }
+    expect(canceled).toBe(true);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
   it("keeps question display translation on HTTP even with a prompt backend", async () => {
     const fetchFn = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: "Frage" } }] })));
     const deps = sharedDeps(fetchFn);

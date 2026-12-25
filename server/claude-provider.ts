@@ -89,6 +89,7 @@ import {
   resolveTranslationContextKey,
   type TranslateSettingsValues,
 } from "../shared/translate";
+import { LlmRequestCanceledError } from "./llm-client";
 import { createStepTracer } from "./memory-probe";
 import { createClaudeHiddenTranslationBackend, resolveHiddenOptions } from "./claude-translation-backend";
 import type { TranslationBackend } from "./translation-backend";
@@ -1450,7 +1451,7 @@ async function promptSession(
   const active = context.forkCoordinator
     ? await context.forkCoordinator.exclusive(session.contextKey, async () => reserve())
     : reserve();
-  if (!active) return;
+  if (!active || session.closed || session.active !== active) return;
   try {
     const prompt = input.prompt.input;
     if (command !== undefined) {
@@ -1461,10 +1462,10 @@ async function promptSession(
     let original: string;
     if (prompt.type === "command") {
       original = `/${prompt.name}${prompt.arguments.trim() ? ` ${prompt.arguments}` : ""}`;
-      const values = await context.loadValues();
+      const { values, options } = await loadTranslationOptions(session, context);
       const args = values.translatePrompts && prompt.arguments.trim()
         ? await context.translator.translate(prompt.arguments, "user-to-agent", {
-            ...translationOptions(session, values),
+            ...options,
             priority: true,
           })
         : prompt.arguments;
@@ -1735,12 +1736,17 @@ function isImageMimeType(
   return IMAGE_MIME_TYPES.has(mimeType);
 }
 
-function translationOptions(session: ClaudeSession, values: TranslateSettingsValues) {
-  return {
+async function loadTranslationOptions(session: ClaudeSession, context: DispatchContext) {
+  // Stop rotates this controller. Never borrow the next turn's signal.
+  const signal = session.translationAbort.signal;
+  const values = await context.loadValues();
+  if (signal.aborted) throw new LlmRequestCanceledError();
+  const options = {
     contextKey: session.contextKey,
     promptBackend: values.claudePromptTranslationOptIn === true ? session.translationBackend : undefined,
-    signal: session.translationAbort.signal,
+    signal,
   };
+  return { values, options };
 }
 
 /**
@@ -1754,8 +1760,7 @@ async function buildMessageBlocks(
   context: DispatchContext,
   session: ClaudeSession,
 ): Promise<SdkContentBlock[]> {
-  const values = await context.loadValues();
-  const options = translationOptions(session, values);
+  const { values, options } = await loadTranslationOptions(session, context);
   const translate = values.translatePrompts
     ? (text: string) =>
         context.translator.translate(text, "user-to-agent", { ...options, priority: true })
@@ -2775,10 +2780,10 @@ async function requestQuestionPermission(
     : [];
   let translatedQuestions = originalQuestions;
   try {
-    const values = await context.loadValues();
+    const { values, options } = await loadTranslationOptions(session, context);
     if (values.translateResponses) {
       translatedQuestions = await translateQuestionsForDisplay(originalQuestions, (text) =>
-        context.translator.translate(text, "agent-to-user", { contextKey: session.contextKey, signal: session.translationAbort.signal }),
+        context.translator.translate(text, "agent-to-user", { contextKey: session.contextKey, signal: options.signal }),
       );
     }
   } catch {
@@ -2866,8 +2871,7 @@ async function resolveQuestionAllow(
   session: ClaudeSession,
 ): Promise<void> {
   try {
-    const values = await context.loadValues();
-    const options = translationOptions(session, values);
+    const { values, options } = await loadTranslationOptions(session, context);
     const translate = values.translatePrompts
       ? (text: string) =>
           context.translator.translate(text, "user-to-agent", { ...options, priority: true })

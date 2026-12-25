@@ -48852,7 +48852,33 @@ function resolveTranslationBatchSystemPrompt(settings, pair) {
 }
 
 // server/google-nmt.ts
-var literal2 = /\x60+[^\x60\r\n]*\x60+|https?:\/\/[^\s)\]]+|!?\[[^\[\]]*\]\([^()]*\)|(?:\b[\w.-]{1,256})?\/[\w.\/-]+|--[\w-]+|\b[a-zA-Z0-9]+(?:[_.][a-zA-Z0-9]+)+\b|\b[a-z]+[A-Z]\w*\b|\*\*|~~|__|\|/g;
+function maskInline(text, save) {
+  const previous = /* @__PURE__ */ new Map();
+  const ends = /* @__PURE__ */ new Map();
+  for (const match of text.matchAll(/\x60+/g)) {
+    const width = match[0].length;
+    const start = previous.get(width);
+    if (start !== void 0) ends.set(start, match.index + width);
+    previous.set(width, match.index);
+  }
+  const literal2 = /\x60+|!?\[([^\[\]]*)\]\((?:[^()]|\([^()]*\))*\)|https?:\/\/[^\s)\]\x60]+|(?:\b[\w.-]{1,256})?\/[\w.\/-]+|--[\w-]+|\b[a-zA-Z0-9]+(?:[_.][a-zA-Z0-9]+)+\b|\b[a-z]+[A-Z]\w*\b|\*\*|~~|__|\|/g;
+  let masked = "";
+  let cursor = 0;
+  for (let match; match = literal2.exec(text); ) {
+    const [part, label] = match;
+    masked += text.slice(cursor, match.index);
+    if (label && part.startsWith("[")) {
+      const open3 = save("[");
+      const close = save(part.slice(1 + label.length));
+      masked += open3 + maskInline(label, save) + close;
+    } else {
+      literal2.lastIndex = ends.get(match.index) ?? literal2.lastIndex;
+      masked += save(text.slice(match.index, literal2.lastIndex));
+    }
+    cursor = literal2.lastIndex;
+  }
+  return masked + text.slice(cursor);
+}
 function plan(texts, batch, maxChars) {
   const queries = [];
   const used = new Set(texts.flatMap((text) => text.match(/__PT[0-9]+_/g) ?? []));
@@ -48861,24 +48887,31 @@ function plan(texts, batch, maxChars) {
   const prefix = "__PT" + id2 + "_";
   const token = new RegExp(prefix + "([0-9]+)__", "g");
   const lines = texts.map((text) => {
-    let fence = "";
+    let fence;
     return text.split(/(\r\n|\r|\n)/).map((line) => {
-      const boundary = /^\s*(\x60{3,}|~{3,})/.exec(line)?.[1];
-      if (fence) {
-        if (boundary?.startsWith(fence) && line.trim() === boundary) fence = "";
-        return () => line;
+      if (fence?.quotes && line.trim() && !line.replace(/\s/g, "").startsWith(fence.quotes)) {
+        fence = void 0;
       }
+      const boundary = /^\s*((?:>\s*|(?:[-+*]|\d+[.)])\s+)*)(\x60{3,}|~{3,})/.exec(line);
       if (boundary) {
-        fence = boundary;
-        return () => line;
+        const [, container, marker] = boundary;
+        const rest = line.slice(boundary[0].length);
+        if (fence) {
+          if (marker.startsWith(fence.marker) && !rest.trim() && container.replace(/\s/g, "") === fence.quotes) fence = void 0;
+          return () => line;
+        }
+        if (marker.startsWith("~") || !rest.includes("`")) {
+          fence = { marker, quotes: container.replace(/[^>]/g, "") };
+        }
       }
+      if (fence) return () => line;
       if (!line.trim()) return () => line;
-      if (/^(?: {4}|\t)/.test(line) && !new RegExp("\\p{Script=Han}", "u").test(line) && /^\s*(?:[{}]|(?:const|let|var|def|class|function)\s|[\w.]+(?:\s*=|\())/.test(line)) return () => line;
+      if (/^(?: {4}|\t)/.test(line) && /^\s*(?:[{}]|(?:const|let|var|def|class|function)\s|[\w.]+(?:\s*=|\())/.test(line)) return () => line;
       const start = /^\s*(?:(?:#+|>|[-+*]|\d+[.)])\s+)*/.exec(line)[0];
       const body = line.slice(start.length).trimEnd();
       const end = line.slice(start.length + body.length);
       const originals = [];
-      const masked = body.replace(literal2, (part) => prefix + (originals.push(part) - 1) + "__");
+      const masked = maskInline(body, (part) => prefix + (originals.push(part) - 1) + "__");
       if (!/[\p{L}]/u.test(masked.replace(token, ""))) return () => line;
       if (Buffer.byteLength(JSON.stringify(masked)) >= 94e3 || masked.length > maxChars && Array.from(masked).length > maxChars) {
         const error51 = new InvalidCompletionError("Line exceeds the Google Cloud Translation request limit");
@@ -48892,9 +48925,19 @@ function plan(texts, batch, maxChars) {
         const seen = /* @__PURE__ */ new Set();
         const answer = answers[index]?.trim();
         if (!answer || /[\r\n]/.test(answer)) throw invalid();
-        const restored = answer.replace(token, (_3, raw) => {
+        let link;
+        const restored = answer.replace(token, (marker, raw, offset) => {
           const n = Number(raw);
           if (String(n) !== raw || n >= originals.length || seen.has(n)) throw invalid();
+          if (originals[n] === "[") {
+            if (link || answer[offset - 1] === "!") throw invalid();
+            link = { close: n + 1, start: offset + marker.length };
+          } else if (originals[n].startsWith("](")) {
+            if (link?.close !== n) throw invalid();
+            const label = answer.slice(link.start, offset);
+            if (!label.trim() || /[\[\]]/.test(label)) throw invalid();
+            link = void 0;
+          }
           seen.add(n);
           return originals[n];
         });
@@ -48969,7 +49012,10 @@ async function translateGoogle(input, { apiKey, model }, deadline, signal, fetch
         body: JSON.stringify({ ...base, q: q2 }),
         signal: controller.signal
       });
-      const body = await readBoundedResponseText(response);
+      const body = await readBoundedResponseText(response).catch((error51) => {
+        if (!response.ok) throw httpError(response.status, "");
+        throw error51;
+      });
       if (response.status === 403 && isGoogleQuota(body)) {
         throw new EndpointUnavailable("Google Cloud Translation quota exceeded", "quota", "quota");
       }
@@ -49060,7 +49106,11 @@ function createTranslationClient(configured, options) {
             const producers = rows.map(() => endpoint);
             if (rows.every((row) => row instanceof Error)) throw rows[0];
             for (const [i, row] of rows.entries()) {
-              if (!(row instanceof Error) || !canAdvance(row, index, firstAttempt) || index + 1 === endpoints.length) continue;
+              if (!(row instanceof Error) || !canAdvance(row, index, firstAttempt)) continue;
+              if (index + 1 === endpoints.length) {
+                if (!single && row instanceof EndpointUnavailable) rows[i] = exhausted(row.reason);
+                continue;
+              }
               try {
                 rows[i] = await run(source.batch.messages(i), {
                   signal: request?.signal,
@@ -49083,9 +49133,11 @@ function createTranslationClient(configured, options) {
           return success2(result);
         }
         const client = createLlmClient({
+          // attempt.deadline bounds startup and buffered work. Visible
+          // streams get the full configured idle interval after first text.
           ...endpoint,
           protocol: endpoint.protocol,
-          timeoutMs,
+          timeoutMs: options.timeoutMs,
           allowLegacyEof: single,
           promptCacheKey: index === 0 ? options.promptCacheKey : void 0
         }, options);
@@ -49107,6 +49159,7 @@ function createTranslationClient(configured, options) {
         if (request?.signal?.aborted || isTranslationCanceled(error51)) throw new LlmRequestCanceledError();
         if (single) throw error51;
         if (emitted) {
+          if (error51 instanceof InvalidCompletionError) throw error51;
           const failure = new Error(TRANSLATION_ROUTE_FAILED + " (stream interrupted)");
           if (isTransportFailure(error51)) failure.name = "TranslationStreamInterrupted";
           throw failure;
@@ -49715,7 +49768,7 @@ ${snapshot.memory}` : systemPrompt;
       }
     }
     const userContent = wrapTranslationInput(text);
-    const route = values.endpoints.map(serviceId);
+    const route = values.endpoints.map((e) => digest(JSON.stringify([serviceId(e), e.apiKey, e.fastMode ?? false])));
     return {
       key,
       source,
@@ -49854,18 +49907,24 @@ ${snapshot.memory}` : prepared.systemPrompt;
           },
           { signal: sessionSignal, priority }
         ),
-        signal
+        // A display waiter can keep shared HTTP alive, but cannot own Claude quota.
+        // SDK global types omit Node's AbortSignal.any.
+        promptBackend && route.ownerSignal ? AbortSignal.any([signal, route.ownerSignal]) : signal
       ).finally(done);
       commitTranslation(prepared, source, translated, direction);
       return translated;
     };
   }
-  function joinOrStart(prepared, produce, options) {
+  function joinOrStart(prepared, source, produce, options) {
     const joined = inflight.join(prepared.inflightKey, options);
-    if (joined !== void 0) return joined;
+    if (joined !== void 0) return joined.then((text) => rememberJoined(prepared, source, text));
     const committed = prepared.readCache();
-    if (committed !== void 0) return Promise.resolve(committed);
+    if (committed !== void 0) return Promise.resolve(rememberJoined(prepared, source, committed));
     return inflight.start(prepared.inflightKey, produce, options);
+  }
+  function rememberJoined(prepared, source, text) {
+    if (prepared.direction === "user-to-agent") rememberOriginalFragment(cache, text, source, prepared.originalPrefix);
+    return text;
   }
   async function joinBounded(joined, timeoutMs, outer) {
     const controller = new AbortController();
@@ -49987,6 +50046,7 @@ ${snapshot.memory}` : prepared.systemPrompt;
         if (parts === null) continue;
         const display = translated.slice(parts.prefix.length);
         const providers = /* @__PURE__ */ new Set();
+        const namespace = claudePrefix(options?.contextKey);
         for (const fragment of variant) {
           const part = promptTranslationParts(fragment.original);
           if (!part || fragment.original === fragment.translated) continue;
@@ -49995,9 +50055,15 @@ ${snapshot.memory}` : prepared.systemPrompt;
           const producer = values.endpoints.find((e) => readCached(key, values, e) === result);
           if (producer) providers.add(serviceId(producer));
           else if (values.claudePromptTranslationOptIn && cache.get(hiddenKey(key)) === result) providers.add("hidden");
-          else if (!options?.fromTranscript) continue variantsLoop;
+          else {
+            if (!options?.fromTranscript) continue variantsLoop;
+            const back = promptKey(values, result, scope, "agent-to-user");
+            const source = values.endpoints.find((e) => readCached(back, values, e) === part.body);
+            if (!source) continue variantsLoop;
+            providers.add(serviceId(source));
+          }
         }
-        const namespace = claudePrefix(options?.contextKey);
+        if (!providers.size && display !== parts.body) continue;
         const write = (key) => {
           cache.set(namespace + displayKey(key), JSON.stringify({ providers: [...providers], display }));
         };
@@ -50020,16 +50086,18 @@ ${snapshot.memory}` : prepared.systemPrompt;
         if (raw !== void 0) {
           try {
             const { providers, display } = JSON.parse(raw);
-            if (typeof display === "string" && Array.isArray(providers) && providers.every((p) => enabled.has(p))) return display;
+            if (typeof display !== "string" || !Array.isArray(providers)) return void 0;
+            if (providers.length ? providers.every((p) => enabled.has(p)) : display === text) return display;
           } catch {
+            return void 0;
           }
-          return void 0;
+          return null;
         }
         return restoreV1Display(cache, values.endpoints, key, namespace, stored);
       };
       const own = read(promptKey(values, text, scope));
-      if (own !== void 0 || scope === void 0) return own;
-      return read(promptKey(values, text));
+      if (own !== void 0 || scope === void 0) return own ?? void 0;
+      return read(promptKey(values, text)) ?? void 0;
     },
     async translate(text, direction, options) {
       const prepared = await setup(text, direction, options?.contextKey);
@@ -50060,10 +50128,14 @@ ${snapshot.memory}` : prepared.systemPrompt;
           prepared.totalTimeoutMs,
           options?.signal
         );
-        if (joined !== void 0) return joined;
+        if (joined !== void 0) return rememberJoined(prepared, text, joined);
       }
-      const produce = completeProducer(prepared, text, direction, { priority: options?.priority, promptBackend });
-      return joinOrStart(prepared, produce, {
+      const produce = completeProducer(prepared, text, direction, {
+        priority: options?.priority,
+        promptBackend,
+        ownerSignal: options?.signal
+      });
+      return joinOrStart(prepared, text, produce, {
         display: !options?.priority && !promptBackend,
         signal: options?.signal
       });
@@ -50075,7 +50147,7 @@ ${snapshot.memory}` : prepared.systemPrompt;
         if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, text, claudePrefix(options?.contextKey));
         return prepared.cached;
       }
-      return joinOrStart(prepared, streamProducer(prepared, text, direction, options?.priority === true), {
+      return joinOrStart(prepared, text, streamProducer(prepared, text, direction, options?.priority === true), {
         display: true,
         onProgress: deltaForwarder(onDelta),
         signal: options?.signal
@@ -50117,7 +50189,7 @@ ${snapshot.memory}` : prepared.systemPrompt;
         }
         const committed = prepared.readCache();
         if (committed !== void 0) {
-          finish(index, committed);
+          finish(index, rememberJoined(prepared, source, committed));
           continue;
         }
         misses.set(index, prepared);
@@ -50195,7 +50267,7 @@ ${snapshot.memory}` : prepared.systemPrompt;
         if (joined === void 0) {
           throw new Error("Invariant: a follower's translation is not in flight");
         }
-        track(index, joined);
+        track(index, joined.then((text) => rememberJoined(prepared, texts[index] ?? "", text)));
       }
       const outcomes = await Promise.allSettled(waits);
       for (const outcome of outcomes) {
@@ -50254,9 +50326,9 @@ function serviceKey(key, endpoint, raw = false) {
 }
 var hiddenKey = (key) => "hidden:" + JSON.stringify(key);
 var displayKey = (key) => "prompt-display:v2:" + JSON.stringify(key);
-function promptKey(values, text, scopeKey) {
-  const pair = resolveLanguagePair(values, "user-to-agent");
-  return cacheKey({ text, direction: "user-to-agent", pair, systemPrompt: resolveTranslationSystemPrompt(values, pair), scopeKey });
+function promptKey(values, text, scopeKey, direction = "user-to-agent") {
+  const pair = resolveLanguagePair(values, direction);
+  return cacheKey({ text, direction, pair, systemPrompt: resolveTranslationSystemPrompt(values, pair), scopeKey });
 }
 function oldBackupPrefixes(e) {
   const urls = /* @__PURE__ */ new Set([requestBaseUrl(e.baseUrl), e.baseUrl]);
@@ -50265,11 +50337,10 @@ function oldBackupPrefixes(e) {
 function restoreV1Display(cache, endpoints, key, namespace, stored) {
   for (const endpoint of endpoints) {
     const old = PROMPT_DISPLAY_KEY_PREFIX + serviceKey(key, endpoint);
-    let display = cache.get(namespace + old) ?? cache.get(old);
+    const routed = cache.get("routed:" + old);
+    let display;
     let providers = [serviceId(endpoint)];
-    if (display === void 0) {
-      const routed = cache.get("routed:" + old);
-      if (!routed) continue;
+    if (routed !== void 0) {
       try {
         const data = JSON.parse(routed);
         if (typeof data.display !== "string" || !Array.isArray(data.providers)) continue;
@@ -50278,12 +50349,15 @@ function restoreV1Display(cache, endpoints, key, namespace, stored) {
           if ((e.reasoningEffort ?? "default") !== "default") continue;
           for (const prefix of oldBackupPrefixes(e)) enabled.set(prefix, serviceId(e));
         }
-        if (!data.providers.every((p) => enabled.has(p))) continue;
+        if (!data.providers.length || !data.providers.every((p) => enabled.has(p))) return null;
         providers = data.providers.map((p) => enabled.get(p));
         display = data.display;
       } catch {
         continue;
       }
+    } else {
+      display = cache.get(namespace + old) ?? cache.get(old);
+      if (display === void 0) continue;
     }
     cache.set(stored, JSON.stringify({ providers, display }));
     return display;
@@ -54278,7 +54352,7 @@ async function promptSession(input, context) {
     return active2;
   };
   const active = context.forkCoordinator ? await context.forkCoordinator.exclusive(session.contextKey, async () => reserve()) : reserve();
-  if (!active) return;
+  if (!active || session.closed || session.active !== active) return;
   try {
     const prompt = input.prompt.input;
     if (command !== void 0) {
@@ -54289,9 +54363,9 @@ async function promptSession(input, context) {
     let original;
     if (prompt.type === "command") {
       original = `/${prompt.name}${prompt.arguments.trim() ? ` ${prompt.arguments}` : ""}`;
-      const values = await context.loadValues();
+      const { values, options } = await loadTranslationOptions(session, context);
       const args = values.translatePrompts && prompt.arguments.trim() ? await context.translator.translate(prompt.arguments, "user-to-agent", {
-        ...translationOptions(session, values),
+        ...options,
         priority: true
       }) : prompt.arguments;
       blocks = [{ type: "text", text: `/${prompt.name}${args.trim() ? ` ${args}` : ""}` }];
@@ -54549,16 +54623,19 @@ var IMAGE_MIME_TYPES = /* @__PURE__ */ new Set(["image/jpeg", "image/png", "imag
 function isImageMimeType(mimeType) {
   return IMAGE_MIME_TYPES.has(mimeType);
 }
-function translationOptions(session, values) {
-  return {
+async function loadTranslationOptions(session, context) {
+  const signal = session.translationAbort.signal;
+  const values = await context.loadValues();
+  if (signal.aborted) throw new LlmRequestCanceledError();
+  const options = {
     contextKey: session.contextKey,
     promptBackend: values.claudePromptTranslationOptIn === true ? session.translationBackend : void 0,
-    signal: session.translationAbort.signal
+    signal
   };
+  return { values, options };
 }
 async function buildMessageBlocks(content, context, session) {
-  const values = await context.loadValues();
-  const options = translationOptions(session, values);
+  const { values, options } = await loadTranslationOptions(session, context);
   const translate = values.translatePrompts ? (text) => context.translator.translate(text, "user-to-agent", { ...options, priority: true }) : async (text) => text;
   const blocks = [];
   const displayFragments = [];
@@ -55340,11 +55417,11 @@ async function requestQuestionPermission(session, input, toolOptions, context) {
   const originalQuestions = Array.isArray(requestInput.questions) ? requestInput.questions : [];
   let translatedQuestions = originalQuestions;
   try {
-    const values = await context.loadValues();
+    const { values, options } = await loadTranslationOptions(session, context);
     if (values.translateResponses) {
       translatedQuestions = await translateQuestionsForDisplay(
         originalQuestions,
-        (text) => context.translator.translate(text, "agent-to-user", { contextKey: session.contextKey, signal: session.translationAbort.signal })
+        (text) => context.translator.translate(text, "agent-to-user", { contextKey: session.contextKey, signal: options.signal })
       );
     }
   } catch {
@@ -55404,8 +55481,7 @@ async function respondToPermission(session, permissionId, response, context) {
 }
 async function resolveQuestionAllow(question, response, resolve7, context, session) {
   try {
-    const values = await context.loadValues();
-    const options = translationOptions(session, values);
+    const { values, options } = await loadTranslationOptions(session, context);
     const translate = values.translatePrompts ? (text) => context.translator.translate(text, "user-to-agent", { ...options, priority: true }) : async (text) => text;
     const answers = await resolveQuestionAnswers(
       question.translatedQuestions,

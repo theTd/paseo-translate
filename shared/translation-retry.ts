@@ -60,6 +60,9 @@ export function isPermanentTranslationHttpRefusal(error: unknown): boolean {
  */
 export function classifyTranslationError(error: unknown): TranslationErrorKind {
   const message = error instanceof Error ? error.message : String(error);
+  // The display chain stops immediately on this marker. A 402 inside it
+  // describes the last service, not a permanent rejection of the whole route.
+  if (routeExhausted(message)) return "retryable";
   if (message.includes(TRANSLATION_BUSY_MESSAGE)) return "busy";
   if (
     message.includes("Invalid translation response:") ||

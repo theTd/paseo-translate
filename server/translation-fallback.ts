@@ -1,7 +1,7 @@
 import { TRANSLATION_ROUTE_FAILED } from "../shared/translation-retry";
 import {
   createLlmClient, isTransportFailure, isTranslationCanceled, LlmRequestCanceledError, EndpointUnavailable, StreamRefusedError,
-  type ChatMessage, type LlmClient, type LlmRequestOptions,
+  InvalidCompletionError, type ChatMessage, type LlmClient, type LlmRequestOptions,
 } from "./llm-client";
 
 import { translateGoogle, type TranslationSource } from "./google-nmt";
@@ -89,7 +89,13 @@ export function createTranslationClient(
             const producers = rows.map(() => endpoint);
             if (rows.every(row => row instanceof Error)) throw rows[0];
             for (const [i, row] of rows.entries()) {
-              if (!(row instanceof Error) || !canAdvance(row, index, firstAttempt) || index + 1 === endpoints.length) continue;
+              if (!(row instanceof Error) || !canAdvance(row, index, firstAttempt)) continue;
+              if (index + 1 === endpoints.length) {
+                // Positional errors bypass the outer catch. Mark a spent route
+                // here too, so the renderer won't immediately replay it.
+                if (!single && row instanceof EndpointUnavailable) rows[i] = exhausted(row.reason);
+                continue;
+              }
               try {
                 rows[i] = await run(source.batch.messages(i), {
                   signal: request?.signal, deadline,
@@ -109,7 +115,9 @@ export function createTranslationClient(
           return success(result);
         }
         const client = createLlmClient({
-          ...endpoint, protocol: endpoint.protocol, timeoutMs, allowLegacyEof: single,
+          // attempt.deadline bounds startup and buffered work. Visible
+          // streams get the full configured idle interval after first text.
+          ...endpoint, protocol: endpoint.protocol, timeoutMs: options.timeoutMs, allowLegacyEof: single,
           promptCacheKey: index === 0 ? options.promptCacheKey : undefined,
         }, options);
         if (!onDelta) return success(await client.complete(messages, attempt));
@@ -132,6 +140,7 @@ export function createTranslationClient(
         // A single service keeps its own error classification and recovery semantics.
         if (single) throw error;
         if (emitted) {
+          if (error instanceof InvalidCompletionError) throw error;
           const failure = new Error(TRANSLATION_ROUTE_FAILED + " (stream interrupted)");
           if (isTransportFailure(error)) failure.name = "TranslationStreamInterrupted";
           throw failure;

@@ -129,3 +129,27 @@ it.each([{ userLanguage: "fr" }, { agentLanguage: "de" }, { translateResponses: 
     await expect(tr.translate("First attempt", "agent-to-user", { contextKey: "live" })).rejects.toThrow("settings changed");
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
+
+it("shares a pending host lookup per agent, then retries a failed lookup", async () => {
+  const scope = createTranslationScope();
+  const refresh = vi.fn().mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue({ agent: { provider: "translate-codex" } });
+  const context = { paseo: { agents: { ref: () => ({ refresh }) } } } as unknown as Parameters<typeof scope.resolve>[1];
+  await Promise.all(["a", "a", "b"].map(id => scope.resolve(id, context)));
+  expect(refresh).toHaveBeenCalledTimes(2);
+  expect(scope.providerFor("a")).toBeUndefined();
+  expect(scope.providerFor("b")).toBe("translate-codex");
+  await scope.resolve("a", context);
+  expect(scope.providerFor("a")).toBe("translate-codex");
+});
+
+it("ignores a historical lookup superseded by a live session that has since closed", async () => {
+  const scope = createTranslationScope();
+  const refresh = async () => ({ agent: { provider: "translate-claude" } });
+  const context = { paseo: { agents: { ref: () => ({ refresh }) } } } as unknown as Parameters<typeof scope.resolve>[1];
+  const lookup = scope.resolve("a", context);
+  scope.record("a", "claude");
+  scope.close("a");
+  await lookup;
+  expect(scope.providerFor("a")).toBeUndefined();
+});

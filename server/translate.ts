@@ -555,9 +555,9 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       }
     }
     const userContent = wrapTranslationInput(text);
-    // Changing a backup must not invalidate completed translations. Only
-    // concurrent jobs need to agree on which services may receive the text.
-    const route = values.endpoints.map(serviceId);
+    // Concurrent jobs must agree on destinations and credentials. Never put
+    // these in-memory fingerprints in completed translations or history.
+    const route = values.endpoints.map(e => digest(JSON.stringify([serviceId(e), e.apiKey, e.fastMode ?? false])));
     return {
       key,
       source,
@@ -701,7 +701,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     prepared: PreparedMiss,
     source: string,
     direction: TranslateDirection,
-    route: { priority?: boolean; promptBackend?: TranslationBackend; recoveryDeadline?: number },
+    route: { priority?: boolean; promptBackend?: TranslationBackend; recoveryDeadline?: number; ownerSignal?: AbortSignal },
   ): (context: Pick<InflightProducerContext, "signal">) => Promise<string> {
     const { priority, promptBackend, recoveryDeadline } = route;
     return async ({ signal }) => {
@@ -734,7 +734,11 @@ export function createTranslator(deps: TranslatorDeps): Translator {
           },
           { signal: sessionSignal, priority },
         ),
-        signal,
+        // A display waiter can keep shared HTTP alive, but cannot own Claude quota.
+        // SDK global types omit Node's AbortSignal.any.
+        promptBackend && route.ownerSignal
+          ? (AbortSignal as typeof AbortSignal & { any(signals: AbortSignal[]): AbortSignal }).any([signal, route.ownerSignal])
+          : signal,
       ).finally(done);
       commitTranslation(prepared, source, translated, direction);
       return translated;
@@ -749,14 +753,22 @@ export function createTranslator(deps: TranslatorDeps): Translator {
    */
   function joinOrStart(
     prepared: PreparedMiss,
+    source: string,
     produce: (context: InflightProducerContext) => Promise<string>,
     options: InflightWaitOptions,
   ): Promise<string> {
     const joined = inflight.join(prepared.inflightKey, options);
-    if (joined !== undefined) return joined;
+    if (joined !== undefined) return joined.then(text => rememberJoined(prepared, source, text));
     const committed = prepared.readCache();
-    if (committed !== undefined) return Promise.resolve(committed);
+    if (committed !== undefined) return Promise.resolve(rememberJoined(prepared, source, committed));
     return inflight.start(prepared.inflightKey, produce, options);
+  }
+
+  // A context-free producer may belong to another provider. Each waiter
+  // records its own reverse link without committing another transcript turn.
+  function rememberJoined(prepared: PreparedMiss, source: string, text: string) {
+    if (prepared.direction === "user-to-agent") rememberOriginalFragment(cache, text, source, prepared.originalPrefix);
+    return text;
   }
 
   /**
@@ -927,6 +939,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
         // A composed bubble can contain fragments from multiple endpoints.
         // Preserve the exact originals independently for replay and titles.
         const providers = new Set<string>();
+        const namespace = claudePrefix(options?.contextKey);
         for (const fragment of variant) {
           const part = promptTranslationParts(fragment.original);
           if (!part || fragment.original === fragment.translated) continue;
@@ -935,11 +948,17 @@ export function createTranslator(deps: TranslatorDeps): Translator {
           const producer = values.endpoints.find(e => readCached(key, values, e) === result);
           if (producer) providers.add(serviceId(producer));
           else if (values.claudePromptTranslationOptIn && cache.get(hiddenKey(key)) === result) providers.add("hidden");
-          // Never persist a live translation whose producer was evicted or revoked.
-          // Transcript replay already has the original agent text.
-          else if (!options?.fromTranscript) continue variantsLoop;
+          else {
+            // On replay, the shown original may itself be a back-translation.
+            // Only trust it while its producing service is still configured.
+            if (!options?.fromTranscript) continue variantsLoop;
+            const back = promptKey(values, result, scope, "agent-to-user");
+            const source = values.endpoints.find(e => readCached(back, values, e) === part.body);
+            if (!source) continue variantsLoop;
+            providers.add(serviceId(source));
+          }
         }
-        const namespace = claudePrefix(options?.contextKey);
+        if (!providers.size && display !== parts.body) continue;
         const write = (key: TranslationKey) => {
           cache.set(namespace + displayKey(key), JSON.stringify({ providers: [...providers], display }));
         };
@@ -963,7 +982,9 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       if (sameLanguage(values.userLanguage, values.agentLanguage)) return text;
       const scope = promptDisplayScope(values, options?.contextKey);
       const namespace = claudePrefix(options?.contextKey);
-      const read = (key: TranslationKey): string | undefined => {
+      // A revoked snapshot is not a miss: a different session's scope-free
+      // display must not replace what this session actually sent.
+      const read = (key: TranslationKey): string | null | undefined => {
         const enabled = new Set(values.endpoints.map(serviceId));
         if (values.claudePromptTranslationOptIn && namespace) enabled.add("hidden");
         const stored = namespace + displayKey(key);
@@ -971,15 +992,16 @@ export function createTranslator(deps: TranslatorDeps): Translator {
         if (raw !== undefined) {
           try {
             const { providers, display } = JSON.parse(raw);
-            if (typeof display === "string" && Array.isArray(providers) && providers.every(p => enabled.has(p))) return display;
-          } catch { /* Damaged cache entries are misses. */ }
-          return undefined;
+            if (typeof display !== "string" || !Array.isArray(providers)) return undefined;
+            if (providers.length ? providers.every(p => enabled.has(p)) : display === text) return display;
+          } catch { return undefined; }
+          return null;
         }
         return restoreV1Display(cache, values.endpoints, key, namespace, stored);
       };
       const own = read(promptKey(values, text, scope));
-      if (own !== undefined || scope === undefined) return own;
-      return read(promptKey(values, text));
+      if (own !== undefined || scope === undefined) return own ?? undefined;
+      return read(promptKey(values, text)) ?? undefined;
     },
     async translate(text, direction, options) {
       const prepared = await setup(text, direction, options?.contextKey);
@@ -997,7 +1019,6 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       // renders, concurrently with this fail-closed translation. Sharing the
       // in-flight request makes both see one result: the bubble shows
       // exactly what the agent received, billed once.
-      // (The producer's commit records the reverse entry for every waiter.)
       const promptBackend = direction === "user-to-agent" && prepared.recordContext ? options?.promptBackend : undefined;
       if (inflight.has(prepared.inflightKey)) {
         const deadline = Date.now() + prepared.totalTimeoutMs;
@@ -1018,10 +1039,12 @@ export function createTranslator(deps: TranslatorDeps): Translator {
           prepared.totalTimeoutMs,
           options?.signal,
         );
-        if (joined !== undefined) return joined;
+        if (joined !== undefined) return rememberJoined(prepared, text, joined);
       }
-      const produce = completeProducer(prepared, text, direction, { priority: options?.priority, promptBackend });
-      return joinOrStart(prepared, produce, {
+      const produce = completeProducer(prepared, text, direction, {
+        priority: options?.priority, promptBackend, ownerSignal: options?.signal,
+      });
+      return joinOrStart(prepared, text, produce, {
         display: !options?.priority && !promptBackend,
         signal: options?.signal,
       });
@@ -1033,7 +1056,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
         if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, text, claudePrefix(options?.contextKey));
         return prepared.cached;
       }
-      return joinOrStart(prepared, streamProducer(prepared, text, direction, options?.priority === true), {
+      return joinOrStart(prepared, text, streamProducer(prepared, text, direction, options?.priority === true), {
         display: true,
         onProgress: deltaForwarder(onDelta),
         signal: options?.signal,
@@ -1084,7 +1107,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
         }
         const committed = prepared.readCache();
         if (committed !== undefined) {
-          finish(index, committed);
+          finish(index, rememberJoined(prepared, source, committed));
           continue;
         }
         misses.set(index, prepared);
@@ -1172,7 +1195,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
         if (joined === undefined) {
           throw new Error("Invariant: a follower's translation is not in flight");
         }
-        track(index, joined);
+        track(index, joined.then(text => rememberJoined(prepared, texts[index] ?? "", text)));
       }
 
       // Every item settles before the call does: a failure must not leave
@@ -1580,9 +1603,9 @@ function serviceKey(key: TranslationKey, endpoint: TranslationEndpoint, raw = fa
 const hiddenKey = (key: TranslationKey) => "hidden:" + JSON.stringify(key);
 const displayKey = (key: TranslationKey) => "prompt-display:v2:" + JSON.stringify(key);
 
-function promptKey(values: TranslateSettingsValues, text: string, scopeKey?: string) {
-  const pair = resolveLanguagePair(values, "user-to-agent");
-  return cacheKey({ text, direction: "user-to-agent", pair, systemPrompt: resolveTranslationSystemPrompt(values, pair), scopeKey });
+function promptKey(values: TranslateSettingsValues, text: string, scopeKey?: string, direction: TranslateDirection = "user-to-agent") {
+  const pair = resolveLanguagePair(values, direction);
+  return cacheKey({ text, direction, pair, systemPrompt: resolveTranslationSystemPrompt(values, pair), scopeKey });
 }
 
 function oldBackupPrefixes(e: TranslationEndpoint) {
@@ -1591,14 +1614,14 @@ function oldBackupPrefixes(e: TranslationEndpoint) {
 }
 
 function restoreV1Display(cache: TranslationCacheStore, endpoints: TranslationEndpoint[], key: TranslationKey,
-  namespace: string, stored: string): string | undefined {
+  namespace: string, stored: string): string | null | undefined {
   for (const endpoint of endpoints) {
     const old = PROMPT_DISPLAY_KEY_PREFIX + serviceKey(key, endpoint);
-    let display = cache.get(namespace + old) ?? cache.get(old);
+    // Legacy routed writes could leave a stale plain mirror behind.
+    const routed = cache.get("routed:" + old);
+    let display: string | undefined;
     let providers = [serviceId(endpoint)];
-    if (display === undefined) {
-      const routed = cache.get("routed:" + old);
-      if (!routed) continue;
+    if (routed !== undefined) {
       try {
         const data = JSON.parse(routed);
         if (typeof data.display !== "string" || !Array.isArray(data.providers)) continue;
@@ -1607,10 +1630,13 @@ function restoreV1Display(cache: TranslationCacheStore, endpoints: TranslationEn
           if ((e.reasoningEffort ?? "default") !== "default") continue;
           for (const prefix of oldBackupPrefixes(e)) enabled.set(prefix, serviceId(e));
         }
-        if (!data.providers.every((p: string) => enabled.has(p))) continue;
+        if (!data.providers.length || !data.providers.every((p: string) => enabled.has(p))) return null;
         providers = data.providers.map((p: string) => enabled.get(p));
         display = data.display;
       } catch { continue; }
+    } else {
+      display = cache.get(namespace + old) ?? cache.get(old);
+      if (display === undefined) continue;
     }
     cache.set(stored, JSON.stringify({ providers, display }));
     return display;

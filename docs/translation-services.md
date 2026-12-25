@@ -42,9 +42,10 @@ key. Translation LLM also accepts a project number in **Project ID** and
 uses `us-central1`.
 
 Both models receive plain text without instructions, glossary or history.
-The plugin protects common Markdown and code spans and rejects damaged
-placeholders. Translation LLM accepts up to 30,000 Unicode code points per
-request. A longer single line can fall back to another service.
+The plugin translates Markdown link labels while keeping destinations,
+inline code and fenced code local. It checks placeholders before restoring
+the original formatting. Support is limited to common Markdown patterns.
+Translation LLM accepts up to 30,000 Unicode code points per request. A longer single line can fall back to another service.
 
 **AI Studio** uses the [OpenAI-compatible API](https://ai.google.dev/gemini-api/docs/openai).
 Enter the Gemini key without a `Bearer` prefix. A Cloud Translation key
@@ -74,10 +75,13 @@ Paseo daemon. Leave the key blank only if the server allows it.
   hidden attempt. Non-streaming display requests also have a 25-second cap.
 - Keep-alive comments do not reset streaming timeouts. With backups, the stream must signal
   completion. A single endpoint can still end at clean EOF. Partial streams
-  are never combined or cached. A waiting prompt can restart once within budget.
+  are never combined or cached. A later reconnect can retry an exhausted
+  route, even when its last service ran out of credit. A waiting prompt can
+  restart once within budget.
 - Renaming and reordering preserve cached results. New entries ignore trailing
   URL slashes. Older entries migrate when read with their original URLs.
-  Removing a service stops reuse of its translations.
+  Removing a service or changing its model or reasoning effort prevents
+  reuse of the old translations. History replay keeps the original text.
 
 ## Upgrading existing settings
 

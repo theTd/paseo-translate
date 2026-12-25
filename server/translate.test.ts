@@ -539,6 +539,9 @@ describe("streaming translation jobs", () => {
     const context = createTranslationContextManager({ loadConfig: async () => values, memoryStore, sweepIntervalMs: 0 });
     const deps = { loadConfig: async () => values, context, cacheStore: createMemoryTranslationCacheStore(), fetchFn: async () => { throw new Error("Display must use its own prompt cache"); } };
     const translator = createTranslator(deps);
+    const replay = createTranslator({ ...deps, fetchFn: translatingFetch([], () => "bank") });
+    await replay.translate("financial bank", "agent-to-user", { contextKey: "agent-a" });
+    await replay.translate("river bank", "agent-to-user", { contextKey: "agent-b" });
     await translator.rememberPromptDisplay([{ original: "bank", translated: "financial bank" }], { fromTranscript: true, contextKey: "agent-a" });
     await translator.rememberPromptDisplay([{ original: "bank", translated: "river bank" }], { fromTranscript: true, contextKey: "agent-b" });
     const handler = createTranslateHandler(deps);
@@ -557,6 +560,8 @@ describe("streaming translation jobs", () => {
       { original: attachment, translated: attachment },
       { original: "World", translated: "DE:World" },
     ];
+    const producer = createTranslator({ ...deps, fetchFn: translatingFetch([], text => "DE:" + text) });
+    for (const text of ["Hello", "World"]) await producer.translate(text, "user-to-agent");
     await translator.rememberPromptDisplay(fragments, { fromTranscript: true });
     const manager = createTranslateStreamManager(deps);
     const full = await manager.start({ text: `Hello\n${attachment}\nWorld`, direction: "user-to-agent", sessionKey: "agent-1" });
@@ -984,13 +989,12 @@ describe("session translation context", () => {
     });
     const translator = createTranslator({
       loadConfig: async () => compactable,
-      fetchFn: async () => {
-        throw new Error("prompt display must come from its own cache");
-      },
+      fetchFn: translatingFetch([], text => "T:" + text),
       cacheStore: createMemoryTranslationCacheStore(),
       context,
     });
 
+    await translator.translate("Same prompt", "user-to-agent", { contextKey: "agent-1" });
     await translator.rememberPromptDisplay(
       [{ original: "Same prompt", translated: "T:Same prompt" }],
       { fromTranscript: true, contextKey: "agent-1" },
@@ -1034,6 +1038,9 @@ describe("session translation context", () => {
       },
     };
     const translator = createTranslator(deps);
+    const replay = createTranslator({ ...deps, fetchFn: translatingFetch([], () => "Same prompt") });
+    await replay.translate("T:Same prompt", "agent-to-user", { contextKey: "inner-acp-session" });
+    await replay.translate("T:own prompt", "agent-to-user", { contextKey: "agent-1" });
     await translator.rememberPromptDisplay(
       [{ original: "Same prompt", translated: "T:Same prompt" }],
       { fromTranscript: true, contextKey: "inner-acp-session" },
