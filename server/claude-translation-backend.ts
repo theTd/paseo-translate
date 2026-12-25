@@ -19,7 +19,8 @@ const launchKeys = new Set([
 ]);
 
 function hasHelper(settings: Record<string, unknown>): boolean {
-  return Boolean(settings.apiKeyHelper || settings.proxyAuthHelper || settings.awsCredentialExport ||
+  return Boolean(settings.apiKeyHelper || settings.proxyAuthHelper || settings.otelHeadersHelper ||
+    settings.awsCredentialExport ||
     settings.awsAuthRefresh || settings.gcpAuthRefresh || settings.policyHelper || settings.policyHelpers);
 }
 

@@ -53440,7 +53440,7 @@ var launchKeys = /* @__PURE__ */ new Set([
   "CLAUDE_CODE_OAUTH_REFRESH_TOKEN"
 ]);
 function hasHelper(settings) {
-  return Boolean(settings.apiKeyHelper || settings.proxyAuthHelper || settings.awsCredentialExport || settings.awsAuthRefresh || settings.gcpAuthRefresh || settings.policyHelper || settings.policyHelpers);
+  return Boolean(settings.apiKeyHelper || settings.proxyAuthHelper || settings.otelHeadersHelper || settings.awsCredentialExport || settings.awsAuthRefresh || settings.gcpAuthRefresh || settings.policyHelper || settings.policyHelpers);
 }
 async function resolveHiddenOptions(cwd, sessionEnv, settings, extraArgs, model, executable) {
   const configDir = import_node_path8.default.resolve(cwd, sessionEnv.CLAUDE_CONFIG_DIR || resolveClaudeConfigDir());
