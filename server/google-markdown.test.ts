@@ -101,3 +101,37 @@ it("resumes prose when leaving a quote that contains an unclosed code fence", as
   expect(sent).toEqual(["之后"]);
   expect(result).toBe("> ~~~js\n> secret text\nAfter");
 });
+
+it.each(["\n", "\r\n", "\r"])("keeps multiline inline code local with %j line endings", async newline => {
+  const code = ["``private alpha", "inner `literal`", "private beta``"].join(newline);
+  const text = "检查 " + code + " 完毕" + newline + "之后";
+  const { sent, result } = await exercise(text, q => q.replace("检查", "Check").replace("完毕", "done").replace("之后", "After"));
+  expect(sent).toEqual(["检查 __PT0_0__ 完毕", "之后"]);
+  expect(result).toBe("Check " + code + " done" + newline + "After");
+});
+
+it.each(["```", "- ```", "> ```"])("requires closing fences within three columns of the container for %s", async opener => {
+  const prefix = opener === "- ```" ? "  " : opener === "> ```" ? "> " : "";
+  const block = [opener, prefix + "    ```", prefix + "secret", prefix + "   ```"].join("\n");
+  expect(await exercise(block + "\n之后", () => "After")).toEqual({ sent: ["之后"], result: block + "\nAfter" });
+});
+
+it.each([
+  "运行：\n    ```\nsecret command\n    ```\n后续说明",
+  "运行：\n    ```js\n    secret\n    ```\n后续说明",
+  "运行：\n- > ```js\n  > secret\n  > ```\n  > 后续说明",
+])("resumes prose after indented or nested quote fences in %s", async text => {
+  const { sent, result } = await exercise(text, q => q.replace("后续说明", "After"));
+  expect(sent).toEqual(["运行：", "后续说明"]);
+  expect(result).toBe(text.replace("后续说明", "After"));
+});
+
+it.each([
+  "- 甲 `\n- 中间\n- 乙 `",
+  "# 甲 `\n中间\n# 乙 `",
+  "| 甲 ` |\n| 中间 |\n| 乙 ` |",
+  "甲 `\n> 中间\n乙 `",
+])("does not pair stray backticks across Markdown block boundaries in %s", async text => {
+  const { result } = await exercise(text, q => q.replace("中间", "Middle"));
+  expect(result).toBe(text.replace("中间", "Middle"));
+});

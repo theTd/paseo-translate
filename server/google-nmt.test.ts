@@ -305,3 +305,13 @@ it("keeps an unreadable Google 403 from forwarding the text to a backup", async 
   await expect(tr.translate("Private text", "user-to-agent")).rejects.toThrow("HTTP 403");
   expect(fetchFn).toHaveBeenCalledTimes(1);
 });
+
+it("preserves a local batch refusal when a sibling encounters quota exhaustion", async () => {
+  const batch = { messages: () => [], accept: () => {} };
+  const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response("", { status: 429 }));
+  const [large, sibling] = await translateGoogle({ texts: ["intro\n" + "文".repeat(32000) + "\nend", "hello"], pair, batch },
+    backup, Date.now() + 3000, undefined, fetchFn);
+  expect(JSON.parse(String(fetchFn.mock.calls[0][1]?.body)).q).toEqual(["hello"]);
+  expect(large).toMatchObject({ message: expect.stringContaining("request limit") });
+  expect(sibling).toMatchObject({ message: expect.stringContaining("429") });
+});

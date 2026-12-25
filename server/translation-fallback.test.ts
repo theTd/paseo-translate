@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { GOOGLE_NMT_URL, isSecureEndpointUrl, translateSettings } from "../shared/translate";
+import { GOOGLE_NMT_URL, isSecureEndpointUrl, translateSettings, unwrapTranslationInput } from "../shared/translate";
 import { classifyTranslationError, routeExhausted } from "../shared/translation-retry";
 import { completeStreamFirst, isTranslationCanceled } from "./llm-client";
 import { createTranslationClient } from "./translation-fallback";
@@ -360,4 +360,88 @@ it("does not contact a sole service revoked before a queued call starts", async 
   current.endpoints[0].apiKey = "replacement";
   await expect(client.complete(messages)).rejects.toThrow("settings changed");
   expect(fetchFn).not.toHaveBeenCalled();
+});
+
+it("retries only damaged Google rows as one tagged pack and caches by producer", async () => {
+  const google = { protocol: "google-nmt", baseUrl: GOOGLE_NMT_URL, apiKey: "test", model: "nmt" };
+  const settings = translateSettings.schema.parse({
+    userLanguage: "zh-CN", agentLanguage: "en", translationContextEnabled: false, endpoints: [google, backup],
+  });
+  const texts = ["run `a`", "done", "run `b`", "run `c`"];
+  const fetchFn = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ data: {
+      translations: ["lost", "完成", "lost", "lost"].map(translatedText => ({ translatedText })),
+    } }))
+    .mockImplementation(async (_, init) => {
+      const content = unwrapTranslationInput(JSON.parse(String(init?.body)).messages.at(-1).content).replaceAll("run ", "执行 ");
+      return Response.json({ choices: [{ message: { content } }] });
+    });
+  const translator = createTranslator({ loadConfig: async () => settings, fetchFn, providerFor: () => "translate-claude" });
+  expect(await translator.translateMany(texts, "agent-to-user")).toEqual(["执行 `a`", "完成", "执行 `b`", "执行 `c`"]);
+  expect(fetchFn).toHaveBeenCalledTimes(2);
+  expect(String(fetchFn.mock.calls[1][1]?.body)).not.toContain("done");
+  settings.endpoints = [backup];
+  expect(await translator.getCachedTranslation("done", "agent-to-user")).toBeUndefined();
+  expect(await translator.getCachedTranslation("run `c`", "agent-to-user")).toBe("执行 `c`");
+});
+
+it("maps a Google backup's remaining miss to the original message", async () => {
+  const google = { protocol: "google-nmt", baseUrl: GOOGLE_NMT_URL, apiKey: "test", model: "nmt" };
+  const model = "projects/demo-project/locations/us-central1/models/general/translation-llm";
+  const settings = translateSettings.schema.parse({
+    userLanguage: "zh-CN", agentLanguage: "en", translationContextEnabled: false,
+    endpoints: [google, { ...google, model }, backup],
+  });
+  const reply = (...texts: string[]) => Response.json({
+    data: { translations: texts.map(translatedText => ({ translatedText })) },
+  });
+  const fetchFn = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(reply("完成", "", ""))
+    .mockResolvedValueOnce(reply("第二", ""))
+    .mockResolvedValueOnce(ok());
+  const translator = createTranslator({ loadConfig: async () => settings, fetchFn, providerFor: () => "translate-claude" });
+  expect(await translator.translateMany(["done", "second", "third"], "agent-to-user")).toEqual(["完成", "第二", "translated"]);
+  expect(JSON.parse(String(fetchFn.mock.calls[1][1]?.body)).q).toEqual(["second", "third"]);
+  expect(unwrapTranslationInput(JSON.parse(String(fetchFn.mock.calls[2][1]?.body)).messages.at(-1).content)).toBe("third");
+});
+
+it("keeps quota and local limit errors separate even when every Google row fails", async () => {
+  const google = { protocol: "google-nmt" as const, baseUrl: GOOGLE_NMT_URL, apiKey: "test", model: "nmt" };
+  const accept = vi.fn();
+  const client = createTranslationClient([google], {
+    timeoutMs: 1000, fetchFn: async () => new Response("", { status: 429 }),
+    source: { texts: ["hello", "文".repeat(32000)], pair: { source: "en", target: "zh-CN" },
+      batch: { messages: () => [], accept } },
+  });
+  await client.complete(messages);
+  expect(accept.mock.calls[0][0].map((row: Error) => row.message)).toEqual([
+    expect.stringContaining("429"), expect.stringContaining("request limit"),
+  ]);
+});
+
+it("recovers missing subset tags at the responding backup without replaying earlier services", async () => {
+  const google = { protocol: "google-nmt", baseUrl: GOOGLE_NMT_URL, apiKey: "test", model: "nmt" };
+  const settings = translateSettings.schema.parse({
+    userLanguage: "zh-CN", agentLanguage: "en", translationContextEnabled: false,
+    endpoints: [google, primary, backup],
+  });
+  const chat = (content: string) => Response.json({ choices: [{ message: { content } }] });
+  const fetchFn = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ data: {
+      translations: ["", "完成", ""].map(translatedText => ({ translatedText })),
+    } }))
+    .mockResolvedValueOnce(new Response("", { status: 503 }))
+    .mockResolvedValueOnce(chat("no tags"))
+    .mockResolvedValueOnce(chat("第一"))
+    .mockResolvedValueOnce(chat("第三"));
+  const translator = createTranslator({ loadConfig: async () => settings, fetchFn, providerFor: () => "translate-claude" });
+  const texts = ["first", "done", "third"];
+  expect(await translator.translateMany(texts, "agent-to-user")).toEqual(["第一", "完成", "第三"]);
+  const url = backup.baseUrl + "/chat/completions";
+  expect(fetchFn.mock.calls.map(([u]) => u)).toEqual([GOOGLE_NMT_URL, primary.baseUrl + "/responses", url, url, url]);
+  expect(fetchFn.mock.calls.slice(3).map(([, init]) =>
+    unwrapTranslationInput(JSON.parse(String(init?.body)).messages.at(-1).content))).toEqual(["first", "third"]);
+  settings.endpoints = [backup];
+  expect(await Promise.all(texts.map(text => translator.getCachedTranslation(text, "agent-to-user"))))
+    .toEqual(["第一", undefined, "第三"]);
 });

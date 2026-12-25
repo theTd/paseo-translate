@@ -1,4 +1,4 @@
-import { isTransportFailure, LlmRequestCanceledError } from "./llm-client";
+import { isTranslationCanceled, isTransportFailure, LlmRequestCanceledError } from "./llm-client";
 import { createStepTracer } from "./memory-probe";
 
 const step = createStepTracer();
@@ -179,7 +179,11 @@ export function createTranslationInflightRegistry(): TranslationInflightRegistry
         for (const recover of entry.recoveries ?? []) {
           const result = recover({ partial: entry.partial.length > 0, transport, sharedSignal: controller.signal });
           // No new deltas. The final unary result replaces the display text.
-          if (result) return result;
+          if (result) return result.catch(failure => {
+            // A failed hidden rescue must not turn a spent HTTP route into a retry.
+            if (error.name === "TranslationRouteExhausted" && !isTranslationCanceled(failure)) throw error;
+            throw failure;
+          });
         }
         throw error;
       }).finally(() => {

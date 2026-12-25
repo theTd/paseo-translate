@@ -6,7 +6,8 @@ import {
 
 import { translateGoogle, type TranslationSource } from "./google-nmt";
 
-import type { TranslationEndpoint, TranslateSettingsValues } from "../shared/translate";
+import { translationRequestMessage, type TranslationEndpoint, type TranslateSettingsValues } from "../shared/translate";
+import { parseTranslationBatch, pickBatchNonce, wrapTranslationBatch } from "./translate-batch";
 
 /** A backup gets a second timeout window, shared by all remaining services. */
 export function routeTimeoutMs(timeoutMs: number, endpointCount: number): number {
@@ -100,7 +101,9 @@ export function createTranslationClient(
             // Google returns an ordered array, so never parse model-generated
             // delimiters. Only unfinished items can advance beyond this service.
             const producers = rows.map(() => endpoint);
-            if (rows.every(row => row instanceof Error)) throw rows[0];
+            // Only a shared failure can represent the entire batch.
+            if (rows[0] instanceof Error && rows.every(row => row === rows[0])) throw rows[0];
+            const retry: number[] = [];
             for (const [i, row] of rows.entries()) {
               if (!(row instanceof Error) || !canAdvance(row, index, firstAttempt)) continue;
               if (index + 1 === endpoints.length) {
@@ -110,14 +113,56 @@ export function createTranslationClient(
                 if (!single && reason !== undefined) rows[i] = exhausted(reason);
                 continue;
               }
+              retry.push(i);
+            }
+            if (retry.length) {
+              // Keep one upstream slot and one deadline. A Google backup
+              // supplies positional results, an LLM returns the subset tags.
+              const batch = source.batch;
+              const texts = retry.map(i => source.texts[i]);
+              const nonce = texts.length > 1 ? pickBatchNonce(texts) : undefined;
+              const subset: ChatMessage[] = nonce ? [
+                ...messages.slice(0, -1),
+                { role: "user", content: translationRequestMessage(wrapTranslationBatch(texts, nonce), source.pair, { batch: true }) },
+              ] : batch.messages(retry[0]);
+              const accept = (values: (string | Error)[], providers: TranslationEndpoint[]) => {
+                retry.forEach((i, j) => {
+                  rows[i] = values[j];
+                  producers[i] = providers[j];
+                });
+              };
               try {
-                rows[i] = await run(source.batch.messages(i), {
+                let producer: TranslationEndpoint | undefined;
+                const output = await run(subset, {
                   signal: request?.signal, deadline,
-                  translationSource: { texts: [source.texts[i]], pair: source.pair },
-                }, undefined, index + 1, provider => { producers[i] = provider; });
+                  translationSource: { texts, pair: source.pair, batch: nonce ? {
+                    messages: j => batch.messages(retry[j]), accept,
+                  } : undefined },
+                }, undefined, index + 1, provider => { producer = provider; });
+                if (producer) {
+                  const values = nonce ? parseTranslationBatch(output, texts.length, nonce) : [output];
+                  if (values) {
+                    accept(values, Array(texts.length).fill(producer));
+                  } else {
+                    // A tag-less model needs unary requests. Resume at that
+                    // model, still inside this pack's slot and deadline.
+                    const resume = endpoints.indexOf(producer);
+                    for (const i of retry) {
+                      try {
+                        rows[i] = await run(batch.messages(i), {
+                          signal: request?.signal, deadline,
+                          translationSource: { texts: [source.texts[i]], pair: source.pair },
+                        }, undefined, resume, provider => { producers[i] = provider; });
+                      } catch (error) {
+                        if (isTranslationCanceled(error)) throw error;
+                        if (error instanceof Error) rows[i] = error;
+                      }
+                    }
+                  }
+                }
               } catch (error) {
                 if (isTranslationCanceled(error)) throw error;
-                rows[i] = error instanceof Error ? error : row;
+                if (error instanceof Error) for (const i of retry) rows[i] = error;
               }
             }
             source.batch.accept(rows, producers);

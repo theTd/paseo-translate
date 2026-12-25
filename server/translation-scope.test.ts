@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { TRANSLATE_PROVIDER_IDS, translateSettings } from "../shared/translate";
+import { createTranslationInflightRegistry } from "./translation-inflight";
 import { createTranslationScope } from "./translation-scope";
 import { createTranslationContextManager } from "./translation-context";
-import { createTranslator } from "./translate";
+import { createTranslateStreamManager, createTranslator } from "./translate";
 
 const original = "https://original.example/v1";
 const extra = "https://extra.example/v1";
@@ -165,5 +166,82 @@ it("revokes history-only access on close before a pending call can use a backup"
   });
   const tr = createTranslator({ loadConfig: async () => settings(), fetchFn, providerFor: scope.providerFor });
   await expect(tr.translate("Recall", "agent-to-user", { contextKey: "past" })).rejects.toThrow("settings changed");
+  expect(fetchFn).toHaveBeenCalledOnce();
+});
+
+it("keeps an older route revoked when a new RPC resolves the same agent after close", async () => {
+  const scope = createTranslationScope();
+  scope.record("live", "translate-codex");
+  const refresh = async () => ({ agent: { provider: "translate-codex" } });
+  const context = { paseo: { agents: { ref: () => ({ refresh }) } } } as unknown as Parameters<typeof scope.resolve>[1];
+  const fetchFn = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
+    scope.close("live");
+    await scope.resolve("live", context);
+    return new Response("", { status: 503 });
+  }).mockResolvedValueOnce(new Response("", { status: 503 })).mockResolvedValueOnce(translated());
+  const tr = createTranslator({ ...scope, loadConfig: async () => settings(), fetchFn });
+  const request = () => tr.translate("Review", "agent-to-user", { contextKey: "live" });
+  await expect(request()).rejects.toThrow("settings changed");
+  expect(fetchFn).toHaveBeenCalledOnce();
+  await expect(request()).resolves.toBe("translated");
+  expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([original, original, extra].map(s => s + "/chat/completions"));
+});
+
+it("separates display jobs queued before and after a session reopens", async () => {
+  vi.useFakeTimers();
+  try {
+    const scope = createTranslationScope();
+    const fetchFn = vi.fn<typeof fetch>(async () => translated());
+    const manager = createTranslateStreamManager({ ...scope, loadConfig: async () => settings(), fetchFn }, { coalesceDelayMs: 10 });
+    const start = () => manager.start({ text: "Review", direction: "agent-to-user", sessionKey: "live" });
+    scope.record("live", "translate-codex");
+    const before = await start();
+    scope.close("live");
+    scope.record("live", "translate-codex");
+    const after = await start();
+    await vi.advanceTimersByTimeAsync(11);
+    await expect(manager.poll(before)).rejects.toThrow("settings changed");
+    await expect(manager.poll(after)).resolves.toEqual({ text: "translated", done: true });
+    expect(fetchFn).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("shares context-free prompt and display work across same-provider promotion", async () => {
+  const scope = createTranslationScope();
+  const refresh = async () => ({ agent: { provider: "translate-codex" } });
+  await scope.resolve("agent", { paseo: { agents: { ref: () => ({ refresh }) } } } as unknown as Parameters<typeof scope.resolve>[1]);
+  const values = { ...settings(), translationContextEnabled: false };
+  const inflight = createTranslationInflightRegistry();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const fetchFn = vi.fn<typeof fetch>(async () => {
+    await gate;
+    return translated();
+  });
+  const deps = { ...scope, loadConfig: async () => values, fetchFn, inflight };
+  const display = createTranslator(deps);
+  const prompt = createTranslator({ ...deps, providerFor: () => "translate-codex" });
+  const options = { contextKey: "agent" };
+  const first = display.translate("检查文件", "user-to-agent", options);
+  await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledOnce());
+  scope.record("agent", "translate-codex");
+  scope.record("agent", "translate-codex");
+  const second = prompt.translate("检查文件", "user-to-agent", { ...options, priority: true });
+  release();
+  await expect(Promise.all([first, second])).resolves.toEqual(["translated", "translated"]);
+  expect(fetchFn).toHaveBeenCalledOnce();
+});
+
+it("revokes a pending route when the host changes provider without closing first", async () => {
+  const scope = createTranslationScope();
+  scope.record("live", "translate-codex");
+  const fetchFn = vi.fn<typeof fetch>(async () => {
+    scope.record("live", "translate-claude");
+    return new Response("", { status: 503 });
+  });
+  const tr = createTranslator({ ...scope, loadConfig: async () => settings(), fetchFn });
+  await expect(tr.translate("Review", "agent-to-user", { contextKey: "live" })).rejects.toThrow("settings changed");
   expect(fetchFn).toHaveBeenCalledOnce();
 });

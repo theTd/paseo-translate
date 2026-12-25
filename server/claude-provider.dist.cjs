@@ -48873,7 +48873,7 @@ function resolveTranslationBatchSystemPrompt(settings, pair) {
 }
 
 // server/google-nmt.ts
-function maskInline(text, save) {
+function codeEnds(text) {
   const previous = /* @__PURE__ */ new Map();
   const ends = /* @__PURE__ */ new Map();
   for (const match of text.matchAll(/\x60+/g)) {
@@ -48882,6 +48882,24 @@ function maskInline(text, save) {
     if (start !== void 0) ends.set(start, match.index + width);
     previous.set(width, match.index);
   }
+  return ends;
+}
+function appendProse(parts, text) {
+  const ends = codeEnds(text);
+  const delimiter2 = /\x60+|\r\n|\r|\n/g;
+  let cursor = 0;
+  for (let match; match = delimiter2.exec(text); ) {
+    if (match[0][0] === "`") {
+      delimiter2.lastIndex = ends.get(match.index) ?? delimiter2.lastIndex;
+    } else {
+      parts.push(text.slice(cursor, match.index), match[0]);
+      cursor = delimiter2.lastIndex;
+    }
+  }
+  parts.push(text.slice(cursor));
+}
+function maskInline(text, save) {
+  const ends = codeEnds(text);
   const literal2 = /\x60+|!?\[([^\[\]]*)\]\((?:[^()]|\([^()]*\))*\)|https?:\/\/[^\s)\]\x60]+|(?:\b[\w.-]{1,256})?\/[\w.\/-]+|--[\w-]+|\b[a-zA-Z0-9]+(?:[_.][a-zA-Z0-9]+)+\b|\b[a-z]+[A-Z]\w*\b|\*\*|~~|__|\|/g;
   let masked = "";
   let cursor = 0;
@@ -48916,8 +48934,15 @@ function plan(texts, batch, maxChars) {
     let paragraph = false;
     let quote = "";
     const listColumns = [0];
-    return text.split(/(\r\n|\r|\n)/).map((line, part) => {
-      if (part % 2) return () => line;
+    const parts = [];
+    let paragraphText = "";
+    function flush(separator) {
+      appendProse(parts, paragraphText);
+      parts.push(separator);
+      paragraphText = "";
+    }
+    function isProse(line) {
+      let continuationIndent = 0;
       if (fence?.quotes && line.trim() && !line.replace(/\s/g, "").startsWith(fence.quotes)) {
         fence = void 0;
       }
@@ -48932,30 +48957,35 @@ function plan(texts, batch, maxChars) {
         const content = line.slice(quotes.length);
         if (!content.trim()) {
           paragraph = false;
-          return () => line;
+          return false;
         }
         const pad = /^[ \t]*/.exec(content)[0];
         const indent = columns(pad);
         while (listColumns.at(-1) > indent) listColumns.pop();
-        if (!paragraph && indent >= listColumns.at(-1) + 4) return () => line;
         const prose = content.slice(pad.length);
+        if (indent >= listColumns.at(-1) + 4) {
+          if (!paragraph) return false;
+          continuationIndent = indent;
+        }
         const divider = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(prose);
         if (divider) {
           paragraph = false;
-          return () => line;
+          return false;
         }
         const item = /^([-+*]|\d{1,9}[.)])([ \t]+|$)/.exec(prose);
         if (item) {
           const marker = indent + item[1].length;
-          const start2 = columns(item[2] || " ", marker);
-          const code = start2 > marker + 4;
-          listColumns.push(code ? marker + 1 : start2);
+          const start = columns(item[2] || " ", marker);
+          const code = start > marker + 4;
+          listColumns.push(code ? marker + 1 : start);
           if (code) {
             paragraph = false;
-            return () => line;
+            return false;
           }
         }
         const heading = /^#{1,6}(?:\s|$)|^=+\s*$/.test(prose);
+        const tableRow = prose.startsWith("|") || prose.trimEnd().endsWith("|");
+        if (paragraphText && (!paragraph || heading || item || tableRow)) flush("");
         paragraph = !heading && item?.[0] !== prose;
       }
       const boundary = /^\s*((?:>\s*|(?:[-+*]|\d+[.)])\s+)*)(\x60{3,}|~{3,})/.exec(line);
@@ -48963,15 +48993,29 @@ function plan(texts, batch, maxChars) {
         const [, container, marker] = boundary;
         const rest = line.slice(boundary[0].length);
         if (fence) {
-          if (marker.startsWith(fence.marker) && !rest.trim() && container.replace(/\s/g, "") === fence.quotes) fence = void 0;
-          return () => line;
+          const quotes = /^(?: {0,3}> ?)+/.exec(line)?.[0] ?? "";
+          const pad = line.slice(quotes.length, boundary[0].length - marker.length);
+          const indent = columns(pad) - fence.indent;
+          if (marker.startsWith(fence.marker) && !rest.trim() && quotes.replace(/ /g, "") === fence.quotes && !pad.trim() && indent >= 0 && indent <= 3) fence = void 0;
+          return false;
         }
         if (marker.startsWith("~") || !rest.includes("`")) {
           paragraph = false;
-          fence = { marker, quotes: container.replace(/[^>]/g, "") };
+          const indent = container.trimEnd().endsWith(">") ? 0 : continuationIndent || listColumns.at(-1);
+          fence = { marker, quotes: container.replace(/[^>]/g, ""), indent };
         }
       }
-      if (fence) return () => line;
+      return !fence;
+    }
+    for (const [i, line] of text.split(/(\r\n|\r|\n)/).entries()) {
+      if (i % 2 || isProse(line)) paragraphText += line;
+      else flush(line);
+    }
+    appendProse(parts, paragraphText);
+    const firstQuery = queries.length;
+    let refusal;
+    const restore = parts.map((line, part) => {
+      if (part % 2 || refusal) return () => line;
       const start = /^\s*(?:(?:#+|>|[-+*]|\d+[.)])\s+)*/.exec(line)[0];
       const body = line.slice(start.length).trimEnd();
       const end = line.slice(start.length + body.length);
@@ -48981,13 +49025,13 @@ function plan(texts, batch, maxChars) {
       if (Buffer.byteLength(JSON.stringify(masked)) >= 94e3 || masked.length > maxChars && Array.from(masked).length > maxChars) {
         const error51 = new InvalidCompletionError("Line exceeds the Google Cloud Translation request limit");
         if (!batch) throw error51;
-        return () => {
-          throw error51;
-        };
+        refusal = error51;
+        return () => line;
       }
       const index = queries.push(masked) - 1;
-      return (answers) => {
+      return (answers, failure) => {
         const seen = /* @__PURE__ */ new Set();
+        if (index >= answers.length && failure) throw failure;
         const answer = answers[index]?.trim();
         if (!answer || /[\r\n]/.test(answer)) throw invalid();
         let link;
@@ -49010,12 +49054,18 @@ function plan(texts, batch, maxChars) {
         return start + restored + end;
       };
     });
+    if (refusal) {
+      queries.length = firstQuery;
+      return refusal;
+    }
+    return restore;
   });
   return { queries, restore: (answers, failure) => lines.map((parts) => {
+    if (parts instanceof Error) return parts;
     try {
-      return parts.map((part) => part(answers)).join("");
-    } catch {
-      return failure ?? invalid();
+      return parts.map((part) => part(answers, failure)).join("");
+    } catch (error51) {
+      return error51 instanceof Error ? error51 : invalid();
     }
   }) };
 }
@@ -49115,6 +49165,65 @@ async function translateGoogle(input, { apiKey, model }, deadline, signal, fetch
   return results;
 }
 
+// server/translate-batch.ts
+var import_node_crypto2 = require("node:crypto");
+var TRANSLATE_BATCH_MAX_ITEMS = 40;
+var TRANSLATE_BATCH_MAX_CHARS = 8e4;
+function pickBatchNonce(texts) {
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    const nonce = (0, import_node_crypto2.randomUUID)().replace(/-/g, "");
+    if (texts.every((text) => !text.includes(nonce))) return nonce;
+  }
+  throw new Error("Could not allocate a translation-batch nonce");
+}
+function wrapTranslationBatch(texts, nonce) {
+  const items = texts.map((text, index) => {
+    return `${translationItemOpen(nonce, index)}
+${text}
+${translationItemClose(nonce, index)}`;
+  });
+  return wrapTranslationInput(items.join("\n"));
+}
+function parseTranslationBatch(output, count, nonce) {
+  if (count < 1) return [];
+  const results = [];
+  let searchFrom = 0;
+  for (let index = 0; index < count; index += 1) {
+    const open3 = translationItemOpen(nonce, index);
+    const close = translationItemClose(nonce, index);
+    const start = output.indexOf(open3, searchFrom);
+    if (start < 0) return null;
+    const contentStart = start + open3.length;
+    const end = output.indexOf(close, contentStart);
+    if (end < 0) return null;
+    let item = output.slice(contentStart, end);
+    if (item.startsWith("\n")) item = item.slice(1);
+    if (item.endsWith("\n")) item = item.slice(0, -1);
+    if (item.trim().length === 0) return null;
+    results.push(item);
+    searchFrom = end + close.length;
+  }
+  return results;
+}
+function packTranslationBatches(texts, options) {
+  const maxItems = options?.maxItems ?? TRANSLATE_BATCH_MAX_ITEMS;
+  const maxChars = options?.maxChars ?? TRANSLATE_BATCH_MAX_CHARS;
+  const packs = [];
+  let current = [];
+  let chars = 0;
+  for (const text of texts) {
+    if (current.length > 0 && (current.length >= maxItems || chars + text.length > maxChars)) {
+      packs.push(current);
+      current = [];
+      chars = 0;
+    }
+    current.push(text);
+    chars += text.length;
+  }
+  if (current.length > 0) packs.push(current);
+  return packs;
+}
+
 // server/translation-fallback.ts
 function routeTimeoutMs(timeoutMs, endpointCount) {
   return endpointCount > 1 ? 2 * timeoutMs : timeoutMs;
@@ -49176,7 +49285,8 @@ function createTranslationClient(configured, options) {
           );
           if (source.batch) {
             const producers = rows.map(() => endpoint);
-            if (rows.every((row) => row instanceof Error)) throw rows[0];
+            if (rows[0] instanceof Error && rows.every((row) => row === rows[0])) throw rows[0];
+            const retry = [];
             for (const [i, row] of rows.entries()) {
               if (!(row instanceof Error) || !canAdvance(row, index, firstAttempt)) continue;
               if (index + 1 === endpoints.length) {
@@ -49184,17 +49294,59 @@ function createTranslationClient(configured, options) {
                 if (!single && reason !== void 0) rows[i] = exhausted(reason);
                 continue;
               }
+              retry.push(i);
+            }
+            if (retry.length) {
+              const batch = source.batch;
+              const texts = retry.map((i) => source.texts[i]);
+              const nonce = texts.length > 1 ? pickBatchNonce(texts) : void 0;
+              const subset = nonce ? [
+                ...messages.slice(0, -1),
+                { role: "user", content: translationRequestMessage(wrapTranslationBatch(texts, nonce), source.pair, { batch: true }) }
+              ] : batch.messages(retry[0]);
+              const accept = (values, providers) => {
+                retry.forEach((i, j2) => {
+                  rows[i] = values[j2];
+                  producers[i] = providers[j2];
+                });
+              };
               try {
-                rows[i] = await run(source.batch.messages(i), {
+                let producer;
+                const output = await run(subset, {
                   signal: request?.signal,
                   deadline,
-                  translationSource: { texts: [source.texts[i]], pair: source.pair }
+                  translationSource: { texts, pair: source.pair, batch: nonce ? {
+                    messages: (j2) => batch.messages(retry[j2]),
+                    accept
+                  } : void 0 }
                 }, void 0, index + 1, (provider) => {
-                  producers[i] = provider;
+                  producer = provider;
                 });
+                if (producer) {
+                  const values = nonce ? parseTranslationBatch(output, texts.length, nonce) : [output];
+                  if (values) {
+                    accept(values, Array(texts.length).fill(producer));
+                  } else {
+                    const resume = endpoints.indexOf(producer);
+                    for (const i of retry) {
+                      try {
+                        rows[i] = await run(batch.messages(i), {
+                          signal: request?.signal,
+                          deadline,
+                          translationSource: { texts: [source.texts[i]], pair: source.pair }
+                        }, void 0, resume, (provider) => {
+                          producers[i] = provider;
+                        });
+                      } catch (error51) {
+                        if (isTranslationCanceled(error51)) throw error51;
+                        if (error51 instanceof Error) rows[i] = error51;
+                      }
+                    }
+                  }
+                }
               } catch (error51) {
                 if (isTranslationCanceled(error51)) throw error51;
-                rows[i] = error51 instanceof Error ? error51 : row;
+                if (error51 instanceof Error) for (const i of retry) rows[i] = error51;
               }
             }
             source.batch.accept(rows, producers);
@@ -49338,7 +49490,10 @@ function createTranslationInflightRegistry() {
         if (!transport && error51.name !== "EndpointUnavailable" && error51.name !== "TranslationRouteExhausted") throw error51;
         for (const recover of entry.recoveries ?? []) {
           const result = recover({ partial: entry.partial.length > 0, transport, sharedSignal: controller.signal });
-          if (result) return result;
+          if (result) return result.catch((failure) => {
+            if (error51.name === "TranslationRouteExhausted" && !isTranslationCanceled(failure)) throw error51;
+            throw failure;
+          });
         }
         throw error51;
       }).finally(() => {
@@ -49572,65 +49727,6 @@ function restorePromptFragment(translated, lookup) {
   return restored === void 0 ? translated : `${prefix}${restored}`;
 }
 
-// server/translate-batch.ts
-var import_node_crypto2 = require("node:crypto");
-var TRANSLATE_BATCH_MAX_ITEMS = 40;
-var TRANSLATE_BATCH_MAX_CHARS = 8e4;
-function pickBatchNonce(texts) {
-  for (let attempt = 0; attempt < 16; attempt += 1) {
-    const nonce = (0, import_node_crypto2.randomUUID)().replace(/-/g, "");
-    if (texts.every((text) => !text.includes(nonce))) return nonce;
-  }
-  throw new Error("Could not allocate a translation-batch nonce");
-}
-function wrapTranslationBatch(texts, nonce) {
-  const items = texts.map((text, index) => {
-    return `${translationItemOpen(nonce, index)}
-${text}
-${translationItemClose(nonce, index)}`;
-  });
-  return wrapTranslationInput(items.join("\n"));
-}
-function parseTranslationBatch(output, count, nonce) {
-  if (count < 1) return [];
-  const results = [];
-  let searchFrom = 0;
-  for (let index = 0; index < count; index += 1) {
-    const open3 = translationItemOpen(nonce, index);
-    const close = translationItemClose(nonce, index);
-    const start = output.indexOf(open3, searchFrom);
-    if (start < 0) return null;
-    const contentStart = start + open3.length;
-    const end = output.indexOf(close, contentStart);
-    if (end < 0) return null;
-    let item = output.slice(contentStart, end);
-    if (item.startsWith("\n")) item = item.slice(1);
-    if (item.endsWith("\n")) item = item.slice(0, -1);
-    if (item.trim().length === 0) return null;
-    results.push(item);
-    searchFrom = end + close.length;
-  }
-  return results;
-}
-function packTranslationBatches(texts, options) {
-  const maxItems = options?.maxItems ?? TRANSLATE_BATCH_MAX_ITEMS;
-  const maxChars = options?.maxChars ?? TRANSLATE_BATCH_MAX_CHARS;
-  const packs = [];
-  let current = [];
-  let chars = 0;
-  for (const text of texts) {
-    if (current.length > 0 && (current.length >= maxItems || chars + text.length > maxChars)) {
-      packs.push(current);
-      current = [];
-      chars = 0;
-    }
-    current.push(text);
-    chars += text.length;
-  }
-  if (current.length > 0) packs.push(current);
-  return packs;
-}
-
 // server/translate.ts
 var step4 = createStepTracer();
 var ORIGINAL_FRAGMENT_KEY_PREFIX = "user-original:v1:";
@@ -49758,7 +49854,8 @@ function createTranslator(deps) {
   async function prepareCacheLookup(text, direction, contextKey) {
     if (text.trim().length === 0) return { trivial: text };
     const doneConfig = step4.start("lookup.config");
-    const values = scopedSettings(await deps.loadConfig().finally(doneConfig), contextKey);
+    const configured = await deps.loadConfig().finally(doneConfig);
+    const values = scopedSettings(configured, contextKey);
     const pair = resolveLanguagePair(values, direction);
     if (sameLanguage(pair.source, pair.target) || direction === "user-to-agent" && isUntranslatableForPair(text, pair)) {
       return { trivial: text };
@@ -49792,9 +49889,10 @@ function createTranslator(deps) {
       ...useContext ? { scopeKey: contextKey } : {}
     });
     doneKey();
-    return { key, values, pair, systemPrompt, scopeKey: useContext ? contextKey : void 0 };
+    const primaryVisible = values.endpoints[0] === configured.endpoints[0];
+    return { key, values, pair, primaryVisible, systemPrompt, scopeKey: useContext ? contextKey : void 0 };
   }
-  async function setup(text, direction, contextKey) {
+  async function setup(text, direction, contextKey, generation = deps.scopeGeneration?.(contextKey)) {
     const lookup = await prepareCacheLookup(text, direction, contextKey);
     if ("trivial" in lookup) return lookup;
     const { key, values, pair, systemPrompt, scopeKey } = lookup;
@@ -49810,7 +49908,7 @@ function createTranslator(deps) {
       if (scopeKey !== void 0) deps.context?.touch(scopeKey);
       return { cached: cached2 };
     }
-    const promptCacheKey = scopeKey === void 0 ? void 0 : resolveSessionPromptCacheKey(scopeKey);
+    const promptCacheKey = !lookup.primaryVisible || scopeKey === void 0 ? void 0 : resolveSessionPromptCacheKey(scopeKey);
     if (scopeKey !== void 0) await backendFor(scopeKey);
     const source = {};
     const client = createTranslationClient(values.endpoints, {
@@ -49820,7 +49918,7 @@ function createTranslator(deps) {
       currentSettings: async () => {
         const current = scopedSettings(await deps.loadConfig(), contextKey);
         const updatedPair = resolveLanguagePair(current, direction);
-        if (updatedPair.source !== pair.source || updatedPair.target !== pair.target || scopeKey && !current.translationContextEnabled || resolveTranslationSystemPrompt(current, pair) !== systemPrompt || displayTranslationDirectionEnabled(values, direction) && !displayTranslationDirectionEnabled(current, direction)) {
+        if (deps.scopeGeneration?.(contextKey) !== generation || updatedPair.source !== pair.source || updatedPair.target !== pair.target || scopeKey && !current.translationContextEnabled || resolveTranslationSystemPrompt(current, pair) !== systemPrompt || displayTranslationDirectionEnabled(values, direction) && !displayTranslationDirectionEnabled(current, direction)) {
           return void 0;
         }
         return current;
@@ -49850,7 +49948,7 @@ ${snapshot.memory}` : systemPrompt;
       source,
       originalPrefix: claudePrefix(contextKey),
       readCache: () => lookupTranslation(key, values),
-      inflightKey: JSON.stringify([key, route]),
+      inflightKey: JSON.stringify([key, route, !!values.claudePromptTranslationOptIn, generation]),
       totalTimeoutMs: routeTimeoutMs(values.translationTimeoutMs, route.length),
       client,
       prefixMessages: messages,
@@ -50174,7 +50272,7 @@ ${snapshot.memory}` : prepared.systemPrompt;
       return read(promptKey(values, text)) ?? void 0;
     },
     async translate(text, direction, options) {
-      const prepared = await setup(text, direction, options?.contextKey);
+      const prepared = await setup(text, direction, options?.contextKey, options?.scopeGeneration);
       if ("trivial" in prepared) return prepared.trivial;
       if ("cached" in prepared) {
         if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, text, claudePrefix(options?.contextKey));
@@ -50190,7 +50288,7 @@ ${snapshot.memory}` : prepared.systemPrompt;
             // A connection loss allows one shared unary pass. A spent route
             // can only be rescued by the submitting session's hidden backend.
             recover: canRecover ? ({ partial: partial2, transport, sharedSignal }) => {
-              const hidden = partial2 && transport ? void 0 : promptBackend;
+              const hidden = partial2 ? void 0 : promptBackend;
               if (!hidden && !transport) return void 0;
               return completeProducer(prepared, text, direction, {
                 priority: true,
@@ -50219,7 +50317,7 @@ ${snapshot.memory}` : prepared.systemPrompt;
       });
     },
     async translateStream(text, direction, onDelta, options) {
-      const prepared = await setup(text, direction, options?.contextKey);
+      const prepared = await setup(text, direction, options?.contextKey, options?.scopeGeneration);
       if ("trivial" in prepared) return prepared.trivial;
       if ("cached" in prepared) {
         if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, text, claudePrefix(options?.contextKey));
@@ -50238,7 +50336,7 @@ ${snapshot.memory}` : prepared.systemPrompt;
       if (texts.length === 0) return [];
       const preparedList = [];
       for (const text of texts) {
-        preparedList.push(await setup(text, direction, options?.contextKey));
+        preparedList.push(await setup(text, direction, options?.contextKey, options?.scopeGeneration));
       }
       const results = texts.map(() => "");
       const finish = (index, text) => {
@@ -53341,6 +53439,9 @@ var launchKeys = /* @__PURE__ */ new Set([
   "CLAUDE_CODE_OAUTH_TOKEN",
   "CLAUDE_CODE_OAUTH_REFRESH_TOKEN"
 ]);
+function hasHelper(settings) {
+  return Boolean(settings.apiKeyHelper || settings.proxyAuthHelper || settings.awsCredentialExport || settings.awsAuthRefresh || settings.gcpAuthRefresh || settings.policyHelper || settings.policyHelpers);
+}
 async function resolveHiddenOptions(cwd, sessionEnv, settings, extraArgs, model, executable) {
   const configDir = import_node_path8.default.resolve(cwd, sessionEnv.CLAUDE_CONFIG_DIR || resolveClaudeConfigDir());
   const custom2 = configDir !== import_node_path8.default.resolve(resolveClaudeConfigDir());
@@ -53352,23 +53453,23 @@ async function resolveHiddenOptions(cwd, sessionEnv, settings, extraArgs, model,
     });
     if (userSettings) throw unsupported();
   }
-  if (extraArgs && ("settings" in extraArgs || "setting-sources" in extraArgs)) throw unsupported();
+  if (extraArgs && ("settings" in extraArgs || "setting-sources" in extraArgs || "managed-settings" in extraArgs)) throw unsupported();
   const resolved = await withTimeout(OGt({
     cwd,
     settingSources: custom2 ? ["project", "local"] : ["user", "project", "local"]
   }), 2e3, "Claude account resolution timed out");
-  if (resolved.sources.some(({ source, settings: settings2 }) => source === "managed" && (settings2.disableAllHooks === false || settings2.hooks && settings2.disableAllHooks !== true || settings2.policyHelper || settings2.policyHelpers))) throw unsupported();
+  if (resolved.sources.some(({ source, settings: settings2 }) => source === "managed" && (settings2.disableAllHooks === false || settings2.hooks && settings2.disableAllHooks !== true || hasHelper(settings2)))) throw unsupported();
   if (resolved.sources.some(
     ({ source, settings: settings2 }) => (source === "project" || source === "local") && (settings2.env || settings2.apiKeyHelper || settings2.model)
   )) throw unsupported();
   const effective = { ...resolved.effective, ...settings };
-  if (effective.apiKeyHelper || effective.proxyAuthHelper || effective.awsCredentialExport || effective.awsAuthRefresh || effective.gcpAuthRefresh || effective.policyHelper || effective.policyHelpers) throw unsupported();
+  if (hasHelper(effective)) throw unsupported();
   const inline = { ...resolved.effective.env, ...settings.env };
   function select(input) {
     const selected = {};
     for (const [key, value] of Object.entries(input)) {
       if (value === void 0) continue;
-      if (key === "CLAUDE_CODE_HOST_CREDS_FILE" || key === "CLAUDE_CODE_HOST_AUTH_ENV_VAR") throw unsupported();
+      if (key === "CLAUDE_CODE_HOST_CREDS_FILE" || key === "CLAUDE_CODE_HOST_AUTH_ENV_VAR" || key === "CLAUDE_CODE_CUSTOM_OAUTH_URL") throw unsupported();
       if (launchKeys.has(key)) selected[key] = value;
       else if (/^(CLAUDE_CODE_USE_|ANTHROPIC_.*(BASE_URL|AUTH|TOKEN$|API_KEY)|CLAUDE_CODE_OAUTH_)/.test(key)) {
         throw unsupported();

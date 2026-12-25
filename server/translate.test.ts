@@ -26,6 +26,7 @@ import {
   createTranslationContextManager,
 } from "./translation-context";
 import {
+  GOOGLE_NMT_URL,
   resolveLanguagePair,
   resolveTranslationSystemPrompt,
   TRANSLATION_BATCH_ADDENDUM,
@@ -1104,6 +1105,23 @@ describe("session translation context", () => {
     config.endpoints[0].baseUrl = "https://generativelanguage.googleapis.com.example/v1";
     await translator.translate("Hi there", "user-to-agent", { contextKey: "agent-b" });
     expect(calls[1]?.prompt_cache_key).toBe(derivePromptCacheKey("agent-b"));
+  });
+
+  it("does not promote a backup to receive the primary cache hint for an unsupported language pair", async () => {
+    const loadConfig = async () => ({
+      ...values, userLanguage: "en-US", agentLanguage: "fr",
+      endpoints: [{ protocol: "google-nmt" as const, model: "nmt", apiKey: "test", baseUrl: GOOGLE_NMT_URL }, ...values.endpoints],
+    });
+    const calls: Captured[] = [];
+    const context = createTranslationContextManager({ loadConfig, sweepIntervalMs: 0 });
+    const translator = createTranslator({
+      loadConfig, context, providerFor: () => "translate-claude",
+      promptCacheKeys: createPromptCacheKeyManager(createMemoryTranslationCacheStore()),
+      fetchFn: translatingFetch(calls, () => "Bonjour"),
+    });
+    await expect(translator.translate("Hello", "user-to-agent", { contextKey: "agent" })).resolves.toBe("Bonjour");
+    expect(calls[0].body).not.toHaveProperty("prompt_cache_key");
+    context.dispose();
   });
 
   it("sends one prompt_cache_key per session and follows a manual override", async () => {

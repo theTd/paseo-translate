@@ -573,7 +573,51 @@ describe("display and prompt recovery lifetimes", () => {
     } finally { manager.dispose(); }
   });
 
-  it.each(["disabled", "success", "stop", "close"])("recovers an exhausted route only via opt-in hidden Claude (%s)", async mode => {
+  it("does not join a pending hidden request after opting out", async () => {
+    const gate = deferred();
+    const values = settingsValues({ translationContextEnabled: true, claudePromptTranslationOptIn: true });
+    const deps = sharedDeps(heldFetch([], Promise.resolve(), () => "HTTP"), values);
+    deps.providerFor = () => "translate-claude";
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const hidden = vi.fn(async () => { await gate.promise; return "Hidden"; });
+    const translator = createTranslator(deps);
+    const pending = translator.translate(text, "user-to-agent", {
+      contextKey: "agent", promptBackend: { kind: "claude", complete: hidden, stream: hidden, close: async () => {} },
+    });
+    try {
+      await until(() => hidden.mock.calls.length === 1);
+      values.claudePromptTranslationOptIn = false;
+      const join = vi.spyOn(deps.inflight!, "join");
+      const display = translator.translate(text, "user-to-agent", { contextKey: "agent" });
+      await until(() => join.mock.calls.length > 0);
+      gate.resolve();
+      await expect(display).resolves.toBe("HTTP");
+    } finally {
+      gate.resolve();
+      await pending;
+      deps.context.dispose();
+    }
+  });
+
+  it("does not recover quota failure with hidden Claude after visible output", async () => {
+    const gate = deferred();
+    const deps = sharedDeps(async () => {
+      await gate.promise;
+      return new Response('data: {"choices":[{"delta":{"content":"partial"}}]}\n\ndata: {"error":{"code":"insufficient_quota"}}\n\n',
+        { headers: { "content-type": "text/event-stream" } });
+    }, settingsValues({ translationContextEnabled: true, claudePromptTranslationOptIn: true }));
+    deps.providerFor = () => "translate-claude";
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const hidden = vi.fn(async () => "Unexpected");
+    const { manager, prompt } = await joinDisplay(deps, { kind: "claude", complete: hidden, stream: hidden, close: async () => {} });
+    try {
+      gate.resolve();
+      await expect(prompt).rejects.toThrow("quota");
+      expect(hidden).not.toHaveBeenCalled();
+    } finally { manager.dispose(); deps.context.dispose(); }
+  });
+
+  it.each(["disabled", "success", "failure", "stop", "close"])("recovers an exhausted route only via opt-in hidden Claude (%s)", async mode => {
     const gate = deferred();
     const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () => {
       await gate.promise;
@@ -583,14 +627,17 @@ describe("display and prompt recovery lifetimes", () => {
     deps.providerFor = () => "translate-claude";
     deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
     const lifetime = new AbortController();
-    const hidden = vi.fn(async () => mode === "success" ? "answer" : new Promise<string>(() => {}));
+    const hidden = vi.fn(async () => {
+      if (mode === "failure") throw new Error("Translation timed out");
+      return mode === "success" ? "answer" : new Promise<string>(() => {});
+    });
     const backend: TranslationBackend = {
       kind: "claude", closedSignal: lifetime.signal, complete: hidden, stream: hidden, close: async () => lifetime.abort(),
     };
     const { manager, jobId, prompt, stop } = await joinDisplay(deps, mode === "disabled" ? undefined : backend);
     try {
       gate.resolve();
-      if (mode === "disabled") {
+      if (mode === "disabled" || mode === "failure") {
         await expect(prompt).rejects.toThrow("Translation endpoints unavailable");
         await expect(pollUntilDone(manager, jobId)).rejects.toThrow("Translation endpoints unavailable");
       } else if (mode === "success") {

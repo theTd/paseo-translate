@@ -130,7 +130,7 @@ export function useEndpointTest(draft: Draft | null, revision: string | undefine
         const detail = skipped ? t("testSkipped") : ok ? result.ms + " ms"
           : t(result.error) + (result.status ? " (" + result.status + ")" : "");
         return <Text key={rank} style={{ color: best ? colors.statusSuccess : skipped ? colors.foregroundMuted
-          : ok ? colors.foreground : colors.statusDanger }}>{rank + 1} {label} · {detail}</Text>;
+          : ok ? colors.foreground : colors.statusDanger }}>{rank + 1} {label} · {detail}{best ? " · " + t("testFastest") : ""}</Text>;
       })}
       {stopped ? <Text style={muted}>{t("stopped")}</Text> : pending ? <Text style={muted}>{pending}…</Text> : null}
       <Pressable accessibilityRole="button" accessibilityLabel={pending ? t("testStop") : t("testClose")}

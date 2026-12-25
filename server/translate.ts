@@ -115,11 +115,14 @@ export interface TranslatorDeps {
   /** Optional provider-specific hidden session backend. HTTP remains the fallback. */
   backendFactory?: TranslationBackendFactory;
   providerFor?: (contextKey?: string) => string | undefined;
+  scopeGeneration?: (contextKey?: string) => number;
   originalNamespace?: string;
 }
 
 /** Per-call options for translate/translateStream. */
 export interface TranslateCallOptions {
+  /** Host scope at display RPC start, before queueing or splitting fragments. */
+  scopeGeneration?: number;
   /** Session-owned backend for contextual, non-streaming calls only. */
   promptBackend?: TranslationBackend;
   /**
@@ -432,6 +435,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     key: TranslationKey;
     values: TranslateSettingsValues;
     pair: LanguagePair;
+    primaryVisible: boolean;
     systemPrompt: string;
     scopeKey: string | undefined;
   };
@@ -443,7 +447,8 @@ export function createTranslator(deps: TranslatorDeps): Translator {
   ): Promise<CacheLookup> {
     if (text.trim().length === 0) return { trivial: text } as const;
     const doneConfig = step.start("lookup.config");
-    const values = scopedSettings(await deps.loadConfig().finally(doneConfig), contextKey);
+    const configured = await deps.loadConfig().finally(doneConfig);
+    const values = scopedSettings(configured, contextKey);
     const pair = resolveLanguagePair(values, direction);
     // Already in the agent's language: pass it through before the length cap,
     // which exists for the endpoint, not for the inner agent.
@@ -493,13 +498,15 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       ...(useContext ? { scopeKey: contextKey } : {}),
     });
     doneKey();
-    return { key, values, pair, systemPrompt, scopeKey: useContext ? contextKey : undefined };
+    const primaryVisible = values.endpoints[0] === configured.endpoints[0];
+    return { key, values, pair, primaryVisible, systemPrompt, scopeKey: useContext ? contextKey : undefined };
   }
 
   async function setup(
     text: string,
     direction: TranslateDirection,
     contextKey?: string,
+    generation = deps.scopeGeneration?.(contextKey),
   ): Promise<SetupResult> {
     const lookup = await prepareCacheLookup(text, direction, contextKey);
     if ("trivial" in lookup) return lookup;
@@ -523,7 +530,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       if (scopeKey !== undefined) deps.context?.touch(scopeKey);
       return { cached } as const;
     }
-    const promptCacheKey = scopeKey === undefined ? undefined : resolveSessionPromptCacheKey(scopeKey);
+    const promptCacheKey = !lookup.primaryVisible || scopeKey === undefined ? undefined : resolveSessionPromptCacheKey(scopeKey);
     if (scopeKey !== undefined) await backendFor(scopeKey);
     const source: PreparedMiss["source"] = {};
     const client = createTranslationClient(values.endpoints, {
@@ -533,7 +540,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       currentSettings: async () => {
         const current = scopedSettings(await deps.loadConfig(), contextKey);
         const updatedPair = resolveLanguagePair(current, direction);
-        if (updatedPair.source !== pair.source || updatedPair.target !== pair.target ||
+        if (deps.scopeGeneration?.(contextKey) !== generation || updatedPair.source !== pair.source || updatedPair.target !== pair.target ||
             (scopeKey && !current.translationContextEnabled) ||
             resolveTranslationSystemPrompt(current, pair) !== systemPrompt ||
             (displayTranslationDirectionEnabled(values, direction) && !displayTranslationDirectionEnabled(current, direction))) {
@@ -566,7 +573,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       source,
       originalPrefix: claudePrefix(contextKey),
       readCache: () => lookupTranslation(key, values),
-      inflightKey: JSON.stringify([key, route]),
+      inflightKey: JSON.stringify([key, route, !!values.claudePromptTranslationOptIn, generation]),
       totalTimeoutMs: routeTimeoutMs(values.translationTimeoutMs, route.length),
       client,
       prefixMessages: messages,
@@ -1009,7 +1016,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       return read(promptKey(values, text)) ?? undefined;
     },
     async translate(text, direction, options) {
-      const prepared = await setup(text, direction, options?.contextKey);
+      const prepared = await setup(text, direction, options?.contextKey, options?.scopeGeneration);
       if ("trivial" in prepared) return prepared.trivial;
       if ("cached" in prepared) {
         // A cache hit still records the reverse entry: entries translated
@@ -1034,7 +1041,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
             // A connection loss allows one shared unary pass. A spent route
             // can only be rescued by the submitting session's hidden backend.
             recover: canRecover ? ({ partial, transport, sharedSignal }) => {
-              const hidden = partial && transport ? undefined : promptBackend;
+              const hidden = partial ? undefined : promptBackend;
               if (!hidden && !transport) return undefined;
               // Shared HTTP survives Stop but still expires while queued.
               return completeProducer(prepared, text, direction, {
@@ -1062,7 +1069,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       });
     },
     async translateStream(text, direction, onDelta, options) {
-      const prepared = await setup(text, direction, options?.contextKey);
+      const prepared = await setup(text, direction, options?.contextKey, options?.scopeGeneration);
       if ("trivial" in prepared) return prepared.trivial;
       if ("cached" in prepared) {
         if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, text, claudePrefix(options?.contextKey));
@@ -1081,7 +1088,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       if (texts.length === 0) return [];
       const preparedList: SetupResult[] = [];
       for (const text of texts) {
-        preparedList.push(await setup(text, direction, options?.contextKey));
+        preparedList.push(await setup(text, direction, options?.contextKey, options?.scopeGeneration));
       }
       const results: string[] = texts.map(() => "");
       const finish = (index: number, text: string) => {
@@ -1290,7 +1297,7 @@ export function createTranslateHandler(
     // A signal makes this waiter cancellable instead of pinned: on timeout it
     // leaves the shared translation, and the registry aborts the endpoint only
     // when nobody else waits for the same text.
-    const callOptions = { contextKey: input.sessionKey, signal: controller.signal };
+    const callOptions = { contextKey: input.sessionKey, scopeGeneration: deps.scopeGeneration?.(input.sessionKey), signal: controller.signal };
     const work = (async () => {
       const values = await deps.loadConfig();
       routed = values.endpoints.length > 1 && isTranslateProvider(deps.providerFor?.(input.sessionKey));
@@ -1348,6 +1355,7 @@ interface CoalesceItem {
 }
 
 interface CoalesceGroup {
+  scopeGeneration?: number;
   direction: TranslateDirection;
   contextKey?: string;
   items: CoalesceItem[];
@@ -1391,6 +1399,7 @@ export function createTranslateStreamManager(
     queued: readonly CoalesceItem[],
     direction: TranslateDirection,
     contextKey?: string,
+    scopeGeneration?: number,
   ): Promise<void> {
     // Jobs canceled while they waited in the coalesce window never reach
     // the endpoint.
@@ -1406,7 +1415,7 @@ export function createTranslateStreamManager(
             item.text,
             (fragment, onDelta) =>
               translator.translateStream(fragment, direction, onDelta, {
-                contextKey,
+                contextKey, scopeGeneration,
                 signal: item.job.abort.signal,
               }),
             (text) => {
@@ -1431,7 +1440,7 @@ export function createTranslateStreamManager(
         items.map((item) => item.text),
         direction,
         {
-          contextKey,
+          contextKey, scopeGeneration,
           signals: items.map((item) => item.job.abort.signal),
           onItem: (index, update) => {
             const item = items[index];
@@ -1458,11 +1467,12 @@ export function createTranslateStreamManager(
     item: CoalesceItem,
     direction: TranslateDirection,
     contextKey?: string,
+    scopeGeneration?: number,
   ): void {
-    const key = `${direction}\0${contextKey ?? ""}`;
+    const key = `${scopeGeneration}\0${direction}\0${contextKey ?? ""}`;
     let group = groups.get(key);
     if (group === undefined) {
-      group = { direction, contextKey, items: [] };
+      group = { direction, contextKey, scopeGeneration, items: [] };
       groups.set(key, group);
     }
     group.items.push(item);
@@ -1473,7 +1483,7 @@ export function createTranslateStreamManager(
       groups.delete(key);
       current.timer = undefined;
       const batch = current.items;
-      void flush(batch, current.direction, current.contextKey).catch((error: unknown) => {
+      void flush(batch, current.direction, current.contextKey, current.scopeGeneration).catch((error: unknown) => {
         for (const queued of batch) fail(queued, error);
       });
     }, coalesceDelayMs);
@@ -1485,6 +1495,7 @@ export function createTranslateStreamManager(
 
   return {
     async start(input: TranslateStreamStartInput): Promise<{ jobId: string }> {
+      const scopeGeneration = deps.scopeGeneration?.(input.sessionKey);
       const values = await deps.loadConfig();
       const jobId = randomUUID();
       if (sameLanguage(values.userLanguage, values.agentLanguage) || !displayTranslationDirectionEnabled(values, input.direction)) {
@@ -1516,7 +1527,7 @@ export function createTranslateStreamManager(
       }
       const job = newJob("", false);
       jobs.set(jobId, job);
-      enqueue({ jobId, job, text: input.text }, input.direction, input.sessionKey);
+      enqueue({ jobId, job, text: input.text }, input.direction, input.sessionKey, scopeGeneration);
       return { jobId };
     },
 

@@ -190,6 +190,7 @@ export default function contribute(server: PluginServerContext) {
   memoryProbe?.track({ name: "translation-sessions", read: () => sessionManager.stats() });
   memoryProbe?.start();
   const deps = {
+    scopeGeneration: scope.scopeGeneration,
     loadConfig,
     cacheStore,
     context,

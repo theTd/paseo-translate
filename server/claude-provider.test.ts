@@ -556,7 +556,7 @@ describe("translate claude provider", () => {
     const dir = await fsp.mkdtemp(pathP.join(osP.tmpdir(), "translate-isolation-"));
     try {
       await expect(resolveHiddenOptions(dir, {}, { env: { HOME: dir } }, {}, null, null)).rejects.toThrow("isolate");
-      for (const flag of ["settings", "setting-sources"]) {
+      for (const flag of ["settings", "setting-sources", "managed-settings"]) {
         await expect(resolveHiddenOptions(dir, {}, {}, { [flag]: "custom" }, null, null)).rejects.toThrow("isolate");
       }
       await fsp.writeFile(pathP.join(dir, "settings.json"), "{}");

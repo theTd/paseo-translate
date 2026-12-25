@@ -15,7 +15,7 @@ export interface TranslationSource {
 
 // Keep opaque spans local. Translate prose in complete lines so the service
 // can move an identifier to a different place in the translated sentence.
-function maskInline(text: string, save: (value: string) => string): string {
+function codeEnds(text: string) {
   // A code span ends at the next run of exactly the same width. Index
   // runs once so an unmatched opener never rescans the rest of the line.
   const previous = new Map<number, number>();
@@ -26,6 +26,28 @@ function maskInline(text: string, save: (value: string) => string): string {
     if (start !== undefined) ends.set(start, match.index + width);
     previous.set(width, match.index);
   }
+  return ends;
+}
+
+// Only split prose at line breaks outside code spans. Block boundaries
+// interrupt inline parsing, so fence markers never pair with prose.
+function appendProse(parts: string[], text: string) {
+  const ends = codeEnds(text);
+  const delimiter = /\x60+|\r\n|\r|\n/g;
+  let cursor = 0;
+  for (let match; (match = delimiter.exec(text)); ) {
+    if (match[0][0] === "`") {
+      delimiter.lastIndex = ends.get(match.index) ?? delimiter.lastIndex;
+    } else {
+      parts.push(text.slice(cursor, match.index), match[0]);
+      cursor = delimiter.lastIndex;
+    }
+  }
+  parts.push(text.slice(cursor));
+}
+
+function maskInline(text: string, save: (value: string) => string): string {
+  const ends = codeEnds(text);
   const literal = /\x60+|!?\[([^\[\]]*)\]\((?:[^()]|\([^()]*\))*\)|https?:\/\/[^\s)\]\x60]+|(?:\b[\w.-]{1,256})?\/[\w.\/-]+|--[\w-]+|\b[a-zA-Z0-9]+(?:[_.][a-zA-Z0-9]+)+\b|\b[a-z]+[A-Z]\w*\b|\*\*|~~|__|\|/g;
   let masked = "";
   let cursor = 0;
@@ -60,12 +82,20 @@ function plan(texts: readonly string[], batch: boolean, maxChars: number) {
   const prefix = "__PT" + id + "_";
   const token = new RegExp(prefix + "([0-9]+)__", "g");
   const lines = texts.map(text => {
-    let fence: { marker: string; quotes: string } | undefined;
+    let fence: { marker: string; quotes: string; indent: number } | undefined;
     let paragraph = false;
     let quote = "";
     const listColumns = [0];
-    return text.split(/(\r\n|\r|\n)/).map((line, part) => {
-      if (part % 2) return () => line; // Captured newline, not a blank line.
+    const parts: string[] = [];
+    let paragraphText = "";
+    // Odd slots are local separators, including empty block boundaries.
+    function flush(separator: string) {
+      appendProse(parts, paragraphText);
+      parts.push(separator);
+      paragraphText = "";
+    }
+    function isProse(line: string) {
+      let continuationIndent = 0;
       // A list continues with indentation, while quote markers repeat.
       // A quoted fence inside a plain code block is still code.
       if (fence?.quotes && line.trim() && !line.replace(/\s/g, "").startsWith(fence.quotes)) {
@@ -83,23 +113,29 @@ function plan(texts: readonly string[], batch: boolean, maxChars: number) {
           listColumns.length = 1;
         }
         const content = line.slice(quotes.length);
-        if (!content.trim()) { paragraph = false; return () => line; }
+        if (!content.trim()) { paragraph = false; return false; }
         const pad = /^[ \t]*/.exec(content)![0];
         const indent = columns(pad);
         while (listColumns.at(-1)! > indent) listColumns.pop();
-        if (!paragraph && indent >= listColumns.at(-1)! + 4) return () => line;
         const prose = content.slice(pad.length);
+        if (indent >= listColumns.at(-1)! + 4) {
+          if (!paragraph) return false;
+          // A fence continuing prose may be indented along with its closer.
+          continuationIndent = indent;
+        }
         const divider = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(prose);
-        if (divider) { paragraph = false; return () => line; }
+        if (divider) { paragraph = false; return false; }
         const item = /^([-+*]|\d{1,9}[.)])([ \t]+|$)/.exec(prose);
         if (item) {
           const marker = indent + item[1].length;
           const start = columns(item[2] || " ", marker);
           const code = start > marker + 4;
           listColumns.push(code ? marker + 1 : start);
-          if (code) { paragraph = false; return () => line; }
+          if (code) { paragraph = false; return false; }
         }
         const heading = /^#{1,6}(?:\s|$)|^=+\s*$/.test(prose);
+        const tableRow = prose.startsWith("|") || prose.trimEnd().endsWith("|");
+        if (paragraphText && (!paragraph || heading || item || tableRow)) flush("");
         paragraph = !heading && item?.[0] !== prose;
       }
       const boundary = /^\s*((?:>\s*|(?:[-+*]|\d+[.)])\s+)*)(\x60{3,}|~{3,})/.exec(line);
@@ -107,15 +143,31 @@ function plan(texts: readonly string[], batch: boolean, maxChars: number) {
         const [, container, marker] = boundary;
         const rest = line.slice(boundary[0].length);
         if (fence) {
-          if (marker.startsWith(fence.marker) && !rest.trim() && container.replace(/\s/g, "") === fence.quotes) fence = undefined;
-          return () => line;
+          const quotes = /^(?: {0,3}> ?)+/.exec(line)?.[0] ?? "";
+          const pad = line.slice(quotes.length, boundary[0].length - marker.length);
+          const indent = columns(pad) - fence.indent;
+          if (marker.startsWith(fence.marker) && !rest.trim() && quotes.replace(/ /g, "") === fence.quotes &&
+              !pad.trim() && indent >= 0 && indent <= 3) fence = undefined;
+          return false;
         }
         if (marker.startsWith("~") || !rest.includes("`")) {
           paragraph = false;
-          fence = { marker, quotes: container.replace(/[^>]/g, "") };
+          // Quote markers already consume the indentation of an outer list.
+          const indent = container.trimEnd().endsWith(">") ? 0 : continuationIndent || listColumns.at(-1)!;
+          fence = { marker, quotes: container.replace(/[^>]/g, ""), indent };
         }
       }
-      if (fence) return () => line;
+      return !fence;
+    }
+    for (const [i, line] of text.split(/(\r\n|\r|\n)/).entries()) {
+      if (i % 2 || isProse(line)) paragraphText += line;
+      else flush(line);
+    }
+    appendProse(parts, paragraphText);
+    const firstQuery = queries.length;
+    let refusal: Error | undefined;
+    const restore = parts.map((line, part) => {
+      if (part % 2 || refusal) return () => line;
       const start = /^\s*(?:(?:#+|>|[-+*]|\d+[.)])\s+)*/.exec(line)![0];
       const body = line.slice(start.length).trimEnd();
       const end = line.slice(start.length + body.length);
@@ -126,11 +178,13 @@ function plan(texts: readonly string[], batch: boolean, maxChars: number) {
           (masked.length > maxChars && Array.from(masked).length > maxChars)) {
         const error = new InvalidCompletionError("Line exceeds the Google Cloud Translation request limit");
         if (!batch) throw error;
-        return () => { throw error; };
+        refusal = error;
+        return () => line;
       }
       const index = queries.push(masked) - 1;
-      return (answers: string[]) => {
+      return (answers: string[], failure?: Error) => {
         const seen = new Set<number>();
+        if (index >= answers.length && failure) throw failure;
         const answer = answers[index]?.trim();
         if (!answer || /[\r\n]/.test(answer)) throw invalid();
         let link: { close: number; start: number } | undefined;
@@ -153,10 +207,17 @@ function plan(texts: readonly string[], batch: boolean, maxChars: number) {
         return start + restored + end;
       };
     });
+    // Do not pay for other lines of an item that cannot be restored.
+    if (refusal) {
+      queries.length = firstQuery;
+      return refusal;
+    }
+    return restore;
   });
   return { queries, restore: (answers: string[], failure?: Error) => lines.map(parts => {
-    try { return parts.map(part => part(answers)).join(""); }
-    catch { return failure ?? invalid(); }
+    if (parts instanceof Error) return parts;
+    try { return parts.map(part => part(answers, failure)).join(""); }
+    catch (error) { return error instanceof Error ? error : invalid(); }
   }) };
 }
 

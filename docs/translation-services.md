@@ -31,7 +31,7 @@ sentence. Opening the panel sends nothing. Each test request may incur charges.
 
 ![Testing three services and moving Local Mode from third to first](translation-test.gif)
 
-*Simulated timings in Paseo. Green marks the quickest response. Select its
+*Simulated timings in Paseo. The quickest response is marked **Fastest** in green. Select its
 tab and choose **1** under **Move to** to put it first, then **Save**.*
 
 Testing never changes priority or saves edits. Times measure one complete
