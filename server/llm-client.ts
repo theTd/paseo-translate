@@ -114,6 +114,7 @@ export function createLlmClient(
     signal: AbortSignal | undefined,
   ): Promise<{ response: Response; url: string; release: () => void; touch: () => void; abort: () => void }> {
     if (signal?.aborted) throw new LlmRequestCanceledError();
+    if (!/^[\x20-\x7e]*$/.test(config.apiKey)) throw new Error("Translate plugin settings are invalid: check the API key.");
     // Reject configuration errors before they can be classified as transport failures.
     try {
       const base = new URL(config.baseUrl);

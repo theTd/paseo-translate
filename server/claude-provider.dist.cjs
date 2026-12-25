@@ -33388,6 +33388,7 @@ function createLlmClient(config2, options = {}) {
   const fetchFn = options.fetchFn ?? fetch;
   async function postCompletions(messages, stream, signal) {
     if (signal?.aborted) throw new LlmRequestCanceledError();
+    if (!/^[\x20-\x7e]*$/.test(config2.apiKey)) throw new Error("Translate plugin settings are invalid: check the API key.");
     try {
       const base = new URL(config2.baseUrl);
       if (!/^https?:\/\//i.test(config2.baseUrl) || base.username || base.password) throw new Error();
@@ -52522,6 +52523,7 @@ var launchKeys = /* @__PURE__ */ new Set([
   "PATH",
   "Path",
   "SystemRoot",
+  "SYSTEMROOT",
   "TMPDIR",
   "TEMP",
   "TMP",
@@ -52554,9 +52556,20 @@ function hasHelper(settings) {
   return Boolean(settings.apiKeyHelper || settings.proxyAuthHelper || settings.otelHeadersHelper || settings.customHeadersHelper || settings.awsCredentialExport || settings.awsAuthRefresh || settings.gcpAuthRefresh || settings.policyHelper || settings.policyHelpers);
 }
 async function resolveHiddenOptions(cwd, sessionEnv, settings, extraArgs, model, executable) {
-  const configDir = import_node_path8.default.resolve(cwd, sessionEnv.CLAUDE_CONFIG_DIR || resolveClaudeConfigDir());
-  const custom2 = configDir !== import_node_path8.default.resolve(resolveClaudeConfigDir());
   const unsupported = () => new Error("Cannot isolate the Claude account for translation");
+  function normalize(env2) {
+    if (process.platform !== "win32") return env2;
+    const result = /* @__PURE__ */ Object.create(null);
+    for (const [key, value] of Object.entries(env2)) {
+      const name = key.toUpperCase();
+      if (name in result && result[name] !== value) throw unsupported();
+      result[name] = value;
+    }
+    return result;
+  }
+  const env = normalize({ ...process.env, ...sessionEnv });
+  const configDir = import_node_path8.default.resolve(cwd, env.CLAUDE_CONFIG_DIR || resolveClaudeConfigDir());
+  const custom2 = configDir !== import_node_path8.default.resolve(resolveClaudeConfigDir());
   const unchecked = ["remote-settings.json"];
   if (custom2) unchecked.push("settings.json");
   for (const file2 of unchecked) {
@@ -52577,7 +52590,7 @@ async function resolveHiddenOptions(cwd, sessionEnv, settings, extraArgs, model,
   )) throw unsupported();
   const effective = { ...resolved.effective, ...settings };
   if (hasHelper(effective)) throw unsupported();
-  const inline = { ...resolved.effective.env, ...settings.env };
+  const inline = normalize({ ...resolved.effective.env, ...settings.env });
   function select(input) {
     const selected = {};
     for (const [key, value] of Object.entries(input)) {
@@ -52593,7 +52606,7 @@ async function resolveHiddenOptions(cwd, sessionEnv, settings, extraArgs, model,
   if (inline.CLAUDE_CONFIG_DIR || inline.HOME || inline.USERPROFILE) throw unsupported();
   return {
     cwd: (0, import_node_os4.tmpdir)(),
-    env: { ...select(process.env), ...select(sessionEnv), CLAUDE_CONFIG_DIR: configDir },
+    env: { ...select(env), CLAUDE_CONFIG_DIR: configDir },
     settings: { env: select(inline), model: effective.model },
     ...model !== null ? { model } : {},
     ...executable !== null ? { pathToClaudeCodeExecutable: executable } : {}
