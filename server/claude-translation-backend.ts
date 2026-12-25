@@ -9,7 +9,7 @@ import type { TranslationBackend, TranslationBackendRequest } from "./translatio
 
 // Do not forward the daemon's environment (including unrelated provider keys).
 const launchKeys = new Set([
-  "HOME", "USER", "USERPROFILE", "PATH", "Path", "SystemRoot", "TMPDIR", "TEMP", "TMP", "LANG",
+  "HOME", "USER", "USERPROFILE", "PATH", "Path", "SystemRoot", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP", "LANG",
   "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
   "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR",
   "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
@@ -29,9 +29,21 @@ export async function resolveHiddenOptions(
   cwd: string, sessionEnv: Record<string, string>, settings: Record<string, unknown>,
   extraArgs: Options["extraArgs"], model: string | null, executable: string | null,
 ): Promise<Options> {
-  const configDir = path.resolve(cwd, sessionEnv.CLAUDE_CONFIG_DIR || resolveClaudeConfigDir());
-  const custom = configDir !== path.resolve(resolveClaudeConfigDir());
   const unsupported = () => new Error("Cannot isolate the Claude account for translation");
+  function normalize(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    if (process.platform !== "win32") return env;
+    // Windows treats names as case-insensitive. Never guess between conflicting aliases.
+    const result: NodeJS.ProcessEnv = Object.create(null);
+    for (const [key, value] of Object.entries(env)) {
+      const name = key.toUpperCase();
+      if (name in result && result[name] !== value) throw unsupported();
+      result[name] = value;
+    }
+    return result;
+  }
+  const env = normalize({ ...process.env, ...sessionEnv });
+  const configDir = path.resolve(cwd, env.CLAUDE_CONFIG_DIR || resolveClaudeConfigDir());
+  const custom = configDir !== path.resolve(resolveClaudeConfigDir());
   // The SDK can skip cached remote policy and only reads the daemon user
   // directory. Decline either uninspected source without reading its contents.
   const unchecked = ["remote-settings.json"];
@@ -58,7 +70,7 @@ export async function resolveHiddenOptions(
   )) throw unsupported();
   const effective = { ...resolved.effective, ...settings };
   if (hasHelper(effective)) throw unsupported();
-  const inline = { ...resolved.effective.env, ...(settings.env as Record<string, string> | undefined) };
+  const inline = normalize({ ...resolved.effective.env, ...(settings.env as Record<string, string> | undefined) });
   function select(input: NodeJS.ProcessEnv): Record<string, string> {
     const selected: Record<string, string> = {};
     for (const [key, value] of Object.entries(input)) {
@@ -76,7 +88,7 @@ export async function resolveHiddenOptions(
   if (inline.CLAUDE_CONFIG_DIR || inline.HOME || inline.USERPROFILE) throw unsupported();
   return {
     cwd: tmpdir(),
-    env: { ...select(process.env), ...select(sessionEnv), CLAUDE_CONFIG_DIR: configDir },
+    env: { ...select(env), CLAUDE_CONFIG_DIR: configDir },
     settings: { env: select(inline), model: effective.model },
     ...(model !== null ? { model } : {}),
     ...(executable !== null ? { pathToClaudeCodeExecutable: executable } : {}),

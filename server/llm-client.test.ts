@@ -1066,3 +1066,10 @@ it.each(["missing-scheme", "https://", "file:///tmp/model", "https://user:pass@e
     await expect(client.complete([])).rejects.toThrow("Invalid translation endpoint URL");
     expect(fetchFn).not.toHaveBeenCalled();
   });
+
+it("rejects invalid API key headers before transport or hidden recovery", async () => {
+  const fetchFn = vi.fn<typeof fetch>();
+  const client = createLlmClient({ baseUrl: "https://example.com", apiKey: "a\nb", model: "mt", timeoutMs: 1000, protocol: "responses" }, { fetchFn });
+  await expect(client.complete([])).rejects.toThrow("check the API key");
+  expect(fetchFn).not.toHaveBeenCalled();
+});

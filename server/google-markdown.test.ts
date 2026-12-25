@@ -154,3 +154,13 @@ it("restores a URL ending next to an escaped backtick without duplicating the sl
   const text = "检查 https://example.com/\\`x`";
   expect((await exercise(text, q => q.replace("检查", "Check"))).result).toBe(text.replace("检查", "Check"));
 });
+
+it.each([
+  "- ```js\n  > private code\n\n  still code\n\n",
+  "1. Example\n   ~~~\n   private code\n\n",
+  "> - ```\n>   private code\n>\n> ",
+])("resumes prose outside an unclosed list fence: %s", async prefix => {
+  const { sent, result } = await exercise(prefix + "请检查测试。", q => q.replace("请检查测试。", "Check the tests."));
+  expect(sent).toEqual(prefix.includes("Example") ? ["Example", "请检查测试。"] : ["请检查测试。"]);
+  expect(result).toBe(prefix + "Check the tests.");
+});

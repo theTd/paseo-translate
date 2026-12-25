@@ -48994,8 +48994,13 @@ function plan(texts, batch, maxChars) {
       if (fence?.quotes && line.trim() && !line.replace(/\s/g, "").startsWith(fence.quotes)) {
         fence = void 0;
       }
+      const quotes = /^(?: {0,3}> ?)+/.exec(line)?.[0] ?? "";
+      if (fence && fence.indent && listColumns.length > 1) {
+        let content = line;
+        for (const _3 of fence.quotes) content = content.replace(/^ {0,3}> ?/, "");
+        if (content.trim() && columns(/^[ \t]*/.exec(content)[0]) < listColumns.at(-1)) fence = void 0;
+      }
       if (!fence) {
-        const quotes = /^(?: {0,3}> ?)+/.exec(line)?.[0] ?? "";
         const depth = quotes.replace(/ /g, "");
         if (quote !== depth) {
           quote = depth;
@@ -49041,7 +49046,6 @@ function plan(texts, batch, maxChars) {
         const [, container, marker] = boundary;
         const rest = line.slice(boundary[0].length);
         if (fence) {
-          const quotes = /^(?: {0,3}> ?)+/.exec(line)?.[0] ?? "";
           const pad = line.slice(quotes.length, boundary[0].length - marker.length);
           const indent = columns(pad) - fence.indent;
           if (marker.startsWith(fence.marker) && !rest.trim() && quotes.replace(/ /g, "") === fence.quotes && !pad.trim() && indent >= 0 && indent <= 3) fence = void 0;
@@ -53477,6 +53481,7 @@ var launchKeys = /* @__PURE__ */ new Set([
   "PATH",
   "Path",
   "SystemRoot",
+  "SYSTEMROOT",
   "TMPDIR",
   "TEMP",
   "TMP",
@@ -53509,9 +53514,20 @@ function hasHelper(settings) {
   return Boolean(settings.apiKeyHelper || settings.proxyAuthHelper || settings.otelHeadersHelper || settings.customHeadersHelper || settings.awsCredentialExport || settings.awsAuthRefresh || settings.gcpAuthRefresh || settings.policyHelper || settings.policyHelpers);
 }
 async function resolveHiddenOptions(cwd, sessionEnv, settings, extraArgs, model, executable) {
-  const configDir = import_node_path8.default.resolve(cwd, sessionEnv.CLAUDE_CONFIG_DIR || resolveClaudeConfigDir());
-  const custom2 = configDir !== import_node_path8.default.resolve(resolveClaudeConfigDir());
   const unsupported = () => new Error("Cannot isolate the Claude account for translation");
+  function normalize(env2) {
+    if (process.platform !== "win32") return env2;
+    const result = /* @__PURE__ */ Object.create(null);
+    for (const [key, value] of Object.entries(env2)) {
+      const name = key.toUpperCase();
+      if (name in result && result[name] !== value) throw unsupported();
+      result[name] = value;
+    }
+    return result;
+  }
+  const env = normalize({ ...process.env, ...sessionEnv });
+  const configDir = import_node_path8.default.resolve(cwd, env.CLAUDE_CONFIG_DIR || resolveClaudeConfigDir());
+  const custom2 = configDir !== import_node_path8.default.resolve(resolveClaudeConfigDir());
   const unchecked = ["remote-settings.json"];
   if (custom2) unchecked.push("settings.json");
   for (const file2 of unchecked) {
@@ -53532,7 +53548,7 @@ async function resolveHiddenOptions(cwd, sessionEnv, settings, extraArgs, model,
   )) throw unsupported();
   const effective = { ...resolved.effective, ...settings };
   if (hasHelper(effective)) throw unsupported();
-  const inline = { ...resolved.effective.env, ...settings.env };
+  const inline = normalize({ ...resolved.effective.env, ...settings.env });
   function select(input) {
     const selected = {};
     for (const [key, value] of Object.entries(input)) {
@@ -53548,7 +53564,7 @@ async function resolveHiddenOptions(cwd, sessionEnv, settings, extraArgs, model,
   if (inline.CLAUDE_CONFIG_DIR || inline.HOME || inline.USERPROFILE) throw unsupported();
   return {
     cwd: (0, import_node_os4.tmpdir)(),
-    env: { ...select(process.env), ...select(sessionEnv), CLAUDE_CONFIG_DIR: configDir },
+    env: { ...select(env), CLAUDE_CONFIG_DIR: configDir },
     settings: { env: select(inline), model: effective.model },
     ...model !== null ? { model } : {},
     ...executable !== null ? { pathToClaudeCodeExecutable: executable } : {}

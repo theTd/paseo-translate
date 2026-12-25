@@ -113,10 +113,17 @@ function plan(texts: readonly string[], batch: boolean, maxChars: number) {
         // Leaving the quote also ends an unclosed fence inside it.
         fence = undefined;
       }
+      const quotes = /^(?: {0,3}> ?)+/.exec(line)?.[0] ?? "";
+      if (fence && fence.indent && listColumns.length > 1) {
+        // Blank lines stay inside the item. Dedented text ends its fence.
+        // A ">" inside the code is literal. Strip only the enclosing quotes.
+        let content = line;
+        for (const _ of fence.quotes) content = content.replace(/^ {0,3}> ?/, "");
+        if (content.trim() && columns(/^[ \t]*/.exec(content)![0]) < listColumns.at(-1)!) fence = undefined;
+      }
       if (!fence) {
         // Four columns beyond the containing list start code only at a
         // block boundary. Indentation alone cannot interrupt a paragraph.
-        const quotes = /^(?: {0,3}> ?)+/.exec(line)?.[0] ?? "";
         const depth = quotes.replace(/ /g, "");
         if (quote !== depth) {
           quote = depth;
@@ -154,7 +161,6 @@ function plan(texts: readonly string[], batch: boolean, maxChars: number) {
         const [, container, marker] = boundary;
         const rest = line.slice(boundary[0].length);
         if (fence) {
-          const quotes = /^(?: {0,3}> ?)+/.exec(line)?.[0] ?? "";
           const pad = line.slice(quotes.length, boundary[0].length - marker.length);
           const indent = columns(pad) - fence.indent;
           if (marker.startsWith(fence.marker) && !rest.trim() && quotes.replace(/ /g, "") === fence.quotes &&

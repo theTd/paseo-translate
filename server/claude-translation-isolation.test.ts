@@ -90,3 +90,12 @@ it.each(["", "/test/account"])("preserves the session's secure-storage selector 
   expect(options.env).toMatchObject(selectors);
   expect(options.env).not.toHaveProperty("UNRELATED_TOKEN");
 });
+
+it("uses case-insensitive Windows account keys and rejects ambiguous selectors", async () => {
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  const options = await resolveHiddenOptions("/test", { Anthropic_Api_Key: "fixture" }, {}, {}, null, null);
+  expect(options.env?.ANTHROPIC_API_KEY).toBe("fixture");
+  await expectHttpOnly({ Claude_Code_Custom_Oauth_Url: "unused" });
+  await expectHttpOnly({}, { env: { Claude_Config_Dir: "/other" } });
+  await expectHttpOnly({ ANTHROPIC_API_KEY: "one", Anthropic_Api_Key: "two" });
+});
