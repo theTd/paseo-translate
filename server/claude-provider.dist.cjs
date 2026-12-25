@@ -33372,6 +33372,18 @@ var LlmRequestCanceledError = class extends Error {
 function isTranslationCanceled(error51) {
   return error51 instanceof LlmRequestCanceledError || error51 instanceof Error && error51.name === "LlmRequestCanceledError";
 }
+var EndpointUnavailable = class extends Error {
+  constructor() {
+    super(...arguments);
+    this.name = "EndpointUnavailable";
+  }
+};
+var ResponseTooLarge = class extends Error {
+};
+function httpError(status, body) {
+  const message = `Translation endpoint returned HTTP ${status}: ${excerpt(body)}`;
+  return status === 408 || status === 429 || status >= 500 ? new EndpointUnavailable(message) : new Error(message);
+}
 function createLlmClient(config2, options = {}) {
   const fetchFn = options.fetchFn ?? fetch;
   async function postCompletions(messages, stream, signal) {
@@ -33410,7 +33422,7 @@ function createLlmClient(config2, options = {}) {
     } catch (error51) {
       release();
       if (signal?.aborted) throw new LlmRequestCanceledError();
-      throw new Error(
+      throw new EndpointUnavailable(
         `Translation endpoint request failed after ${config2.timeoutMs}ms (${url2}): ${describeError(error51)}`,
         { cause: error51 }
       );
@@ -33421,18 +33433,17 @@ function createLlmClient(config2, options = {}) {
       const signal = requestOptions?.signal;
       const { response, url: url2, release, abort } = await postCompletions(messages, false, signal);
       let body;
-      let status;
-      let ok2;
+      const { status, ok: ok2 } = response;
       try {
-        status = response.status;
-        ok2 = response.ok;
         const doneBody = step.start("http.body");
         body = await readBoundedResponseText(response).finally(doneBody);
         createSizeWatch({ label: "llm.resp" }).report(body.length);
       } catch (error51) {
         abort();
         if (signal?.aborted) throw new LlmRequestCanceledError();
-        throw new Error(
+        if (!ok2) throw httpError(status, "");
+        if (error51 instanceof ResponseTooLarge) throw error51;
+        throw new EndpointUnavailable(
           `Translation endpoint request failed after ${config2.timeoutMs}ms (${url2}): ${describeError(error51)}`,
           { cause: error51 }
         );
@@ -33443,9 +33454,7 @@ function createLlmClient(config2, options = {}) {
         } catch {
         }
       }
-      if (!ok2) {
-        throw new Error(`Translation endpoint returned HTTP ${status}: ${excerpt(body)}`);
-      }
+      if (!ok2) throw httpError(status, body);
       let content;
       try {
         const parsed = JSON.parse(body);
@@ -33710,7 +33719,7 @@ async function readBoundedResponseText(response) {
       }
       receivedBytes += value.byteLength;
       if (receivedBytes > ENDPOINT_MAX_BYTES) {
-        throw new Error(`Translation endpoint response exceeded ${ENDPOINT_MAX_BYTES} bytes`);
+        throw new ResponseTooLarge(`Translation endpoint response exceeded ${ENDPOINT_MAX_BYTES} bytes`);
       }
       chunks.push(decoder.decode(value, { stream: true }));
       await yieldToEventLoop();
@@ -33867,7 +33876,7 @@ function createTranslationInflightRegistry() {
         }
       }))().catch((error51) => {
         const recover = entry.recoveries?.values().next().value;
-        if (!recover || controller.signal.aborted || isTranslationCanceled(error51)) throw error51;
+        if (!recover || controller.signal.aborted || entry.partial || !(error51 instanceof Error) || error51.name !== "EndpointUnavailable") throw error51;
         return recover();
       }).finally(() => {
         if (entries.get(key) === entry) entries.delete(key);
@@ -49228,7 +49237,7 @@ ${snapshot.memory}` : prepared.systemPrompt;
               signal: sessionSignal,
               onDelta
             };
-            if (backend === void 0) return completeStreamFirst(request.client, [...request.messages], onDelta, { signal: sessionSignal });
+            if (backend === void 0 || backend.kind === "http") return completeStreamFirst(request.client, [...request.messages], onDelta, { signal: sessionSignal });
             try {
               return await backend.stream(request);
             } catch (error51) {
@@ -49268,7 +49277,7 @@ ${snapshot.memory}` : prepared.systemPrompt;
               );
             }
             const backend = await backendFor(prepared.recordContext?.scopeKey);
-            if (backend === void 0) return request.client.complete([...request.messages], { signal: request.signal });
+            if (backend === void 0 || backend.kind === "http") return request.client.complete([...request.messages], { signal: request.signal });
             try {
               return await backend.complete(request);
             } catch {
@@ -49277,7 +49286,9 @@ ${snapshot.memory}` : prepared.systemPrompt;
           },
           { signal: sessionSignal, priority }
         ),
-        signal
+        // A display waiter can keep shared HTTP alive, but cannot own Claude quota.
+        // SDK global types omit Node's AbortSignal.any.
+        promptBackend && route.ownerSignal ? AbortSignal.any([signal, route.ownerSignal]) : signal
       ).finally(done);
       commitTranslation(prepared, source, translated, direction);
       return translated;
@@ -49417,20 +49428,24 @@ ${snapshot.memory}` : prepared.systemPrompt;
         const joined = await joinBounded(
           (signal) => inflight.join(prepared.key, {
             signal,
-            // A display job may have started HTTP before this prompt. Keep
-            // one shared result even if that request fails, without retrying HTTP.
-            recover: promptBackend && (() => completeProducer(prepared, text, direction, {
+            // Recovery spends the submitting session's Claude quota. Stop or
+            // close must still cancel it even if another display waiter remains.
+            recover: options?.priority && promptBackend ? () => completeProducer(prepared, text, direction, {
               priority: true,
               promptBackend,
               recoveryDeadline: deadline
-            })({ signal }))
+            })({ signal }) : void 0
           }),
           prepared.timeoutMs,
           options?.signal
         );
         if (joined !== void 0) return joined;
       }
-      const produce = completeProducer(prepared, text, direction, { priority: options?.priority, promptBackend });
+      const produce = completeProducer(prepared, text, direction, {
+        priority: options?.priority,
+        promptBackend,
+        ownerSignal: options?.signal
+      });
       return joinOrStart(prepared, produce, {
         display: !options?.priority && !promptBackend,
         signal: options?.signal
@@ -53604,7 +53619,7 @@ async function promptSession(input, context) {
     return active2;
   };
   const active = context.forkCoordinator ? await context.forkCoordinator.exclusive(session.contextKey, async () => reserve()) : reserve();
-  if (!active) return;
+  if (!active || session.closed || session.active !== active) return;
   try {
     const prompt = input.prompt.input;
     if (command !== void 0) {
@@ -53615,9 +53630,9 @@ async function promptSession(input, context) {
     let original;
     if (prompt.type === "command") {
       original = `/${prompt.name}${prompt.arguments.trim() ? ` ${prompt.arguments}` : ""}`;
-      const values = await context.loadValues();
+      const { values, options } = await loadTranslationOptions(session, context);
       const args = values.translatePrompts && prompt.arguments.trim() ? await context.translator.translate(prompt.arguments, "user-to-agent", {
-        ...translationOptions(session, values),
+        ...options,
         priority: true
       }) : prompt.arguments;
       blocks = [{ type: "text", text: `/${prompt.name}${args.trim() ? ` ${args}` : ""}` }];
@@ -53875,16 +53890,19 @@ var IMAGE_MIME_TYPES = /* @__PURE__ */ new Set(["image/jpeg", "image/png", "imag
 function isImageMimeType(mimeType) {
   return IMAGE_MIME_TYPES.has(mimeType);
 }
-function translationOptions(session, values) {
-  return {
+async function loadTranslationOptions(session, context) {
+  const signal = session.translationAbort.signal;
+  const values = await context.loadValues();
+  if (signal.aborted) throw new LlmRequestCanceledError();
+  const options = {
     contextKey: session.contextKey,
     promptBackend: values.claudePromptTranslationOptIn === true ? session.translationBackend : void 0,
-    signal: session.translationAbort.signal
+    signal
   };
+  return { values, options };
 }
 async function buildMessageBlocks(content, context, session) {
-  const values = await context.loadValues();
-  const options = translationOptions(session, values);
+  const { values, options } = await loadTranslationOptions(session, context);
   const translate = values.translatePrompts ? (text) => context.translator.translate(text, "user-to-agent", { ...options, priority: true }) : async (text) => text;
   const blocks = [];
   const displayFragments = [];
@@ -54666,11 +54684,11 @@ async function requestQuestionPermission(session, input, toolOptions, context) {
   const originalQuestions = Array.isArray(requestInput.questions) ? requestInput.questions : [];
   let translatedQuestions = originalQuestions;
   try {
-    const values = await context.loadValues();
+    const { values, options } = await loadTranslationOptions(session, context);
     if (values.translateResponses) {
       translatedQuestions = await translateQuestionsForDisplay(
         originalQuestions,
-        (text) => context.translator.translate(text, "agent-to-user", { contextKey: session.contextKey, signal: session.translationAbort.signal })
+        (text) => context.translator.translate(text, "agent-to-user", { contextKey: session.contextKey, signal: options.signal })
       );
     }
   } catch {
@@ -54730,8 +54748,7 @@ async function respondToPermission(session, permissionId, response, context) {
 }
 async function resolveQuestionAllow(question, response, resolve7, context, session) {
   try {
-    const values = await context.loadValues();
-    const options = translationOptions(session, values);
+    const { values, options } = await loadTranslationOptions(session, context);
     const translate = values.translatePrompts ? (text) => context.translator.translate(text, "user-to-agent", { ...options, priority: true }) : async (text) => text;
     const answers = await resolveQuestionAnswers(
       question.translatedQuestions,

@@ -1,4 +1,4 @@
-import { isTranslationCanceled, LlmRequestCanceledError } from "./llm-client";
+import { LlmRequestCanceledError } from "./llm-client";
 import { createStepTracer } from "./memory-probe";
 
 const step = createStepTracer();
@@ -168,7 +168,10 @@ export function createTranslationInflightRegistry(): TranslationInflightRegistry
           },
         }))().catch((error) => {
         const recover = entry.recoveries?.values().next().value;
-        if (!recover || controller.signal.aborted || isTranslationCanceled(error)) throw error;
+        // Only a transient endpoint failure before visible output is safe
+        // to replace. The Claude bundle has its own copy of the error class.
+        if (!recover || controller.signal.aborted || entry.partial ||
+            !(error instanceof Error) || error.name !== "EndpointUnavailable") throw error;
         return recover();
       }).finally(() => {
         if (entries.get(key) === entry) entries.delete(key);

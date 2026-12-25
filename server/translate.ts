@@ -609,7 +609,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
               signal: sessionSignal,
               onDelta,
             };
-            if (backend === undefined) return completeStreamFirst(request.client, [...request.messages], onDelta, { signal: sessionSignal });
+            if (backend === undefined || backend.kind === "http") return completeStreamFirst(request.client, [...request.messages], onDelta, { signal: sessionSignal });
             try {
               return await backend.stream(request);
             } catch (error) {
@@ -639,7 +639,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     prepared: PreparedMiss,
     source: string,
     direction: TranslateDirection,
-    route: { priority?: boolean; promptBackend?: TranslationBackend; recoveryDeadline?: number },
+    route: { priority?: boolean; promptBackend?: TranslationBackend; recoveryDeadline?: number; ownerSignal?: AbortSignal },
   ): (context: Pick<InflightProducerContext, "signal">) => Promise<string> {
     const { priority, promptBackend, recoveryDeadline } = route;
     return async ({ signal }) => {
@@ -659,7 +659,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
                 recoveryDeadline ?? Date.now() + prepared.timeoutMs, recoveryDeadline !== undefined);
             }
             const backend = await backendFor(prepared.recordContext?.scopeKey);
-            if (backend === undefined) return request.client.complete([...request.messages], { signal: request.signal });
+            if (backend === undefined || backend.kind === "http") return request.client.complete([...request.messages], { signal: request.signal });
             try {
               return await backend.complete(request);
             } catch {
@@ -668,7 +668,11 @@ export function createTranslator(deps: TranslatorDeps): Translator {
           },
           { signal: sessionSignal, priority },
         ),
-        signal,
+        // A display waiter can keep shared HTTP alive, but cannot own Claude quota.
+        // SDK global types omit Node's AbortSignal.any.
+        promptBackend && route.ownerSignal
+          ? (AbortSignal as typeof AbortSignal & { any(signals: AbortSignal[]): AbortSignal }).any([signal, route.ownerSignal])
+          : signal,
       ).finally(done);
       commitTranslation(prepared, source, translated, direction);
       return translated;
@@ -887,18 +891,20 @@ export function createTranslator(deps: TranslatorDeps): Translator {
         const joined = await joinBounded(
           (signal) => inflight.join(prepared.key, {
             signal,
-            // A display job may have started HTTP before this prompt. Keep
-            // one shared result even if that request fails, without retrying HTTP.
-            recover: promptBackend && (() => completeProducer(prepared, text, direction, {
+            // Recovery spends the submitting session's Claude quota. Stop or
+            // close must still cancel it even if another display waiter remains.
+            recover: options?.priority && promptBackend ? () => completeProducer(prepared, text, direction, {
               priority: true, promptBackend, recoveryDeadline: deadline,
-            })({ signal })),
+            })({ signal }) : undefined,
           }),
           prepared.timeoutMs,
           options?.signal,
         );
         if (joined !== undefined) return joined;
       }
-      const produce = completeProducer(prepared, text, direction, { priority: options?.priority, promptBackend });
+      const produce = completeProducer(prepared, text, direction, {
+        priority: options?.priority, promptBackend, ownerSignal: options?.signal,
+      });
       return joinOrStart(prepared, produce, {
         display: !options?.priority && !promptBackend,
         signal: options?.signal,

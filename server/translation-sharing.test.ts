@@ -169,6 +169,37 @@ describe("one endpoint request per text across paths", () => {
     } finally { gate.resolve(); manager.dispose(); deps.sessionManager.close(); }
   });
 
+  it("stops the owner's hidden prompt even after display joins, without HTTP fallback", async () => {
+    const fetchFn = vi.fn(async () => new Response("Unexpected"));
+    const deps = sharedDeps(fetchFn);
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const join = vi.spyOn(deps.inflight!, "join");
+    const tr = createTranslator(deps);
+    const gate = deferred();
+    const stop = new AbortController();
+    const text = "Bitte prüfen";
+    let hiddenSignal: AbortSignal | undefined;
+    const promptBackend: TranslationBackend = {
+      kind: "claude", close: async () => {}, stream: vi.fn(),
+      complete: async ({ signal }) => { hiddenSignal = signal; await gate.promise; return "Late answer"; },
+    };
+    const prompt = tr.translate(text, "user-to-agent", {
+      contextKey: "agent", priority: true, promptBackend, signal: stop.signal,
+    });
+    await until(() => Boolean(hiddenSignal));
+    const display = tr.translateStream(text, "user-to-agent", () => {}, { contextKey: "agent" });
+    await until(() => join.mock.calls.some(([, options]) => options?.display === true));
+    const done = Promise.allSettled([prompt, display]);
+    stop.abort();
+    const canceled = hiddenSignal?.aborted;
+    gate.resolve();
+    for (const result of await done) {
+      expect(result).toMatchObject({ status: "rejected", reason: { name: "LlmRequestCanceledError" } });
+    }
+    expect(canceled).toBe(true);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
   it("keeps question display translation on HTTP even with a prompt backend", async () => {
     const fetchFn = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: "Frage" } }] })));
     const deps = sharedDeps(fetchFn);
@@ -296,5 +327,70 @@ describe("fail-closed prompt path joining a display translation", () => {
     );
     expect(Date.now() - startedAt).toBeLessThan(1_000);
     manager.dispose();
+  });
+});
+
+describe("joined display recovery", () => {
+  async function joinDisplay(reply: () => Response) {
+    const gate = deferred();
+    const fetchFn = vi.fn(async () => { await gate.promise; return reply(); });
+    const deps = sharedDeps(fetchFn);
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const join = vi.spyOn(deps.inflight!, "join");
+    const tr = createTranslator(deps);
+    const text = "Bitte prüfen";
+    const stop = new AbortController();
+    const hidden = vi.fn(async () => "Checked");
+    const lifetime = new AbortController();
+    const promptBackend: TranslationBackend = {
+      kind: "claude", closedSignal: lifetime.signal, complete: hidden, stream: hidden, close: async () => lifetime.abort(),
+    };
+    const display = tr.translateStream(text, "user-to-agent", () => {}, { contextKey: "a" });
+    await until(() => fetchFn.mock.calls.length > 0);
+    const prompt = tr.translate(text, "user-to-agent", {
+      contextKey: "a", priority: true, promptBackend, signal: stop.signal,
+    });
+    await until(() => join.mock.calls.some(([, options]) => Boolean(options?.recover)));
+    return { gate, fetchFn, prompt, display, hidden, stop, promptBackend };
+  }
+
+  it.each([400, 401, 402, 403, 404, 413, 422, 200])("fails closed after HTTP %i with no usable result", async status => {
+    const job = await joinDisplay(() => new Response("invalid", { status }));
+    job.gate.resolve();
+    expect((await Promise.allSettled([job.prompt, job.display])).map(result => result.status)).toEqual(["rejected", "rejected"]);
+    expect(job.hidden).not.toHaveBeenCalled();
+  });
+
+  it.each([408, 429, 503, "transport"] as const)("shares one hidden answer after %s", async status => {
+    const job = await joinDisplay(() => {
+      if (status === "transport") throw new TypeError("fetch failed");
+      return new Response("", { status });
+    });
+    job.gate.resolve();
+    expect(await Promise.all([job.prompt, job.display])).toEqual(["Checked", "Checked"]);
+    expect(job.hidden).toHaveBeenCalledTimes(1);
+  });
+
+  it("withdraws recovery when the submitting session stops while HTTP is pending", async () => {
+    const job = await joinDisplay(() => new Response("", { status: 503 }));
+    job.stop.abort();
+    await expect(job.prompt).rejects.toMatchObject({ name: "LlmRequestCanceledError" });
+    job.gate.resolve();
+    await expect(job.display).rejects.toThrow(/HTTP 503/);
+    expect(job.hidden).not.toHaveBeenCalled();
+  });
+
+  it.each(["stop", "close"])("cancels an active Claude recovery on owner %s", async mode => {
+    const job = await joinDisplay(() => new Response("", { status: 429 }));
+    job.hidden.mockImplementationOnce(() => new Promise<string>(() => {}));
+    job.gate.resolve();
+    await until(() => job.hidden.mock.calls.length === 1);
+    const done = Promise.allSettled([job.prompt, job.display]);
+    if (mode === "stop") job.stop.abort();
+    else await job.promptBackend.close();
+    for (const result of await done) {
+      expect(result).toMatchObject({ status: "rejected", reason: { name: "LlmRequestCanceledError" } });
+    }
+    expect(job.hidden).toHaveBeenCalledTimes(1);
   });
 });
