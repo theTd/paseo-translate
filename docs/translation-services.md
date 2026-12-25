@@ -14,6 +14,8 @@ and add backups as needed. [See the settings screen](../README.md#agent-translat
 Changing a service address clears its key. Use HTTPS except for loopback
 addresses. Previously saved LAN HTTP services can keep their existing URLs.
 
+[Compare sample timings and costs](#translation-benchmarks) or test your own services below.
+
 ## Test a translation
 
 Open **⚡ Test** and check the language direction. Enter a short, non-sensitive
@@ -63,6 +65,64 @@ Fast on this host. Leave reasoning at Default unless the model supports it.
 server, enter its base URL and model name.
 For example, `http://127.0.0.1:11434/v1` points to the machine running the
 Paseo daemon. Leave the key blank only if the server allows it.
+
+## Translation benchmarks
+
+**Reference only.** Network latency, server load and the text itself can
+change the results. Use **⚡ Test** from your own daemon before reordering.
+
+### Cross-model comparison
+
+**Weights — 40% quality · 40% speed · 20% cost.** Each service translated
+the same 100-character Chinese prompt and 1,000-character English reply
+five times each. Times are means for successful requests. One pair includes
+both directions. Costs use list prices before credits and discounts.
+
+| Service | Prompt → EN | Reply → ZH | USD / 1k pairs | Quality / 10 | Score / 10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Google Cloud NMT** | 279 ms | 304 ms | $21.92 | 7.73 | **7.13** |
+| GPT-6 Luna (Standard, None) | 1,025 ms | 1,649 ms | $0.2144 | 9.43 | 6.69 |
+| Google Translation LLM | 616 ms | 704 ms | $17.79 | 8.35 | 5.14 |
+| Gemini Helium (Vertex AI, Minimal) | 2,022 ms | 2,022 ms | $3.15 | 9.55 | 4.53 |
+
+Three reviewers scored the first translation in each direction for accuracy,
+terminology and fluency. For speed and cost, divide the lowest value by each
+service’s value and multiply by 10 **within each direction**, then average
+the two scores. For example, NMT’s cost score is
+`5 × (0.0673 / 2.00 + 0.1471 / 19.92) = 0.21`, using unrounded Luna
+and NMT costs per 1,000 prompts and per 1,000 replies. This single example
+cannot establish a general quality ranking.
+
+Prices come from [OpenAI](https://developers.openai.com/api/docs/pricing),
+[Cloud Translation](https://cloud.google.com/translate/pricing) and
+[Vertex AI](https://cloud.google.com/model-garden/pricing). The Luna tier
+comparison below uses different texts and is reported separately.
+
+### GPT-6 Luna · Standard vs Fast
+
+We translated ten different Chinese developer prompts (97–104 characters)
+and their English replies (972–991 characters) once per tier on one daemon.
+History and fallback were off. Each tier went first on five pairs.
+All 40 responses confirmed the requested tier. Reasoning was set to None.
+
+| Translation | Tier | Mean | P50 | P95 | Faster on |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Prompt → English | Standard | 1,277 ms | 1,093 ms | 2,282 ms | 1/10 |
+| Prompt → English | Fast | **1,149 ms** | **948 ms** | **2,032 ms** | 9/10 |
+| Reply → Chinese | Standard | 1,817 ms | 1,759 ms | **2,084 ms** | 1/10 |
+| Reply → Chinese | Fast | **1,789 ms** | **1,641 ms** | 2,659 ms | 9/10 |
+
+Fast took less time on 18 of 20 texts. One Fast reply took 3,231 ms.
+Combined mean time per pair fell by 156 ms (5%). Estimated cost per
+1,000 pairs rose from **USD 0.2264** to **USD 0.4504**.
+
+Three reviewers scored all 40 translations from randomized A/B pairs.
+Quality averaged **9.21/10 for Standard** and **9.12/10 for Fast**.
+The small difference does not establish a quality penalty.
+
+Each row includes the first request. Percentiles use linear interpolation
+between sorted observations. With only ten observations per row, P95
+is sensitive to one slow request.
 
 ## Fallback and timeouts
 
