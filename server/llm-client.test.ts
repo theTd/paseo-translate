@@ -511,14 +511,18 @@ describe("stream-first completion policy", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("still falls back when the rejection is the stream flag itself", async () => {
+  it.each([
+    { error: { message: "stream is not supported for this model" } },
+    { detail: "Streaming is not supported" },
+    { detail: [{ loc: ["body", "stream"], msg: "must be false", input: true }] },
+  ])("still falls back when the rejection is the stream flag itself: %j", async error => {
     const calls: CapturedCall[] = [];
     const client = createLlmClient(
       { baseUrl: "https://llm.example/v1", apiKey: "k", model: "mt", timeoutMs: 5_000, protocol: "chat-completions" },
       {
         fetchFn: capturingFetch(calls, () =>
           calls.length === 1
-            ? jsonResponse({ error: { message: "stream is not supported for this model" } }, 400)
+            ? jsonResponse(error, 400)
             : jsonResponse({ choices: [{ message: { content: "ok" } }] }),
         ),
       },
@@ -944,12 +948,17 @@ describe("completion integrity and endpoint errors", () => {
   });
 });
 
-it("does not replay a 400 merely because a gateway echoed the stream flag", async () => {
+it.each([
+  { error: { message: "bad input", request: { stream: true } } },
+  { error: { message: "unsupported model", request: { stream: true } } },
+  { detail: [{ loc: ["body", "model"], msg: "unsupported model", input: { stream: true } }] },
+  { detail: [{ loc: ["body", "model"], msg: "unsupported model" }, { loc: ["body", "stream"], msg: "expected boolean" }] },
+])("does not replay a 400 when a gateway echoes the stream flag: %j", async error => {
   const calls: CapturedCall[] = [];
   const client = createLlmClient({
     baseUrl: "https://llm.example/v1", apiKey: "k", model: "mt", timeoutMs: 5_000, protocol: "responses",
   }, { fetchFn: capturingFetch(calls, () =>
-    jsonResponse({ error: { message: "bad input", request: { stream: true } } }, 400)) });
+    jsonResponse(error, 400)) });
   await expect(completeStreamFirst(client, [])).rejects.toThrow("HTTP 400");
   expect(calls).toHaveLength(1);
 });
@@ -1022,3 +1031,11 @@ describe("compatible stream framing", () => {
     expect(isTransportFailure(new Error("connection lost"))).toBe(false);
   });
 });
+
+it.each(["missing-scheme", "https://", "file:///tmp/model", "https://user:pass@example.com"])(
+  "rejects invalid configuration before transport or recovery: %s", async baseUrl => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const client = createLlmClient({ baseUrl, apiKey: "", model: "mt", timeoutMs: 1000, protocol: "responses" }, { fetchFn });
+    await expect(client.complete([])).rejects.toThrow("Invalid translation endpoint URL");
+    expect(fetchFn).not.toHaveBeenCalled();
+  });

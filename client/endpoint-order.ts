@@ -2,7 +2,7 @@ import {
   GOOGLE_NMT_URL, endpointSchema, isSecureEndpointUrl, validGoogleModel, type TranslationEndpoint,
 } from "../shared/translate";
 
-export type EndpointDraft = TranslationEndpoint & { rowId: number; keyVersion: number; lastLlmModel?: string };
+export type EndpointDraft = TranslationEndpoint & { rowId: number; keyVersion: number; lastLlmModel?: string; placeholder?: true };
 
 export const AI_STUDIO_URL = "https://generativelanguage.googleapis.com/v1beta/openai/";
 
@@ -23,7 +23,20 @@ export function newEndpoint(rowId: number): EndpointDraft {
 export function loadOrder(endpoints: readonly TranslationEndpoint[]): EndpointDraft[] {
   return endpoints.length
     ? endpoints.map((endpoint, rowId) => ({ ...endpoint, rowId, keyVersion: 0 }))
-    : [newEndpoint(0)];
+    : [{ ...newEndpoint(0), placeholder: true }];
+}
+
+export function removeRow(rows: EndpointDraft[], id: number, nextId: number): EndpointDraft[] {
+  const remaining = rows.filter(row => row.rowId !== id);
+  return remaining.length ? remaining : [{ ...newEndpoint(nextId), placeholder: true }];
+}
+
+// Only a fresh form or explicit removal can save an empty list. An existing
+// service with cleared fields must still fail validation rather than disappear.
+export function emptyOrder(rows: EndpointDraft[]): boolean {
+  const [row] = rows;
+  return rows.length === 1 && !!row.placeholder && !row.baseUrl.trim() &&
+    !row.model.trim() && !row.apiKey && !row.name?.trim();
 }
 
 export function moveRow(rows: EndpointDraft[], from: number, to: number): EndpointDraft[] {
@@ -34,7 +47,8 @@ export function moveRow(rows: EndpointDraft[], from: number, to: number): Endpoi
 }
 
 export function saveOrder(rows: EndpointDraft[]): TranslationEndpoint[] {
-  return rows.map(({ rowId, keyVersion, lastLlmModel, name, ...endpoint }) =>
+  if (emptyOrder(rows)) return [];
+  return rows.map(({ rowId, keyVersion, lastLlmModel, placeholder, name, ...endpoint }) =>
     name?.trim() ? { ...endpoint, name: name.trim() } : endpoint);
 }
 

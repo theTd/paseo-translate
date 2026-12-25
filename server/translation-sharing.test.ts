@@ -200,6 +200,101 @@ describe("one endpoint request per text across paths", () => {
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
+  it.each(["stop", "close"])("keeps a joined display's HTTP fallback alive on owner %s", async mode => {
+    const calls: HeldCall[] = [];
+    const gate = deferred();
+    const deps = sharedDeps(heldFetch(calls, gate.promise, () => "HTTP answer"));
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    deps.sessionManager = createTranslationSessionManager({ idleSessionMs: 0 });
+    const tr = createTranslator(deps);
+    const stop = new AbortController();
+    const lifetime = new AbortController();
+    const promptBackend: TranslationBackend = {
+      kind: "claude", stream: vi.fn(), closedSignal: lifetime.signal, close: async () => lifetime.abort(),
+      complete: async () => { throw new Error("Claude unavailable"); },
+    };
+    const text = "Bitte prüfen";
+    const prompt = tr.translate(text, "user-to-agent", {
+      contextKey: "agent", priority: true, promptBackend, signal: stop.signal,
+    });
+    await until(() => calls.length === 1);
+    const join = vi.spyOn(deps.inflight!, "join");
+    const display = tr.translateStream(text, "user-to-agent", () => {}, { contextKey: "agent" });
+    await until(() => join.mock.calls.length > 0);
+    const done = Promise.allSettled([prompt, display]);
+    if (mode === "close") await promptBackend.close();
+    stop.abort();
+    gate.resolve();
+    const [owner, reader] = await done;
+    expect(owner).toMatchObject({ status: "rejected", reason: { name: "LlmRequestCanceledError" } });
+    expect(reader).toEqual({ status: "fulfilled", value: "HTTP answer" });
+    expect(calls).toHaveLength(1);
+    deps.sessionManager.close();
+  });
+
+  it.each(["close", "sdk"])("retries a reopened prompt only after owner cancellation (%s)", async mode => {
+    const fetchFn = vi.fn(async () => new Response("Unexpected"));
+    const deps = sharedDeps(fetchFn);
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const tr = createTranslator(deps);
+    const lifetime = new AbortController();
+    const gate = deferred();
+    const first = vi.fn(async () => {
+      await gate.promise;
+      throw Object.assign(new Error("canceled"), { name: "LlmRequestCanceledError" });
+    });
+    const second = vi.fn(async () => "New answer");
+    const previous: TranslationBackend = {
+      kind: "claude", stream: vi.fn(), closedSignal: lifetime.signal, close: async () => lifetime.abort(), complete: first,
+    };
+    const reopened: TranslationBackend = { kind: "claude", stream: vi.fn(), close: async () => {}, complete: second };
+    const send = (promptBackend: TranslationBackend) => tr.translate("Bitte prüfen", "user-to-agent", {
+      contextKey: "agent", priority: true, promptBackend, signal: new AbortController().signal,
+    });
+    const oldPrompt = send(previous);
+    await until(() => first.mock.calls.length === 1);
+    const join = vi.spyOn(deps.inflight!, "join");
+    const newPrompt = send(reopened);
+    await until(() => join.mock.calls.length > 0);
+    const done = Promise.allSettled([oldPrompt, newPrompt]);
+    if (mode === "close") await previous.close();
+    gate.resolve();
+    const [oldResult, newResult] = await done;
+    expect(oldResult).toMatchObject({ status: "rejected", reason: { name: "LlmRequestCanceledError" } });
+    if (mode === "close") expect(newResult).toEqual({ status: "fulfilled", value: "New answer" });
+    else expect(newResult).toMatchObject({ status: "rejected", reason: { name: "LlmRequestCanceledError" } });
+    expect(second).toHaveBeenCalledTimes(mode === "close" ? 1 : 0);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("expires a queued recovery before the busy session becomes available", async () => {
+    const gate = deferred();
+    const busy = deferred();
+    const fetchFn = vi.fn(async () => { await gate.promise; throw new TypeError("connection lost"); });
+    const deps = sharedDeps(fetchFn, settingsValues({ translationTimeoutMs: 200 }));
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const sessions = deps.sessionManager = createTranslationSessionManager({ idleSessionMs: 0 });
+    const tr = createTranslator(deps);
+    const join = vi.spyOn(deps.inflight!, "join");
+    const text = "Bitte prüfen";
+    const display = tr.translateStream(text, "user-to-agent", () => {}, { contextKey: "agent" });
+    await until(() => fetchFn.mock.calls.length > 0);
+    const blocker = sessions.run("agent", "prompt", () => busy.promise);
+    const prompt = tr.translate(text, "user-to-agent", {
+      contextKey: "agent", priority: true,
+    });
+    const failed = expect(prompt).rejects.toThrow("waiting for a running translation");
+    const displayFailed = expect(display).rejects.toThrow();
+    try {
+      await until(() => join.mock.calls.some(([, opts]) => Boolean(opts?.recover)));
+      gate.resolve();
+      await failed;
+      await until(() => sessions.stats().queued === 0);
+      await displayFailed;
+      expect(sessions.stats().active).toBe(1);
+    } finally { busy.resolve(); await blocker; sessions.close(); }
+  });
+
   it("keeps question display translation on HTTP even with a prompt backend", async () => {
     const fetchFn = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: "Frage" } }] })));
     const deps = sharedDeps(fetchFn);

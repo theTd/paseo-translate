@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { GOOGLE_NMT_URL, googleLanguagePair, translateSettings } from "../shared/translate";
+import { GOOGLE_NMT_URL, googleLanguagePair, translateSettings, translationLlmModel } from "../shared/translate";
 import { translateGoogle } from "./google-nmt";
 import { createTranslator } from "./translate";
 import { createTranslationContextManager } from "./translation-context";
@@ -55,6 +55,22 @@ it("keeps legacy aliases and accepts distinct language codes without a provider 
   for (const [source, target] of [["fr", "FR"], ["中文", "zh-CN"], ["", "ja"], ["ja", " "]]) {
     expect(googleLanguagePair({ source, target })).toBeUndefined();
   }
+});
+
+it("retains the English region on a supported Translation LLM request", async () => {
+  const model = translationLlmModel("demo-project");
+  const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(answer(["The colour of the centre."]));
+  await translateGoogle({ pair: { source: "fr", target: "en_GB" }, texts: ["La couleur du centre."] },
+    { apiKey: "key", model }, Date.now() + 3000, undefined, fetchFn);
+  expect(JSON.parse(String(fetchFn.mock.calls[0][1]?.body))).toMatchObject({ source: "fr", target: "en-GB", model });
+});
+
+it.each(["nmt", translationLlmModel("demo-project")])("never bills %s for same-language localization", async model => {
+  const fetchFn = vi.fn<typeof fetch>();
+  const input = { pair: { source: "en-US", target: "en-GB" }, texts: ["Color"] };
+  await expect(translateGoogle(input, { apiKey: "key", model }, Date.now() + 3000, undefined, fetchFn))
+    .rejects.toThrow("Invalid Google Cloud Translation settings");
+  expect(fetchFn).not.toHaveBeenCalled();
 });
 
 it("restricts the Google model, URL and credentials", () => {
@@ -118,9 +134,9 @@ it("sends a new uncached prompt to the first service after reordering", async ()
 
 it("translates nested prose outside code blocks", async () => {
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(answer(["Fix login","Keep API"]));
-  const result = await translateGoogle({texts:["1. 修复登录\n    - 保留接口\n    const a = 42;"],pair:{source:"zh-CN",target:"en"}},
+  const result = await translateGoogle({texts:["1. 修复登录\n    - 保留接口\n\n          const a = 42;"],pair:{source:"zh-CN",target:"en"}},
     backup,Date.now()+2000,undefined,fetchFn);
-  expect(result).toEqual(["1. Fix login\n    - Keep API\n    const a = 42;"]);
+  expect(result).toEqual(["1. Fix login\n    - Keep API\n\n          const a = 42;"]);
 });
 
 it("keeps a valid sibling on a damaged NMT batch without replaying paid calls", async () => {
@@ -159,7 +175,7 @@ it.each([
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({error},{status:403}))
     .mockResolvedValueOnce(Response.json({output:[{type:"message",content:[{type:"output_text",text:"检查"}]}]}));
   const tr = createTranslator({loadConfig:async()=>settings,fetchFn,providerFor: () => "translate-claude"});
-  const result = tr.translate("    Note (important): restart", "agent-to-user");
+  const result = tr.translate("Note (important): restart", "agent-to-user");
   if (quota) await expect(result).resolves.toBe("检查");
   else await expect(result).rejects.toThrow("403");
   expect(fetchFn).toHaveBeenCalledTimes(quota ? 2 : 1);

@@ -153,3 +153,17 @@ it("ignores a historical lookup superseded by a live session that has since clos
   await lookup;
   expect(scope.providerFor("a")).toBeUndefined();
 });
+
+it("revokes history-only access on close before a pending call can use a backup", async () => {
+  const scope = createTranslationScope();
+  const refresh = async () => ({ agent: { provider: "translate-claude" } });
+  await scope.resolve("past", { paseo: { agents: { ref: () => ({ refresh }) } } } as unknown as Parameters<typeof scope.resolve>[1]);
+  expect(scope.providerFor("past")).toBe("translate-claude");
+  const fetchFn = vi.fn<typeof fetch>(async () => {
+    scope.close("past");
+    return new Response("", { status: 503 });
+  });
+  const tr = createTranslator({ loadConfig: async () => settings(), fetchFn, providerFor: scope.providerFor });
+  await expect(tr.translate("Recall", "agent-to-user", { contextKey: "past" })).rejects.toThrow("settings changed");
+  expect(fetchFn).toHaveBeenCalledOnce();
+});

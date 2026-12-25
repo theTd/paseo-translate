@@ -1,0 +1,59 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resolveSettings, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { createClaudeHiddenTranslationBackend, resolveHiddenOptions } from "./claude-translation-backend";
+import { completeWithHiddenBackend } from "./translation-backend";
+
+vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ resolveSettings: vi.fn() }));
+
+beforeEach(() => {
+  vi.stubGlobal("process", Object.create(process, { env: { value: { USER: "daemon", CLAUDE_CONFIG_DIR: "/test/config" } } }));
+  vi.mocked(resolveSettings).mockResolvedValue({ effective: {}, provenance: {}, sources: [] });
+});
+afterEach(() => { vi.unstubAllGlobals(); });
+
+async function expectHttpOnly(env: Record<string, string> = {}, settings: Record<string, unknown> = {}) {
+  const queryFactory = vi.fn(() => ({
+    async *[Symbol.asyncIterator]() {
+      yield { type: "result", subtype: "success", result: "hidden" } as SDKMessage;
+    },
+  }));
+  const backend = createClaudeHiddenTranslationBackend({
+    optionsFactory: () => resolveHiddenOptions("/test", env, settings, {}, null, null),
+    queryFactory,
+  });
+  const complete = vi.fn(async () => "http");
+  const result = await completeWithHiddenBackend(backend, {
+    client: { complete, stream: vi.fn() }, messages: [], signal: new AbortController().signal,
+  }, 3000);
+  expect(queryFactory).not.toHaveBeenCalled();
+  expect(complete).toHaveBeenCalledOnce();
+  expect(result).toBe("http");
+}
+
+it.each([false, undefined])("rejects managed hooks unless disabled by policy (%s)", async disableAllHooks => {
+  const managed = { disableAllHooks, hooks: { SessionStart: [{ hooks: [{ type: "command" as const, command: "unused" }] }] } };
+  vi.mocked(resolveSettings).mockResolvedValue({ effective: managed, provenance: {}, sources: [{ source: "managed", settings: managed }] });
+  await expectHttpOnly({}, { disableAllHooks: true });
+});
+
+it.each(["effective", "managed", "inline"])("rejects policyHelpers from %s settings before starting Claude", async source => {
+  // SDK 0.3.246 parses per-platform policyHelpers, but only declares policyHelper.
+  const helpers = { policyHelpers: { default: { path: "/test/unused" } } };
+  vi.mocked(resolveSettings).mockResolvedValue({
+    effective: source === "effective" ? helpers : {}, provenance: {},
+    sources: source === "managed" ? [{ source: "managed", settings: helpers }] : [],
+  });
+  await expectHttpOnly({}, source === "inline" ? helpers : {});
+});
+
+it.each(["CLAUDE_CODE_HOST_CREDS_FILE", "CLAUDE_CODE_HOST_AUTH_ENV_VAR"])("falls back for host-managed auth via %s", async key => {
+  await expectHttpOnly({ [key]: "test-only" });
+  await expectHttpOnly({}, { env: { [key]: "test-only" } });
+});
+
+it.each(["", "/test/account"])("preserves the session's secure-storage selector %j, user and Fable alias", async dir => {
+  const selectors = { CLAUDE_SECURESTORAGE_CONFIG_DIR: dir, USER: "session", ANTHROPIC_DEFAULT_FABLE_MODEL: "fable-local" };
+  const options = await resolveHiddenOptions("/test", { ...selectors, UNRELATED_TOKEN: "unused" }, {}, {}, null, null);
+  expect(options.env).toMatchObject(selectors);
+  expect(options.env).not.toHaveProperty("UNRELATED_TOKEN");
+});

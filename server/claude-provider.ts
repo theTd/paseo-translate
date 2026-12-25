@@ -287,10 +287,11 @@ interface ClaudeSession {
   messages: ClaudeMessageStream;
   toolStream: ClaudeToolStream;
   query: ClaudeQueryHandle | null;
+  queryExecutable: string | null;
   abort: AbortController;
   pump: Promise<void> | null;
   claudeSessionId: string | null;
-  active: { kind: "prompt" | "rewind"; clientMessageId: string; turnId: string; messageUuid: NonNullable<SDKUserMessage["uuid"]>; announced: boolean; sent: boolean } | null;
+  active: { kind: "prompt" | "rewind"; launchExecutable?: string | null; clientMessageId: string; turnId: string; messageUuid: NonNullable<SDKUserMessage["uuid"]>; announced: boolean; sent: boolean } | null;
   mainTurnInFlight: boolean;
   mainTurnOrdinal: number;
   cancellationEpoch: number;
@@ -881,8 +882,9 @@ async function openSession(
       queryFactory: context.queryFactory,
       optionsFactory: () => {
         const { settings, spread } = resolveProviderOptions(session.config);
+        const pending = session.active?.launchExecutable;
         return resolveHiddenOptions(session.config.cwd, session.config.env, settings, spread.extraArgs,
-          session.desiredModel, executable);
+          session.desiredModel, pending === undefined ? session.queryExecutable : pending);
       },
     }),
     translatedSystemPrompt,
@@ -894,6 +896,7 @@ async function openSession(
     messages: new ClaudeMessageStream(),
     toolStream: new ClaudeToolStream(),
     query: null,
+    queryExecutable: null,
     abort: new AbortController(),
     pump: null,
     claudeSessionId: storedSessionId,
@@ -1741,6 +1744,13 @@ async function loadTranslationOptions(session: ClaudeSession, context: DispatchC
   const signal = session.translationAbort.signal;
   const values = await context.loadValues();
   if (signal.aborted) throw new LlmRequestCanceledError();
+  // Translation precedes query startup. Pin the same executable for both,
+  // while an already running query keeps its own CLI until the next restart.
+  const active = session.active;
+  if (values.translatePrompts && values.translationContextEnabled && values.claudePromptTranslationOptIn &&
+      active?.kind === "prompt" && !active.sent && (!session.query || session.queryRestartNeeded)) {
+    active.launchExecutable = values.claudeExecutablePath || resolvePathClaude();
+  }
   const options = {
     contextKey: session.contextKey,
     promptBackend: values.claudePromptTranslationOptIn === true ? session.translationBackend : undefined,
@@ -1835,13 +1845,11 @@ async function prepareClaudeQuery(session: ClaudeSession, context: DispatchConte
   }
   if (session.closed) throw new Error("Claude session is closed");
   session.subagents?.resetProcessTasks();
-  const values = await context.loadValues();
+  const executable = preparing?.launchExecutable !== undefined
+    ? preparing.launchExecutable
+    : (await context.loadValues()).claudeExecutablePath || resolvePathClaude();
   if (session.closed || (preparing && session.active !== preparing)) throw new Error("Claude prompt was canceled during startup");
   if (session.query !== null) return;
-  // Prefer the settings override, then the user's PATH claude (their own
-  // install and login); the daemon-bundled CLI is only the last resort.
-  const executable =
-    values.claudeExecutablePath.length > 0 ? values.claudeExecutablePath : resolvePathClaude();
   const permissionMode = session.desiredMode ?? "default";
   assertClaudeMode(permissionMode, { ...process.env, ...session.config.env });
   const providerOptions = resolveProviderOptions(session.config);
@@ -1929,6 +1937,7 @@ async function prepareClaudeQuery(session: ClaudeSession, context: DispatchConte
   session.commandsPublished = false;
   const query = context.queryFactory({ prompt: session.sink.iterable, options });
   session.query = query;
+  session.queryExecutable = executable;
   session.pump = pumpQuery(session, query, context);
   session.refreshModelCapabilitiesAt = 0;
   await refreshClaudeModelCapabilities(session, query, context);

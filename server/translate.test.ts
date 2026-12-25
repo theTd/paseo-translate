@@ -629,14 +629,16 @@ describe("streaming translation jobs", () => {
     expect(await tr.getCachedTranslation("Hello", "user-to-agent")).toBe("Hallo");
   });
 
-  it("promotes a legacy routed display without making it visible after its service is removed", async () => {
+  it.each(["", "/"])("promotes a legacy backup and its routed display with primary suffix %j", async suffix => {
     const endpoint = { baseUrl: "https://backup.example/v1/", protocol: "chat-completions" as const, model: "m", apiKey: "" };
-    const config = { ...values, endpoints: [...values.endpoints, endpoint] };
+    const primary = { ...values.endpoints[0], baseUrl: values.endpoints[0].baseUrl + suffix };
+    const config = { ...values, endpoints: [primary, endpoint] };
     const cacheStore = createMemoryTranslationCacheStore();
     const tr = createTranslator({ loadConfig: async () => config, cacheStore, providerFor: () => "translate-claude" });
     const prefix = "claude:backup:" + createHash("sha256")
       .update(JSON.stringify([endpoint.baseUrl, endpoint.model, endpoint.protocol])).digest("hex") + ":";
     const key = JSON.parse(legacyCacheKeyFor("Hello", "user-to-agent"));
+    key.baseUrl = createHash("sha256").update(primary.baseUrl).digest("hex");
     const { effort, prompt, text, ...fields } = key;
     const rawKey = JSON.stringify({ ...fields, protocol: values.endpoints[0].protocol, effort, prompt, text });
     cacheStore.set(prefix + rawKey, "Hallo");

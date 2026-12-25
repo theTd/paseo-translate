@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createTranslationClient } from "./translation-fallback";
+import { createTranslationClient, routeTimeoutMs } from "./translation-fallback";
 import type { RpcInput } from "@getpaseo/plugin";
 import {
   completeStreamFirst,
   requestBaseUrl,
   isTranslationCanceled,
+  LlmRequestCanceledError,
   type ChatMessage,
   type LlmClient,
 } from "./llm-client";
@@ -367,9 +368,11 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       const prefixes = oldBackupPrefixes(endpoint);
       for (const base of values.endpoints) {
         if (base === endpoint || base.protocol === "google-nmt") continue;
-        const baseKey = serviceKey(key, base);
-        for (const prefix of prefixes) {
-          old = cache.get(prefix + baseKey);
+        for (const baseKey of legacyServiceKeys(key, base)) {
+          for (const prefix of prefixes) {
+            old = cache.get(prefix + baseKey);
+            if (old !== undefined) break;
+          }
           if (old !== undefined) break;
         }
         if (old !== undefined) break;
@@ -447,7 +450,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     if (sameLanguage(pair.source, pair.target) || (direction === "user-to-agent" && isUntranslatableForPair(text, pair))) {
       return { trivial: text } as const;
     }
-    if (!values.endpoints.length) throw new Error("No translation service configured");
+    if (!values.endpoints.length) throw new Error("No translation service configured for this agent. Put a compatible service first in Translate settings.");
     if (text.length > TRANSLATION_TEXT_LIMIT) {
       throw new Error(
         `Refusing to translate ${text.length} characters (limit ${TRANSLATION_TEXT_LIMIT})`,
@@ -564,7 +567,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       originalPrefix: claudePrefix(contextKey),
       readCache: () => lookupTranslation(key, values),
       inflightKey: JSON.stringify([key, route]),
-      totalTimeoutMs: values.translationTimeoutMs * (route.length > 1 ? 2 : 1),
+      totalTimeoutMs: routeTimeoutMs(values.translationTimeoutMs, route.length),
       client,
       prefixMessages: messages,
       systemPrompt,
@@ -691,6 +694,12 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     };
   }
 
+  // The SDK's global declarations omit Node's static AbortSignal helpers.
+  const nodeSignal = AbortSignal as typeof AbortSignal & {
+    any(signals: AbortSignal[]): AbortSignal;
+    timeout(ms: number): AbortSignal;
+  };
+
   /**
    * Endpoint work for one fail-closed miss: one bounded completion, no
    * stream attempt — nobody consumes deltas on that path, so stream-first
@@ -705,6 +714,9 @@ export function createTranslator(deps: TranslatorDeps): Translator {
   ): (context: Pick<InflightProducerContext, "signal">) => Promise<string> {
     const { priority, promptBackend, recoveryDeadline } = route;
     return async ({ signal }) => {
+      const signals = [signal];
+      if (promptBackend && route.ownerSignal) signals.push(route.ownerSignal);
+      if (promptBackend?.closedSignal) signals.push(promptBackend.closedSignal);
       const done = step.start("endpoint.complete", `chars=${prepared.requestContent.length}`);
       const translated = await runInTranslationSession(
         prepared,
@@ -720,7 +732,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
               return completeWithHiddenBackend(
                 promptBackend, request, prepared.timeoutMs,
                 recoveryDeadline ?? Date.now() + prepared.totalTimeoutMs,
-                recoveryDeadline !== undefined,
+                recoveryDeadline !== undefined, signal,
               );
             }
             const backend = await backendFor(prepared.recordContext?.scopeKey);
@@ -735,11 +747,15 @@ export function createTranslator(deps: TranslatorDeps): Translator {
           { signal: sessionSignal, priority },
         ),
         // A display waiter can keep shared HTTP alive, but cannot own Claude quota.
-        // SDK global types omit Node's AbortSignal.any.
-        promptBackend && route.ownerSignal
-          ? (AbortSignal as typeof AbortSignal & { any(signals: AbortSignal[]): AbortSignal }).any([signal, route.ownerSignal])
-          : signal,
-      ).finally(done);
+        signals.length > 1 ? nodeSignal.any(signals) : signal,
+      ).catch(error => {
+        // Distinguish a departed owner from SDK cancellation across plugin bundles.
+        if (promptBackend && (route.ownerSignal?.aborted || promptBackend.closedSignal?.aborted) &&
+            isTranslationCanceled(error)) {
+          throw Object.assign(new LlmRequestCanceledError(), { hiddenOwnerCanceled: true });
+        }
+        throw error;
+      }).finally(done);
       commitTranslation(prepared, source, translated, direction);
       return translated;
     };
@@ -778,32 +794,21 @@ export function createTranslator(deps: TranslatorDeps): Translator {
    * translation keeps running for its other waiters and lands in the cache.
    */
   async function joinBounded(
-    joined: (signal: AbortSignal) => Promise<string> | undefined,
+    joined: (signal: AbortSignal, timeout: AbortSignal) => Promise<string> | undefined,
     timeoutMs: number,
     outer: AbortSignal | undefined,
   ): Promise<string | undefined> {
-    const controller = new AbortController();
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
-    const onOuterAbort = () => controller.abort();
-    if (outer?.aborted) controller.abort();
-    outer?.addEventListener("abort", onOuterAbort, { once: true });
+    const timeout = nodeSignal.timeout(timeoutMs);
     try {
-      return await joined(controller.signal);
+      return await joined(outer ? nodeSignal.any([outer, timeout]) : timeout, timeout);
     } catch (error) {
-      if (timedOut) {
+      if (timeout.aborted) {
         throw new Error(
           `Translation endpoint request failed after ${timeoutMs}ms (waiting for a running translation of the same text)`,
           { cause: error },
         );
       }
       throw error;
-    } finally {
-      clearTimeout(timer);
-      outer?.removeEventListener("abort", onOuterAbort);
     }
   }
 
@@ -1024,21 +1029,28 @@ export function createTranslator(deps: TranslatorDeps): Translator {
         const deadline = Date.now() + prepared.totalTimeoutMs;
         const canRecover = direction === "user-to-agent" && options?.priority;
         const joined = await joinBounded(
-          (signal) => inflight.join(prepared.inflightKey, {
+          (signal, timeout) => inflight.join(prepared.inflightKey, {
             signal,
             // A connection loss allows one shared unary pass. A spent route
             // can only be rescued by the submitting session's hidden backend.
             recover: canRecover ? ({ partial, transport, sharedSignal }) => {
               const hidden = partial && transport ? undefined : promptBackend;
               if (!hidden && !transport) return undefined;
+              // Shared HTTP survives Stop but still expires while queued.
               return completeProducer(prepared, text, direction, {
-                priority: true, promptBackend: hidden, recoveryDeadline: deadline,
-              })({ signal: hidden ? signal : sharedSignal });
+                priority: true, promptBackend: hidden, recoveryDeadline: deadline, ownerSignal: options?.signal,
+              })({ signal: hidden ? signal : nodeSignal.any([sharedSignal, timeout]) });
             } : undefined,
           }),
           prepared.totalTimeoutMs,
           options?.signal,
-        );
+        ).catch(error => {
+          // A reopened session may have joined the previous owner's hidden job.
+          // Start once under the live owner after the canceled entry is gone.
+          if (promptBackend && !promptBackend.closedSignal?.aborted && !options?.signal?.aborted &&
+              error?.hiddenOwnerCanceled === true) return undefined;
+          throw error;
+        });
         if (joined !== undefined) return rememberJoined(prepared, text, joined);
       }
       const produce = completeProducer(prepared, text, direction, {
@@ -1608,6 +1620,12 @@ function promptKey(values: TranslateSettingsValues, text: string, scopeKey?: str
   return cacheKey({ text, direction, pair, systemPrompt: resolveTranslationSystemPrompt(values, pair), scopeKey });
 }
 
+// V1 hashed the saved URL verbatim, including trailing slashes.
+function legacyServiceKeys(key: TranslationKey, endpoint: TranslationEndpoint) {
+  const normalized = serviceKey(key, endpoint);
+  return endpoint.baseUrl.endsWith("/") ? [serviceKey(key, endpoint, true), normalized] : [normalized];
+}
+
 function oldBackupPrefixes(e: TranslationEndpoint) {
   const urls = new Set([requestBaseUrl(e.baseUrl), e.baseUrl]);
   return Array.from(urls, url => "claude:backup:" + digest(JSON.stringify([url, e.model, e.protocol])) + ":");
@@ -1616,9 +1634,9 @@ function oldBackupPrefixes(e: TranslationEndpoint) {
 function restoreV1Display(cache: TranslationCacheStore, endpoints: TranslationEndpoint[], key: TranslationKey,
   namespace: string, stored: string): string | null | undefined {
   for (const endpoint of endpoints) {
-    const old = PROMPT_DISPLAY_KEY_PREFIX + serviceKey(key, endpoint);
-    // Legacy routed writes could leave a stale plain mirror behind.
-    const routed = cache.get("routed:" + old);
+    const keys = legacyServiceKeys(key, endpoint).map(k => PROMPT_DISPLAY_KEY_PREFIX + k);
+    // Prefer routed provenance to a stale plain mirror under either spelling.
+    const routed = keys.map(k => cache.get("routed:" + k)).find(value => value !== undefined);
     let display: string | undefined;
     let providers = [serviceId(endpoint)];
     if (routed !== undefined) {
@@ -1635,7 +1653,7 @@ function restoreV1Display(cache: TranslationCacheStore, endpoints: TranslationEn
         display = data.display;
       } catch { continue; }
     } else {
-      display = cache.get(namespace + old) ?? cache.get(old);
+      display = keys.map(k => cache.get(namespace + k) ?? cache.get(k)).find(value => value !== undefined);
       if (display === undefined) continue;
     }
     cache.set(stored, JSON.stringify({ providers, display }));

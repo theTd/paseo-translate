@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { isSecureEndpointUrl, translateSettings } from "../shared/translate";
+import { GOOGLE_NMT_URL, isSecureEndpointUrl, translateSettings } from "../shared/translate";
 import { classifyTranslationError, routeExhausted } from "../shared/translation-retry";
 import { completeStreamFirst, isTranslationCanceled } from "./llm-client";
 import { createTranslationClient } from "./translation-fallback";
@@ -36,6 +36,47 @@ it.each([400, 401, 403, 404, 413])("does not forward a permanent HTTP %i error",
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(new Response("", { status }));
   await expect(createTranslationClient([primary, backup], { timeoutMs: 3000, fetchFn }).complete(messages)).rejects.toThrow("HTTP");
   expect(fetchFn).toHaveBeenCalledTimes(1);
+});
+
+it.each([400, 401, 403, 404])("treats a final HTTP %i as exhaustion only after a failed first service", async status => {
+  const fetchFn = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response("", { status: 503 }))
+    .mockResolvedValueOnce(new Response("private", { status }));
+  const client = createTranslationClient([primary, backup], { timeoutMs: 3000, fetchFn });
+  const error = await completeStreamFirst(client, messages).catch(error => error);
+  expect(routeExhausted(error)).toBe(true);
+  expect(classifyTranslationError(error)).toBe("retryable");
+  expect(String(error)).not.toContain("private");
+  expect(fetchFn).toHaveBeenCalledTimes(2);
+
+  fetchFn.mockClear().mockResolvedValueOnce(new Response("", { status }));
+  const denial = await client.complete(messages).catch(error => error);
+  expect(routeExhausted(denial)).toBe(false);
+  expect(classifyTranslationError(denial)).toBe("fatal");
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+});
+
+it("keeps translated Google rows when its final chunk is denied after a primary failure", async () => {
+  const google = { protocol: "google-nmt" as const, baseUrl: GOOGLE_NMT_URL, apiKey: "test", model: "nmt" };
+  const fetchFn = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response("", { status: 503 }))
+    .mockImplementationOnce(async (_, init) => {
+      const { q } = JSON.parse(String(init?.body));
+      return Response.json({ data: { translations: q.map(() => ({ translatedText: "完成" })) } });
+    })
+    .mockResolvedValueOnce(new Response("", { status: 403 }));
+  const accept = vi.fn();
+  const client = createTranslationClient([primary, google], { timeoutMs: 3000, fetchFn });
+  await client.complete(messages, { translationSource: {
+    pair: { source: "en", target: "zh-CN" },
+    texts: ["Done", Array(128).fill("Next").join("\n")],
+    batch: { messages: () => messages, accept },
+  } });
+  expect(fetchFn).toHaveBeenCalledTimes(3);
+  const [success, error] = accept.mock.calls[0][0];
+  expect(success).toBe("完成");
+  expect(routeExhausted(error)).toBe(true);
+  expect(classifyTranslationError(error)).toBe("retryable");
 });
 
 it("respects priority through network failures and stops at the first success", async () => {

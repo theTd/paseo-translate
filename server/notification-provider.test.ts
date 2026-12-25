@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   PROVIDER_CAPABILITIES,
   ProviderEventSchema,
@@ -220,6 +220,57 @@ describe("notification provider", () => {
       expect(completionBody(h.events)).toBe("任务完成");
       expect(calls).toEqual([endpoint + "/chat/completions", values.endpoints[0].baseUrl + "/chat/completions"]);
     } finally { await h.connection.close(); }
+  });
+
+  it.each([true, false])("waits for a backup after the first timeout (shared reply: %s)", async shared => {
+    const h = await harness({ replyTranslationEnabled: shared });
+    const values = await h.deps.loadConfig();
+    values.translationTimeoutMs = 1000;
+    values.endpoints.push({ ...values.endpoints[0], baseUrl: "https://second.example" });
+    h.deps.providerFor = () => "translate-claude";
+    const fetchFn = vi.fn<typeof fetch>().mockImplementationOnce(async (_, init) =>
+      new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("timeout")))))
+      .mockImplementationOnce(async () => {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        return Response.json({ choices: [{ message: { content: "已完成" } }] });
+      });
+    h.deps.fetchFn = fetchFn;
+    await h.open();
+    vi.useFakeTimers();
+    try {
+      h.turn("started");
+      h.text("Finished");
+      h.turn("completed");
+      const flushed = h.flush();
+      await vi.advanceTimersByTimeAsync(1001);
+      expect(h.previews()).toHaveLength(0);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(100);
+      await flushed;
+      expect(completionBody(h.events)).toBe("已完成");
+    } finally { vi.useRealTimers(); await h.connection.close(); }
+  });
+
+  it("keeps a single preview timeout when only the first service is visible", async () => {
+    const response = deferred<string>();
+    const h = await harness({ translate: () => response.promise });
+    const values = await h.deps.loadConfig();
+    values.translationTimeoutMs = 1000;
+    values.endpoints.push({ ...values.endpoints[0], baseUrl: "https://second.example" });
+    await h.open();
+    vi.useFakeTimers();
+    try {
+      h.turn("started");
+      h.text("Finished");
+      h.turn("completed");
+      const flushed = h.flush();
+      await vi.advanceTimersByTimeAsync(999);
+      expect(h.previews()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.previews()).toHaveLength(1);
+      await flushed;
+      expect(completionBody(h.events)).toBe(notificationFallback("zh-CN", "finished"));
+    } finally { response.resolve("Late"); vi.useRealTimers(); await h.connection.close(); }
   });
 
   it("preserves open ordering and advertises the plugin timeline capability", async () => {

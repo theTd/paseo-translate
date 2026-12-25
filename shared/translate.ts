@@ -133,24 +133,25 @@ export function validGoogleModel(model: string): boolean {
 export function googleLanguage(input: string): string {
   const code = input.trim().replace(/_/g, "-");
   const name = code.toLowerCase();
-  if (/^(en|en-us|en-gb|english|英文|英语)$/.test(name)) return "en";
+  if (/^(en|english|英文|英语)$/.test(name)) return "en";
   if (/^(zh|zh-cn|zh-hans|zh-hans-cn|chinese|simplified chinese|中文|简体中文)$/.test(name)) return "zh-CN";
   return code;
 }
 
-export function googleLanguagePair(pair: LanguagePair): LanguagePair | undefined {
+export function googleLanguagePair(pair: LanguagePair, model = "nmt"): LanguagePair | undefined {
   const source = googleLanguage(pair.source);
   const target = googleLanguage(pair.target);
-  return source && target && source.toLowerCase() !== target.toLowerCase() ? { source, target } : undefined;
+  if (!source || !target || source.toLowerCase() === target.toLowerCase()) return undefined;
+  // Google can return US spelling unchanged for en-US → en-GB, even on HTTP
+  // 200. NMT also documents only unqualified English for cross-language use.
+  if (/^en(?:-|$)/i.test(source) && /^en(?:-|$)/i.test(target)) return undefined;
+  if (model === "nmt" && (/^en-/i.test(source) || /^en-/i.test(target))) return undefined;
+  return { source, target };
 }
 
 /** Keep regional variants distinct when a user explicitly requests localization. */
 export function sameLanguage(source: string, target: string): boolean {
-  const normalize = (value: string) => {
-    const tag = value.trim().replace(/_/g, "-").toLowerCase();
-    return tag === "en-us" || tag === "en-gb" ? tag : googleLanguage(tag).toLowerCase();
-  };
-  return !!source.trim() && normalize(source) === normalize(target);
+  return !!source.trim() && googleLanguage(source).toLowerCase() === googleLanguage(target).toLowerCase();
 }
 
 export function isSecureEndpointUrl(value: string): boolean {
@@ -206,9 +207,14 @@ const savedEndpoint = endpointSchema.or(service.extend({
   protocol: z.enum(["responses", "chat-completions"]),
 }).refine(incompleteEndpoint));
 
+export function supportsLanguagePair(endpoint: TranslationEndpoint, pair: LanguagePair): boolean {
+  return endpoint.protocol !== "google-nmt" || !!googleLanguagePair(pair, endpoint.model);
+}
+
 export function visibleEndpoints(values: TranslateSettingsValues, provider?: string): TranslationEndpoint[] {
   const visible = isTranslateProvider(provider) ? values.endpoints : values.endpoints.slice(0, 1);
-  return visible.filter(e => !incompleteEndpoint(e));
+  const pair = resolveLanguagePair(values, "user-to-agent");
+  return visible.filter(e => !incompleteEndpoint(e) && supportsLanguagePair(e, pair));
 }
 
 /** Paseo runs this once before persisting v2. All live code uses one ordered list. */
@@ -339,8 +345,10 @@ export type TranslateSettingsValues = z.output<typeof translateSettings.schema>;
 
 /** Throws a user-actionable error when required settings have not been filled in. */
 export function assertConfigured(values: TranslateSettingsValues): void {
-  if (!values.endpoints.some(e => !incompleteEndpoint(e)) && !sameLanguage(values.userLanguage, values.agentLanguage)) {
-    throw new Error("Translate plugin is not configured yet. Add a translation service in Translate settings.");
+  if (sameLanguage(values.userLanguage, values.agentLanguage)) return;
+  const pair = resolveLanguagePair(values, "user-to-agent");
+  if (!values.endpoints.some(e => !incompleteEndpoint(e) && supportsLanguagePair(e, pair))) {
+    throw new Error("Translate plugin is not configured for this language pair. Add a compatible service in Translate settings.");
   }
 }
 

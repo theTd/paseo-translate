@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { endpointTestRpc } from "./endpoint-test";
 import {
   ACP_ADAPTER_PRESETS,
   TRANSLATE_AGENT_ID_ENV,
@@ -17,6 +18,7 @@ import {
   migrateSettings,
   endpointSchema,
   visibleEndpoints,
+  translationLlmModel,
   GOOGLE_NMT_URL,
   sameLanguage,
   omitTranslationBridgeEnv,
@@ -617,3 +619,35 @@ it.each(["https://user:pass@demo.invalid/v1", "user:pass@demo.invalid", "https:/
       expect(migrate).not.toThrow(/secret|demo.invalid|user:pass/);
     }
   });
+
+
+describe("regional language pairs", () => {
+  const nmt = { baseUrl: GOOGLE_NMT_URL, apiKey: "fake", model: "nmt", protocol: "google-nmt" as const };
+  const tllm = { ...nmt, model: translationLlmModel("demo-project") };
+  const chat = configured.endpoints[0];
+  const canProbe = (endpoint: typeof chat, source: string, target: string) =>
+    endpointTestRpc.input.safeParse({ id: "trial", endpoint, pair: { source, target }, sample: "Check this." }).success;
+
+  it("requires a compatible LLM for explicit English regional conversion", () => {
+    const settings = translateSettings.schema.parse({ userLanguage: "en_US", agentLanguage: "en-GB", endpoints: [nmt, tllm] });
+    expect(() => assertConfigured(settings)).toThrow("language pair");
+    for (const service of [nmt, tllm]) expect(canProbe(service, "en_US", "en-GB")).toBe(false);
+    settings.endpoints.push(chat);
+    expect(() => assertConfigured(settings)).not.toThrow();
+    expect(canProbe(chat, "en_US", "en-GB")).toBe(true);
+    expect(visibleEndpoints(settings, "translate-claude")).toEqual([chat]);
+    expect(visibleEndpoints(settings, "codex")).toEqual([]);
+  });
+
+  it("preserves other regional pairs and distinguishes NMT from Translation LLM for regional English", () => {
+    for (const service of [nmt, tllm]) {
+      expect(canProbe(service, "zh-CN", "zh-TW")).toBe(true);
+      expect(canProbe(service, "pt-PT", "pt-BR")).toBe(true);
+      expect(canProbe(service, "EN_us", "en-US")).toBe(false);
+    }
+    expect(canProbe(nmt, "fr", "en-GB")).toBe(false);
+    expect(canProbe(tllm, "fr", "en-GB")).toBe(true);
+    expect(canProbe(nmt, "en-US", "fr")).toBe(false);
+    expect(canProbe(tllm, "en-US", "fr")).toBe(true);
+  });
+});

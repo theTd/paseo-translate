@@ -34,11 +34,41 @@ it.each([
   expect(result).toBe("Before\n" + fence + "\nAfter");
 });
 
-it("keeps Han string literals in indented code local without swallowing indented prose", async () => {
-  const code = '    const msg = "你好";\n\tconsole.log("秘密");';
-  const { sent, result } = await exercise(code + "\n    修复登录\n    - 保留接口", q => q === "修复登录" ? "Fix login" : "Keep the API");
-  expect(sent).toEqual(["修复登录", "保留接口"]);
-  expect(result).toBe(code + "\n    Fix login\n    - Keep the API");
+it("keeps indented code local for shell, comments, literals and blank lines", async () => {
+  const code = '    echo "秘密"\r\n    # 中文注释\r\n\r\n\tconsole.log("秘密");\n    纯文本';
+  const { sent, result } = await exercise("之前\n\n" + code + "\n之后", q => q === "之前" ? "Before" : "After");
+  expect(sent).toEqual(["之前", "之后"]);
+  expect(result).toBe("Before\n\n" + code + "\nAfter");
+});
+
+it.each(['    echo "秘密"', ' \techo "秘密"', '    const msg = "你好";', '>     echo "秘密"', '-     echo "秘密"'])(
+  "skips the translation request for a code-only block %s", async code => {
+    expect(await exercise(code, () => "unexpected")).toEqual({ sent: [], result: code });
+  },
+);
+
+it("allows indented blocks after headings and horizontal rules", async () => {
+  const text = '# 标题\n    echo "secret"\n- - -\n    echo "secret"\n之后';
+  expect((await exercise(text, q => q)).sent).toEqual(["标题", "之后"]);
+});
+
+it("keeps indented paragraph continuations translatable regardless of the first word", async () => {
+  const text = "说明\n    echo 是命令\n    print(示例) 的说明\n    const 可声明常量";
+  const { sent, result } = await exercise(text, q => "T:" + q);
+  expect(sent).toEqual(["说明", "echo 是命令", "print(示例) 的说明", "const 可声明常量"]);
+  expect(result).toBe("T:说明\n    T:echo 是命令\n    T:print(示例) 的说明\n    T:const 可声明常量");
+});
+
+it("measures indented code from the current list item and resumes parent prose", async () => {
+  const text = '1. 列表\n\n    - 嵌套\n\n      更多说明\n\n          echo "秘密"\n\n    继续\n\n结束';
+  const { sent, result } = await exercise(text, q => "T:" + q);
+  expect(sent).toEqual(["列表", "嵌套", "更多说明", "继续", "结束"]);
+  expect(result).toBe('1. T:列表\n\n    - T:嵌套\n\n      T:更多说明\n\n          echo "秘密"\n\n    T:继续\n\nT:结束');
+});
+
+it("does not let an indented code sample containing a fence hide later prose", async () => {
+  const text = "    ```js\n    hidden source\n\n之后";
+  expect(await exercise(text, () => "After")).toEqual({ sent: ["之后"], result: "    ```js\n    hidden source\n\nAfter" });
 });
 
 it("translates prose link labels while keeping code, destinations and images local", async () => {

@@ -47,6 +47,11 @@ function maskInline(text: string, save: (value: string) => string): string {
   return masked + text.slice(cursor);
 }
 
+function columns(spaces: string, start = 0) {
+  for (const ch of spaces) start += ch === "\t" ? 4 - start % 4 : 1;
+  return start;
+}
+
 function plan(texts: readonly string[], batch: boolean, maxChars: number) {
   const queries: string[] = [];
   const used = new Set(texts.flatMap(text => text.match(/__PT[0-9]+_/g) ?? []));
@@ -56,12 +61,46 @@ function plan(texts: readonly string[], batch: boolean, maxChars: number) {
   const token = new RegExp(prefix + "([0-9]+)__", "g");
   const lines = texts.map(text => {
     let fence: { marker: string; quotes: string } | undefined;
-    return text.split(/(\r\n|\r|\n)/).map(line => {
+    let paragraph = false;
+    let quote = "";
+    const listColumns = [0];
+    return text.split(/(\r\n|\r|\n)/).map((line, part) => {
+      if (part % 2) return () => line; // Captured newline, not a blank line.
       // A list continues with indentation, while quote markers repeat.
       // A quoted fence inside a plain code block is still code.
       if (fence?.quotes && line.trim() && !line.replace(/\s/g, "").startsWith(fence.quotes)) {
         // Leaving the quote also ends an unclosed fence inside it.
         fence = undefined;
+      }
+      if (!fence) {
+        // Four columns beyond the containing list start code only at a
+        // block boundary. Indentation alone cannot interrupt a paragraph.
+        const quotes = /^(?: {0,3}> ?)+/.exec(line)?.[0] ?? "";
+        const depth = quotes.replace(/ /g, "");
+        if (quote !== depth) {
+          quote = depth;
+          paragraph = false;
+          listColumns.length = 1;
+        }
+        const content = line.slice(quotes.length);
+        if (!content.trim()) { paragraph = false; return () => line; }
+        const pad = /^[ \t]*/.exec(content)![0];
+        const indent = columns(pad);
+        while (listColumns.at(-1)! > indent) listColumns.pop();
+        if (!paragraph && indent >= listColumns.at(-1)! + 4) return () => line;
+        const prose = content.slice(pad.length);
+        const divider = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(prose);
+        if (divider) { paragraph = false; return () => line; }
+        const item = /^([-+*]|\d{1,9}[.)])([ \t]+|$)/.exec(prose);
+        if (item) {
+          const marker = indent + item[1].length;
+          const start = columns(item[2] || " ", marker);
+          const code = start > marker + 4;
+          listColumns.push(code ? marker + 1 : start);
+          if (code) { paragraph = false; return () => line; }
+        }
+        const heading = /^#{1,6}(?:\s|$)|^=+\s*$/.test(prose);
+        paragraph = !heading && item?.[0] !== prose;
       }
       const boundary = /^\s*((?:>\s*|(?:[-+*]|\d+[.)])\s+)*)(\x60{3,}|~{3,})/.exec(line);
       if (boundary) {
@@ -72,15 +111,11 @@ function plan(texts: readonly string[], batch: boolean, maxChars: number) {
           return () => line;
         }
         if (marker.startsWith("~") || !rest.includes("`")) {
+          paragraph = false;
           fence = { marker, quotes: container.replace(/[^>]/g, "") };
         }
       }
       if (fence) return () => line;
-      if (!line.trim()) return () => line;
-      // Four spaces also occur in ordinary nested lists. Preserve code-like
-      // indentation, but do not silently skip prose.
-      if (/^(?: {4}|\t)/.test(line) &&
-          /^\s*(?:[{}]|(?:const|let|var|def|class|function)\s|[\w.]+(?:\s*=|\())/.test(line)) return () => line;
       const start = /^\s*(?:(?:#+|>|[-+*]|\d+[.)])\s+)*/.exec(line)![0];
       const body = line.slice(start.length).trimEnd();
       const end = line.slice(start.length + body.length);
@@ -146,7 +181,7 @@ export async function translateGoogle(input: TranslationSource,
   { apiKey, model }: { apiKey: string; model: string }, deadline: number,
   signal: AbortSignal | undefined, fetchFn: typeof fetch = fetch,
   stillEnabled?: () => Promise<boolean>): Promise<(string | Error)[]> {
-  const pair = googleLanguagePair(input.pair);
+  const pair = googleLanguagePair(input.pair, model);
   if (!pair || !apiKey || !validGoogleModel(model)) throw new InvalidCompletionError("Invalid Google Cloud Translation settings");
   if (signal?.aborted) throw new LlmRequestCanceledError();
   // Apply the conservative Translation LLM character limit alongside v2 byte limits.

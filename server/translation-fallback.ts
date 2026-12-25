@@ -8,6 +8,11 @@ import { translateGoogle, type TranslationSource } from "./google-nmt";
 
 import type { TranslationEndpoint, TranslateSettingsValues } from "../shared/translate";
 
+/** A backup gets a second timeout window, shared by all remaining services. */
+export function routeTimeoutMs(timeoutMs: number, endpointCount: number): number {
+  return endpointCount > 1 ? 2 * timeoutMs : timeoutMs;
+}
+
 /** One pass over the configured endpoints. Never replay partial output or inherit credentials. */
 export function createTranslationClient(
   configured: readonly TranslationEndpoint[],
@@ -41,11 +46,19 @@ export function createTranslationClient(
       (e.reasoningEffort ?? "default") === (endpoint.reasoningEffort ?? "default"));
   }
 
+  // A refusal from the first attempted service is fatal. The same refusal
+  // from a backup says nothing about whether the first service recovered.
+  function unavailableReason(error: unknown, first: boolean): string | undefined {
+    if (error instanceof EndpointUnavailable) return error.reason;
+    if (!first && error instanceof Error) {
+      return /^Translation endpoint returned (HTTP (?:400|401|403|404))$/.exec(error.message)?.[1];
+    }
+    return undefined;
+  }
+
   function canAdvance(error: unknown, index: number, first: boolean): boolean {
-    if (error instanceof EndpointUnavailable) return true;
-    if (!(error instanceof Error)) return false;
-    if (!first && /^Translation endpoint returned HTTP (400|401|403|404)$/.test(error.message)) return true;
-    return endpoints[index].protocol === "google-nmt" && error.name === "InvalidCompletionError";
+    return unavailableReason(error, first) !== undefined ||
+      (endpoints[index].protocol === "google-nmt" && error instanceof Error && error.name === "InvalidCompletionError");
   }
 
   async function run(
@@ -55,7 +68,7 @@ export function createTranslationClient(
     start = 0,
     onSuccess = options.onSuccess,
   ): Promise<string> {
-    const deadline = Math.min(request?.deadline ?? Infinity, Date.now() + (single ? 1 : 2) * options.timeoutMs);
+    const deadline = Math.min(request?.deadline ?? Infinity, Date.now() + routeTimeoutMs(options.timeoutMs, endpoints.length));
     let emitted = false;
     let first = start === 0;
     for (let index = start; index < endpoints.length; index++) {
@@ -93,7 +106,8 @@ export function createTranslationClient(
               if (index + 1 === endpoints.length) {
                 // Positional errors bypass the outer catch. Mark a spent route
                 // here too, so the renderer won't immediately replay it.
-                if (!single && row instanceof EndpointUnavailable) rows[i] = exhausted(row.reason);
+                const reason = unavailableReason(row, firstAttempt);
+                if (!single && reason !== undefined) rows[i] = exhausted(reason);
                 continue;
               }
               try {
@@ -146,7 +160,8 @@ export function createTranslationClient(
           throw failure;
         }
         if (index + 1 < endpoints.length && canAdvance(error, index, firstAttempt)) continue;
-        if (error instanceof EndpointUnavailable) throw exhausted(error.reason);
+        const reason = unavailableReason(error, firstAttempt);
+        if (reason !== undefined) throw exhausted(reason);
         throw error;
       }
     }

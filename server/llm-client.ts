@@ -147,15 +147,28 @@ export function httpError(status: number, body: string, stream = false): Error {
     return new EndpointUnavailable(message, `HTTP ${status}`, status === 402 || status === 429 ? "quota" : "service");
   }
   if (status === 400 || status === 403 || status === 422) {
-    let kind;
+    let complaints = [body];
     try {
-      kind = failureKind(JSON.parse(body));
+      const parsed = JSON.parse(body);
+      const kind = failureKind(parsed);
+      if (kind) return providerFailure(kind, message);
+      // Inspect each complaint separately. Never match echoed request/input fields.
+      const payload = Array.isArray(parsed) ? parsed[0] : parsed;
+      const error = fields(payload).error ?? payload;
+      const { detail, message: reason, param, code } = fields(error);
+      const words = (...parts: unknown[]) => parts.filter(p => typeof p === "string").join(" ");
+      complaints = [words(error, reason, param, code), words(detail)];
+      if (Array.isArray(detail)) {
+        for (const item of detail) {
+          const { loc, msg } = fields(item);
+          complaints.push(words(msg, Array.isArray(loc) ? loc.at(-1) : loc));
+        }
+      }
     } catch {
       // Plain-text refusals can still identify an unsupported stream flag.
     }
-    if (kind) return providerFailure(kind, message);
-    if (stream && status !== 403 && /\bstream(?:ing)?\b/i.test(body)
-      && /unsupported|not (?:supported|allowed|permitted)|does not support|unknown (?:field|parameter)|must be false|disabled/i.test(body)) {
+    if (stream && status !== 403 && complaints.some(text => /\bstream(?:ing)?\b/i.test(text)
+      && /unsupported|not (?:supported|allowed|permitted)|does not support|unknown (?:field|parameter)|must be false|disabled/i.test(text))) {
       return new StreamRefusedError(`Translation endpoint refused the stream (HTTP ${status})`);
     }
   }
@@ -231,6 +244,13 @@ export function createLlmClient(
     if (signal?.aborted) throw new LlmRequestCanceledError();
     const remaining = (request?.deadline ?? Infinity) - Date.now();
     if (remaining <= 0) throw new EndpointUnavailable("Translation deadline reached", "timeout", "transport");
+    // Reject configuration errors before they can be classified as transport failures.
+    try {
+      const base = new URL(config.baseUrl);
+      if (!/^https?:\/\//i.test(config.baseUrl) || base.username || base.password) throw new Error();
+    } catch {
+      throw new Error("Invalid translation endpoint URL");
+    }
     const path = config.protocol === "responses" ? "/responses" : "/chat/completions";
     const url = `${requestBaseUrl(config.baseUrl)}${path}`;
     const headers: Record<string, string> = { "content-type": "application/json" };

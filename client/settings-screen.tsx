@@ -18,6 +18,7 @@ import {
   MAX_ENDPOINTS,
   endpointCapabilities,
   sameLanguage,
+  supportsLanguagePair,
   incompleteEndpoint,
   type TranslationEndpoint,
   translationLlmModel,
@@ -35,6 +36,8 @@ import {
 import {
   AI_STUDIO_URL,
   editRow,
+  emptyOrder,
+  removeRow,
   endpointError,
   endpointLabel,
   isAiStudioEndpoint,
@@ -195,7 +198,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
   }, []);
 
   function addEndpoint() {
-    if (!active || active.endpointOrder.length >= MAX_ENDPOINTS) return;
+    if (!active || emptyOrder(active.endpointOrder) || active.endpointOrder.length >= MAX_ENDPOINTS) return;
     const row = newEndpoint(nextRowId.current++);
     patch(({ endpointOrder }) => ({ endpointOrder: [...endpointOrder, row] }));
     setSelectedIndex(active.endpointOrder.length);
@@ -346,14 +349,19 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
       return !saved || !incompleteEndpoint(saved) || row.baseUrl !== saved.baseUrl ||
         row.apiKey !== saved.apiKey || row.model !== saved.model || row.protocol !== saved.protocol;
     });
-    // Keep the first-run language preferences editable before setup.
-    const [first] = active.endpointOrder;
-    const unconfigured = !ready.values.endpoints.length && active.endpointOrder.length === 1 &&
-      !first.baseUrl.trim() && !first.model.trim() && !first.apiKey && !first.name?.trim();
-    if (invalid >= 0 && !unconfigured) {
+    const endpoints = saveOrder(active.endpointOrder);
+    if (invalid >= 0 && endpoints.length) {
       setSelectedIndex(invalid);
       setFocusRequest(count => count + 1);
       setDraftError(t(errors[invalid]!));
+      return;
+    }
+    const pair = { source: active.userLanguage, target: active.agentLanguage };
+    const unsupported = endpoints.findIndex(e => !supportsLanguagePair(e, pair));
+    if (unsupported !== -1 && !sameLanguage(pair.source, pair.target) &&
+        !endpoints.some(e => !incompleteEndpoint(e) && supportsLanguagePair(e, pair))) {
+      setSelectedIndex(unsupported);
+      setDraftError(t("regionRequired"));
       return;
     }
     const timeoutMs = Number(active.timeoutText);
@@ -375,7 +383,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
       ? active.commandArgs : active.commandText.trim().split(/\s+/).filter(Boolean);
     const saved = await ready.save(
       {
-        endpoints: unconfigured ? [] : saveOrder(active.endpointOrder),
+        endpoints,
         // An unedited copy of the seeded built-in template resolves to the
         // same prompt, but saved verbatim it would stop following built-in
         // prompt updates; store it as "use the built-in prompt" instead.
@@ -469,6 +477,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
   const isAiStudio = isAiStudioEndpoint(row);
   const showAiStudioExample = isAiStudio || (isChat && AI_STUDIO_URL.startsWith(row.baseUrl.trim()));
   const hasOrder = rows.length > 1;
+  const empty = emptyOrder(rows);
   const errorTarget = isGoogle
     ? (selectedError === "invalidProject" ? "project" : "key")
     : (row.baseUrl.trim() && !row.model.trim() ? "model" : "url");
@@ -478,11 +487,9 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
     setSelectedIndex(target);
   };
   const remove = () => {
-    if (!hasOrder) return;
-    patch(({ endpointOrder }) => ({
-      endpointOrder: endpointOrder.filter(entry => entry.rowId !== row.rowId),
-    }));
-    setSelectedIndex(Math.min(index, rows.length - 2));
+    const nextId = nextRowId.current++;
+    patch(({ endpointOrder }) => ({ endpointOrder: removeRow(endpointOrder, row.rowId, nextId) }));
+    setSelectedIndex(Math.max(0, Math.min(index, rows.length - 2)));
   };
   const customPromptVisible = customPromptOpen || active.systemPrompt.trim().length > 0;
   // Live preview of exactly what the model receives for replies, from the
@@ -564,7 +571,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
                 </Pressable>
               );
             })}
-            {rows.length < MAX_ENDPOINTS && (
+            {!empty && rows.length < MAX_ENDPOINTS && (
               <Pressable
                 accessibilityRole="button"
                 disabled={settings.saving}
@@ -712,7 +719,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
               onValueChange={reasoningEffort => editEndpoint(row, { reasoningEffort })}
             />
           )}
-          {hasOrder && (
+          {!empty && (
             <SettingsAction
               label={endpointLabel(row, t("newEndpoint"))}
               actionLabel={t("removeEndpoint")}
@@ -720,7 +727,13 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
               disabled={settings.saving}
             />
           )}
-          {selectedError && (hasOrder || draftError || ready.values.endpoints.length > 0) && (
+          {!same && !supportsLanguagePair(row, { source: active.userLanguage, target: active.agentLanguage }) && (
+            <Text style={[mutedStyle, { paddingHorizontal: 16, paddingVertical: 10 }]}>{t("regionSkipped")}</Text>
+          )}
+          {empty && ready.values.endpoints.length > 0 && (
+            <Text style={[mutedStyle, { paddingHorizontal: 16, paddingVertical: 10 }]}>{t("removeLastHint")}</Text>
+          )}
+          {!empty && selectedError && (hasOrder || draftError || ready.values.endpoints.length > 0) && (
             <Text accessibilityRole="alert" style={{ color: theme.colors.statusDanger }}>{t(selectedError)}</Text>
           )}
         </SettingsCard>

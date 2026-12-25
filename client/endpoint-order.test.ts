@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { isAiStudioEndpoint, editRow, endpointError, endpointLabel, loadOrder, moveRow, newEndpoint, saveOrder } from "./endpoint-order";
+import { isAiStudioEndpoint, editRow, emptyOrder, endpointError, endpointLabel, loadOrder, moveRow, newEndpoint, removeRow, saveOrder } from "./endpoint-order";
 import {
   GOOGLE_NMT_URL, endpointCapabilities, translationLlmModel, translationLlmProject, translateSettings,
 } from "../shared/translate";
@@ -20,12 +20,33 @@ it("keeps keys and per-service options on move and reopen, then allows Google al
 
 it("can configure the first row as a sole Google endpoint from a fresh install", () => {
   const [initial] = loadOrder(translateSettings.schema.parse({}).endpoints);
-  expect(initial).toEqual(newEndpoint(0));
+  expect(saveOrder([initial])).toEqual([]);
   const google = editRow(initial, initial, { protocol: "google-nmt" });
   expect(endpointError(google)).toBe("invalidGoogleKey");
   const configured = editRow(google, google, { apiKey: "key-b" });
   expect(endpointError(configured)).toBeNull();
   expect(saveOrder([configured])).toEqual([b]);
+});
+
+it.each([a, b])("removes the last $protocol service only on explicit removal", endpoint => {
+  const [row] = loadOrder([endpoint]);
+  const cleared = editRow(row, row, { baseUrl: "", model: "", apiKey: "" });
+  expect(endpointError(cleared)).toBeTruthy();
+  expect(saveOrder([cleared])).toHaveLength(1);
+
+  const empty = removeRow([row], row.rowId, 6);
+  expect(empty[0]).toMatchObject({ rowId: 6, apiKey: "", baseUrl: "", model: "" });
+  expect(editRow(empty[0], row, { apiKey: "stale" })).toBe(empty[0]);
+  const persisted = translateSettings.schema.parse({ endpoints: saveOrder(empty) }).endpoints;
+  expect(persisted).toEqual([]);
+  const reopened = loadOrder(persisted);
+  expect(emptyOrder(reopened)).toBe(true);
+  expect(saveOrder([row])).toEqual([endpoint]);
+  const replacement = editRow(reopened[0], reopened[0], { baseUrl: a.baseUrl });
+  expect(emptyOrder([replacement])).toBe(false);
+  expect(endpointError(replacement)).toBe("invalidEndpoint");
+  const configured = editRow(replacement, replacement, { model: a.model, apiKey: "fresh-key" });
+  expect(saveOrder([configured])).toEqual([{ ...a, apiKey: "fresh-key" }]);
 });
 
 it("names services without exposing URL credentials, paths or query parameters", () => {

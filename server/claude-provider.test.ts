@@ -461,6 +461,35 @@ describe("translate claude provider", () => {
     expect(promptResult).toMatchObject({ clientMessageId: "m-1", result: { type: "turn" } });
   });
 
+  it("uses the same executable for hidden translation and the main query across starts and restarts", async () => {
+    const context = createTranslationContextManager({ loadConfig: async () => values, sweepIntervalMs: 0 });
+    const { fake, events, send, registration, loadConfig } = await createHarness(undefined, undefined, undefined, context);
+    let path = "/at-open/claude";
+    loadConfig.mockImplementation(async () => ({
+      ...values, claudePromptTranslationOptIn: true,
+      // Change the saved path again during the first translation, before main starts.
+      claudeExecutablePath: fake.state.hiddenOptions.length ? "/next/claude" : path,
+    }));
+    fake.use(async function* () { yield resultSuccess("main", "ok"); });
+    async function turn(text: string) {
+      const start = events.length;
+      await send(promptInput(text, text));
+      await waitFor(events, event => events.indexOf(event) >= start && event.type === "session.turn" && event.state === "completed");
+    }
+    try {
+      await send(openInput);
+      path = "/first/claude";
+      await turn("Start work");
+      await turn("Continue work");
+      await send({ type: "session.configure", sessionId: "s", requestId: "change-effort",
+        changes: { model: "claude-opus-5", thinkingOption: "high" } });
+      await turn("Finish work");
+      expect(fake.state.allOptions.map(o => o.pathToClaudeCodeExecutable)).toEqual(["/first/claude", "/next/claude"]);
+      expect(fake.state.hiddenOptions.map(o => o.pathToClaudeCodeExecutable))
+        .toEqual(["/first/claude", "/first/claude", "/next/claude"]);
+    } finally { await registration.close(); }
+  });
+
   it("uses the owning Claude session across bridged agent ids and reopens", async () => {
     const context = createTranslationContextManager({ loadConfig: async () => values, sweepIntervalMs: 0 });
     const http = vi.fn(translatingFetch());

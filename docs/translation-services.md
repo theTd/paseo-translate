@@ -11,6 +11,10 @@ and add backups as needed. [See the settings screen](../README.md#agent-translat
 | Google AI Studio | Chat Completions | [Gemini base URL](#google-setup), model and Gemini API key |
 | Local model | Chat Completions | [Local base URL](#local-model), model and a key if required |
 
+Select **Remove** and **Save** to remove a service and its key from the
+active settings. Removing the last service leaves an empty editor.
+Translation between different languages needs a configured service.
+
 Changing a service address clears its key. Use HTTPS except for loopback
 addresses. Previously saved LAN HTTP services can keep their existing URLs.
 
@@ -42,6 +46,11 @@ request uses the shorter of the configured timeout and 20 seconds.
 such as `ja` and `fr`. Switching between NMT and Translation LLM keeps the
 key. Translation LLM also accepts a project number in **Project ID** and
 uses `us-central1`.
+
+Use `en` for NMT. For English regional conversion such as `en-US` to
+`en-GB`, configure a compatible Chat Completions or Responses service.
+The plugin skips incompatible Google services instead of dropping the region.
+If you translate native timelines, put a compatible service first.
 
 Both models receive plain text without instructions, glossary or history.
 The plugin translates Markdown link labels while keeping destinations,

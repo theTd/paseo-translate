@@ -33429,13 +33429,25 @@ function httpError(status, body, stream = false) {
     return new EndpointUnavailable(message, `HTTP ${status}`, status === 402 || status === 429 ? "quota" : "service");
   }
   if (status === 400 || status === 403 || status === 422) {
-    let kind;
+    let complaints = [body];
     try {
-      kind = failureKind(JSON.parse(body));
+      const parsed = JSON.parse(body);
+      const kind = failureKind(parsed);
+      if (kind) return providerFailure(kind, message);
+      const payload = Array.isArray(parsed) ? parsed[0] : parsed;
+      const error51 = fields(payload).error ?? payload;
+      const { detail, message: reason, param, code } = fields(error51);
+      const words = (...parts) => parts.filter((p) => typeof p === "string").join(" ");
+      complaints = [words(error51, reason, param, code), words(detail)];
+      if (Array.isArray(detail)) {
+        for (const item of detail) {
+          const { loc, msg } = fields(item);
+          complaints.push(words(msg, Array.isArray(loc) ? loc.at(-1) : loc));
+        }
+      }
     } catch {
     }
-    if (kind) return providerFailure(kind, message);
-    if (stream && status !== 403 && /\bstream(?:ing)?\b/i.test(body) && /unsupported|not (?:supported|allowed|permitted)|does not support|unknown (?:field|parameter)|must be false|disabled/i.test(body)) {
+    if (stream && status !== 403 && complaints.some((text) => /\bstream(?:ing)?\b/i.test(text) && /unsupported|not (?:supported|allowed|permitted)|does not support|unknown (?:field|parameter)|must be false|disabled/i.test(text))) {
       return new StreamRefusedError(`Translation endpoint refused the stream (HTTP ${status})`);
     }
   }
@@ -33475,6 +33487,12 @@ function createLlmClient(config2, options = {}) {
     if (signal?.aborted) throw new LlmRequestCanceledError();
     const remaining = (request?.deadline ?? Infinity) - Date.now();
     if (remaining <= 0) throw new EndpointUnavailable("Translation deadline reached", "timeout", "transport");
+    try {
+      const base = new URL(config2.baseUrl);
+      if (!/^https?:\/\//i.test(config2.baseUrl) || base.username || base.password) throw new Error();
+    } catch {
+      throw new Error("Invalid translation endpoint URL");
+    }
     const path4 = config2.protocol === "responses" ? "/responses" : "/chat/completions";
     const url2 = `${requestBaseUrl(config2.baseUrl)}${path4}`;
     const headers = { "content-type": "application/json" };
@@ -48497,21 +48515,20 @@ function validGoogleModel(model) {
 function googleLanguage(input) {
   const code = input.trim().replace(/_/g, "-");
   const name = code.toLowerCase();
-  if (/^(en|en-us|en-gb|english|英文|英语)$/.test(name)) return "en";
+  if (/^(en|english|英文|英语)$/.test(name)) return "en";
   if (/^(zh|zh-cn|zh-hans|zh-hans-cn|chinese|simplified chinese|中文|简体中文)$/.test(name)) return "zh-CN";
   return code;
 }
-function googleLanguagePair(pair) {
+function googleLanguagePair(pair, model = "nmt") {
   const source = googleLanguage(pair.source);
   const target = googleLanguage(pair.target);
-  return source && target && source.toLowerCase() !== target.toLowerCase() ? { source, target } : void 0;
+  if (!source || !target || source.toLowerCase() === target.toLowerCase()) return void 0;
+  if (/^en(?:-|$)/i.test(source) && /^en(?:-|$)/i.test(target)) return void 0;
+  if (model === "nmt" && (/^en-/i.test(source) || /^en-/i.test(target))) return void 0;
+  return { source, target };
 }
 function sameLanguage(source, target) {
-  const normalize = (value) => {
-    const tag = value.trim().replace(/_/g, "-").toLowerCase();
-    return tag === "en-us" || tag === "en-gb" ? tag : googleLanguage(tag).toLowerCase();
-  };
-  return !!source.trim() && normalize(source) === normalize(target);
+  return !!source.trim() && googleLanguage(source).toLowerCase() === googleLanguage(target).toLowerCase();
 }
 function isSecureEndpointUrl(value) {
   try {
@@ -48562,9 +48579,13 @@ var savedEndpoint = endpointSchema.or(service.extend({
   model: external_exports.string().trim(),
   protocol: external_exports.enum(["responses", "chat-completions"])
 }).refine(incompleteEndpoint));
+function supportsLanguagePair(endpoint, pair) {
+  return endpoint.protocol !== "google-nmt" || !!googleLanguagePair(pair, endpoint.model);
+}
 function visibleEndpoints(values, provider) {
   const visible = isTranslateProvider(provider) ? values.endpoints : values.endpoints.slice(0, 1);
-  return visible.filter((e) => !incompleteEndpoint(e));
+  const pair = resolveLanguagePair(values, "user-to-agent");
+  return visible.filter((e) => !incompleteEndpoint(e) && supportsLanguagePair(e, pair));
 }
 function migrateSettings(values, fromVersion) {
   if (fromVersion !== 1) throw new Error("Unsupported translation settings version");
@@ -48879,6 +48900,10 @@ function maskInline(text, save) {
   }
   return masked + text.slice(cursor);
 }
+function columns(spaces, start = 0) {
+  for (const ch2 of spaces) start += ch2 === "	" ? 4 - start % 4 : 1;
+  return start;
+}
 function plan(texts, batch, maxChars) {
   const queries = [];
   const used = new Set(texts.flatMap((text) => text.match(/__PT[0-9]+_/g) ?? []));
@@ -48888,9 +48913,50 @@ function plan(texts, batch, maxChars) {
   const token = new RegExp(prefix + "([0-9]+)__", "g");
   const lines = texts.map((text) => {
     let fence;
-    return text.split(/(\r\n|\r|\n)/).map((line) => {
+    let paragraph = false;
+    let quote = "";
+    const listColumns = [0];
+    return text.split(/(\r\n|\r|\n)/).map((line, part) => {
+      if (part % 2) return () => line;
       if (fence?.quotes && line.trim() && !line.replace(/\s/g, "").startsWith(fence.quotes)) {
         fence = void 0;
+      }
+      if (!fence) {
+        const quotes = /^(?: {0,3}> ?)+/.exec(line)?.[0] ?? "";
+        const depth = quotes.replace(/ /g, "");
+        if (quote !== depth) {
+          quote = depth;
+          paragraph = false;
+          listColumns.length = 1;
+        }
+        const content = line.slice(quotes.length);
+        if (!content.trim()) {
+          paragraph = false;
+          return () => line;
+        }
+        const pad = /^[ \t]*/.exec(content)[0];
+        const indent = columns(pad);
+        while (listColumns.at(-1) > indent) listColumns.pop();
+        if (!paragraph && indent >= listColumns.at(-1) + 4) return () => line;
+        const prose = content.slice(pad.length);
+        const divider = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(prose);
+        if (divider) {
+          paragraph = false;
+          return () => line;
+        }
+        const item = /^([-+*]|\d{1,9}[.)])([ \t]+|$)/.exec(prose);
+        if (item) {
+          const marker = indent + item[1].length;
+          const start2 = columns(item[2] || " ", marker);
+          const code = start2 > marker + 4;
+          listColumns.push(code ? marker + 1 : start2);
+          if (code) {
+            paragraph = false;
+            return () => line;
+          }
+        }
+        const heading = /^#{1,6}(?:\s|$)|^=+\s*$/.test(prose);
+        paragraph = !heading && item?.[0] !== prose;
       }
       const boundary = /^\s*((?:>\s*|(?:[-+*]|\d+[.)])\s+)*)(\x60{3,}|~{3,})/.exec(line);
       if (boundary) {
@@ -48901,17 +48967,16 @@ function plan(texts, batch, maxChars) {
           return () => line;
         }
         if (marker.startsWith("~") || !rest.includes("`")) {
+          paragraph = false;
           fence = { marker, quotes: container.replace(/[^>]/g, "") };
         }
       }
       if (fence) return () => line;
-      if (!line.trim()) return () => line;
-      if (/^(?: {4}|\t)/.test(line) && /^\s*(?:[{}]|(?:const|let|var|def|class|function)\s|[\w.]+(?:\s*=|\())/.test(line)) return () => line;
       const start = /^\s*(?:(?:#+|>|[-+*]|\d+[.)])\s+)*/.exec(line)[0];
       const body = line.slice(start.length).trimEnd();
       const end = line.slice(start.length + body.length);
       const originals = [];
-      const masked = maskInline(body, (part) => prefix + (originals.push(part) - 1) + "__");
+      const masked = maskInline(body, (part2) => prefix + (originals.push(part2) - 1) + "__");
       if (!/[\p{L}]/u.test(masked.replace(token, ""))) return () => line;
       if (Buffer.byteLength(JSON.stringify(masked)) >= 94e3 || masked.length > maxChars && Array.from(masked).length > maxChars) {
         const error51 = new InvalidCompletionError("Line exceeds the Google Cloud Translation request limit");
@@ -48966,7 +49031,7 @@ function invalid() {
   return new InvalidCompletionError("Google Cloud Translation did not preserve the translation structure");
 }
 async function translateGoogle(input, { apiKey, model }, deadline, signal, fetchFn = fetch, stillEnabled) {
-  const pair = googleLanguagePair(input.pair);
+  const pair = googleLanguagePair(input.pair, model);
   if (!pair || !apiKey || !validGoogleModel(model)) throw new InvalidCompletionError("Invalid Google Cloud Translation settings");
   if (signal?.aborted) throw new LlmRequestCanceledError();
   const maxChars = model === "nmt" ? Infinity : 3e4;
@@ -49051,6 +49116,9 @@ async function translateGoogle(input, { apiKey, model }, deadline, signal, fetch
 }
 
 // server/translation-fallback.ts
+function routeTimeoutMs(timeoutMs, endpointCount) {
+  return endpointCount > 1 ? 2 * timeoutMs : timeoutMs;
+}
 function createTranslationClient(configured, options) {
   const endpoints = configured.map((endpoint) => ({ ...endpoint }));
   const single = endpoints.length === 1;
@@ -49064,14 +49132,18 @@ function createTranslationClient(configured, options) {
     const current = await options.currentSettings();
     return !!current?.endpoints.some((e) => e.protocol === endpoint.protocol && e.baseUrl === endpoint.baseUrl && e.model === endpoint.model && e.apiKey === endpoint.apiKey && (e.fastMode ?? false) === (endpoint.fastMode ?? false) && (e.reasoningEffort ?? "default") === (endpoint.reasoningEffort ?? "default"));
   }
+  function unavailableReason(error51, first) {
+    if (error51 instanceof EndpointUnavailable) return error51.reason;
+    if (!first && error51 instanceof Error) {
+      return /^Translation endpoint returned (HTTP (?:400|401|403|404))$/.exec(error51.message)?.[1];
+    }
+    return void 0;
+  }
   function canAdvance(error51, index, first) {
-    if (error51 instanceof EndpointUnavailable) return true;
-    if (!(error51 instanceof Error)) return false;
-    if (!first && /^Translation endpoint returned HTTP (400|401|403|404)$/.test(error51.message)) return true;
-    return endpoints[index].protocol === "google-nmt" && error51.name === "InvalidCompletionError";
+    return unavailableReason(error51, first) !== void 0 || endpoints[index].protocol === "google-nmt" && error51 instanceof Error && error51.name === "InvalidCompletionError";
   }
   async function run(messages, request, onDelta, start = 0, onSuccess = options.onSuccess) {
-    const deadline = Math.min(request?.deadline ?? Infinity, Date.now() + (single ? 1 : 2) * options.timeoutMs);
+    const deadline = Math.min(request?.deadline ?? Infinity, Date.now() + routeTimeoutMs(options.timeoutMs, endpoints.length));
     let emitted = false;
     let first = start === 0;
     for (let index = start; index < endpoints.length; index++) {
@@ -49108,7 +49180,8 @@ function createTranslationClient(configured, options) {
             for (const [i, row] of rows.entries()) {
               if (!(row instanceof Error) || !canAdvance(row, index, firstAttempt)) continue;
               if (index + 1 === endpoints.length) {
-                if (!single && row instanceof EndpointUnavailable) rows[i] = exhausted(row.reason);
+                const reason = unavailableReason(row, firstAttempt);
+                if (!single && reason !== void 0) rows[i] = exhausted(reason);
                 continue;
               }
               try {
@@ -49165,7 +49238,8 @@ function createTranslationClient(configured, options) {
           throw failure;
         }
         if (index + 1 < endpoints.length && canAdvance(error51, index, firstAttempt)) continue;
-        if (error51 instanceof EndpointUnavailable) throw exhausted(error51.reason);
+        const reason = unavailableReason(error51, firstAttempt);
+        if (reason !== void 0) throw exhausted(reason);
         throw error51;
       }
     }
@@ -49447,14 +49521,14 @@ async function withTimeout(promise2, timeoutMs, message) {
 }
 
 // server/translation-backend.ts
-async function completeWithHiddenBackend(backend, request, timeoutMs, deadline = Date.now() + timeoutMs, recovery = false) {
-  async function attempt(ms2, run) {
-    if (request.signal.aborted || backend?.closedSignal?.aborted) throw new LlmRequestCanceledError();
+async function completeWithHiddenBackend(backend, request, timeoutMs, deadline = Date.now() + timeoutMs, recovery = false, httpSignal = request.signal) {
+  async function attempt(ms2, run, signal, closed) {
+    if (signal.aborted || closed?.aborted) throw new LlmRequestCanceledError();
     if (ms2 <= 0) throw new Error("Translation timed out");
     const controller = new AbortController();
     const abort = () => controller.abort();
-    request.signal.addEventListener("abort", abort, { once: true });
-    backend?.closedSignal?.addEventListener("abort", abort, { once: true });
+    signal.addEventListener("abort", abort, { once: true });
+    closed?.addEventListener("abort", abort, { once: true });
     try {
       const work = run(controller.signal);
       const canceled = new Promise((_3, reject) => {
@@ -49463,20 +49537,20 @@ async function completeWithHiddenBackend(backend, request, timeoutMs, deadline =
       });
       return await withTimeout(Promise.race([work, canceled]), ms2, "Translation timed out");
     } finally {
-      request.signal.removeEventListener("abort", abort);
-      backend?.closedSignal?.removeEventListener("abort", abort);
+      signal.removeEventListener("abort", abort);
+      closed?.removeEventListener("abort", abort);
       controller.abort();
     }
   }
   if (backend) {
     const budget = Math.min(deadline - Date.now(), Math.ceil(timeoutMs / 2));
     try {
-      return await attempt(budget, (signal) => backend.complete({ ...request, signal }));
+      return await attempt(budget, (signal) => backend.complete({ ...request, signal }), request.signal, backend.closedSignal);
     } catch (error51) {
       if (recovery || request.signal.aborted || isTranslationCanceled(error51)) throw error51;
     }
   }
-  return attempt(deadline - Date.now(), (signal) => request.client.complete(request.messages, { signal, deadline }));
+  return attempt(deadline - Date.now(), (signal) => request.client.complete(request.messages, { signal, deadline }), httpSignal);
 }
 
 // server/prompt-text.ts
@@ -49647,9 +49721,11 @@ function createTranslator(deps) {
       const prefixes = oldBackupPrefixes(endpoint);
       for (const base of values.endpoints) {
         if (base === endpoint || base.protocol === "google-nmt") continue;
-        const baseKey = serviceKey(key, base);
-        for (const prefix of prefixes) {
-          old = cache.get(prefix + baseKey);
+        for (const baseKey of legacyServiceKeys(key, base)) {
+          for (const prefix of prefixes) {
+            old = cache.get(prefix + baseKey);
+            if (old !== void 0) break;
+          }
           if (old !== void 0) break;
         }
         if (old !== void 0) break;
@@ -49687,7 +49763,7 @@ function createTranslator(deps) {
     if (sameLanguage(pair.source, pair.target) || direction === "user-to-agent" && isUntranslatableForPair(text, pair)) {
       return { trivial: text };
     }
-    if (!values.endpoints.length) throw new Error("No translation service configured");
+    if (!values.endpoints.length) throw new Error("No translation service configured for this agent. Put a compatible service first in Translate settings.");
     if (text.length > TRANSLATION_TEXT_LIMIT) {
       throw new Error(
         `Refusing to translate ${text.length} characters (limit ${TRANSLATION_TEXT_LIMIT})`
@@ -49775,7 +49851,7 @@ ${snapshot.memory}` : systemPrompt;
       originalPrefix: claudePrefix(contextKey),
       readCache: () => lookupTranslation(key, values),
       inflightKey: JSON.stringify([key, route]),
-      totalTimeoutMs: values.translationTimeoutMs * (route.length > 1 ? 2 : 1),
+      totalTimeoutMs: routeTimeoutMs(values.translationTimeoutMs, route.length),
       client,
       prefixMessages: messages,
       systemPrompt,
@@ -49873,9 +49949,13 @@ ${snapshot.memory}` : prepared.systemPrompt;
       return translated;
     };
   }
+  const nodeSignal = AbortSignal;
   function completeProducer(prepared, source, direction, route) {
     const { priority, promptBackend, recoveryDeadline } = route;
     return async ({ signal }) => {
+      const signals = [signal];
+      if (promptBackend && route.ownerSignal) signals.push(route.ownerSignal);
+      if (promptBackend?.closedSignal) signals.push(promptBackend.closedSignal);
       const done = step4.start("endpoint.complete", `chars=${prepared.requestContent.length}`);
       const translated = await runInTranslationSession(
         prepared,
@@ -49893,7 +49973,8 @@ ${snapshot.memory}` : prepared.systemPrompt;
                 request,
                 prepared.timeoutMs,
                 recoveryDeadline ?? Date.now() + prepared.totalTimeoutMs,
-                recoveryDeadline !== void 0
+                recoveryDeadline !== void 0,
+                signal
               );
             }
             const backend = await backendFor(prepared.recordContext?.scopeKey);
@@ -49908,9 +49989,13 @@ ${snapshot.memory}` : prepared.systemPrompt;
           { signal: sessionSignal, priority }
         ),
         // A display waiter can keep shared HTTP alive, but cannot own Claude quota.
-        // SDK global types omit Node's AbortSignal.any.
-        promptBackend && route.ownerSignal ? AbortSignal.any([signal, route.ownerSignal]) : signal
-      ).finally(done);
+        signals.length > 1 ? nodeSignal.any(signals) : signal
+      ).catch((error51) => {
+        if (promptBackend && (route.ownerSignal?.aborted || promptBackend.closedSignal?.aborted) && isTranslationCanceled(error51)) {
+          throw Object.assign(new LlmRequestCanceledError(), { hiddenOwnerCanceled: true });
+        }
+        throw error51;
+      }).finally(done);
       commitTranslation(prepared, source, translated, direction);
       return translated;
     };
@@ -49927,28 +50012,17 @@ ${snapshot.memory}` : prepared.systemPrompt;
     return text;
   }
   async function joinBounded(joined, timeoutMs, outer) {
-    const controller = new AbortController();
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
-    const onOuterAbort = () => controller.abort();
-    if (outer?.aborted) controller.abort();
-    outer?.addEventListener("abort", onOuterAbort, { once: true });
+    const timeout = nodeSignal.timeout(timeoutMs);
     try {
-      return await joined(controller.signal);
+      return await joined(outer ? nodeSignal.any([outer, timeout]) : timeout, timeout);
     } catch (error51) {
-      if (timedOut) {
+      if (timeout.aborted) {
         throw new Error(
           `Translation endpoint request failed after ${timeoutMs}ms (waiting for a running translation of the same text)`,
           { cause: error51 }
         );
       }
       throw error51;
-    } finally {
-      clearTimeout(timer);
-      outer?.removeEventListener("abort", onOuterAbort);
     }
   }
   async function runPackUpstream(packPrepared, packTexts, direction, signal, priority) {
@@ -50111,7 +50185,7 @@ ${snapshot.memory}` : prepared.systemPrompt;
         const deadline = Date.now() + prepared.totalTimeoutMs;
         const canRecover = direction === "user-to-agent" && options?.priority;
         const joined = await joinBounded(
-          (signal) => inflight.join(prepared.inflightKey, {
+          (signal, timeout) => inflight.join(prepared.inflightKey, {
             signal,
             // A connection loss allows one shared unary pass. A spent route
             // can only be rescued by the submitting session's hidden backend.
@@ -50121,13 +50195,17 @@ ${snapshot.memory}` : prepared.systemPrompt;
               return completeProducer(prepared, text, direction, {
                 priority: true,
                 promptBackend: hidden,
-                recoveryDeadline: deadline
-              })({ signal: hidden ? signal : sharedSignal });
+                recoveryDeadline: deadline,
+                ownerSignal: options?.signal
+              })({ signal: hidden ? signal : nodeSignal.any([sharedSignal, timeout]) });
             } : void 0
           }),
           prepared.totalTimeoutMs,
           options?.signal
-        );
+        ).catch((error51) => {
+          if (promptBackend && !promptBackend.closedSignal?.aborted && !options?.signal?.aborted && error51?.hiddenOwnerCanceled === true) return void 0;
+          throw error51;
+        });
         if (joined !== void 0) return rememberJoined(prepared, text, joined);
       }
       const produce = completeProducer(prepared, text, direction, {
@@ -50330,14 +50408,18 @@ function promptKey(values, text, scopeKey, direction = "user-to-agent") {
   const pair = resolveLanguagePair(values, direction);
   return cacheKey({ text, direction, pair, systemPrompt: resolveTranslationSystemPrompt(values, pair), scopeKey });
 }
+function legacyServiceKeys(key, endpoint) {
+  const normalized = serviceKey(key, endpoint);
+  return endpoint.baseUrl.endsWith("/") ? [serviceKey(key, endpoint, true), normalized] : [normalized];
+}
 function oldBackupPrefixes(e) {
   const urls = /* @__PURE__ */ new Set([requestBaseUrl(e.baseUrl), e.baseUrl]);
   return Array.from(urls, (url2) => "claude:backup:" + digest(JSON.stringify([url2, e.model, e.protocol])) + ":");
 }
 function restoreV1Display(cache, endpoints, key, namespace, stored) {
   for (const endpoint of endpoints) {
-    const old = PROMPT_DISPLAY_KEY_PREFIX + serviceKey(key, endpoint);
-    const routed = cache.get("routed:" + old);
+    const keys = legacyServiceKeys(key, endpoint).map((k2) => PROMPT_DISPLAY_KEY_PREFIX + k2);
+    const routed = keys.map((k2) => cache.get("routed:" + k2)).find((value) => value !== void 0);
     let display;
     let providers = [serviceId(endpoint)];
     if (routed !== void 0) {
@@ -50356,7 +50438,7 @@ function restoreV1Display(cache, endpoints, key, namespace, stored) {
         continue;
       }
     } else {
-      display = cache.get(namespace + old) ?? cache.get(old);
+      display = keys.map((k2) => cache.get(namespace + k2) ?? cache.get(k2)).find((value) => value !== void 0);
       if (display === void 0) continue;
     }
     cache.set(stored, JSON.stringify({ providers, display }));
@@ -53226,6 +53308,7 @@ var import_node_path8 = __toESM(require("node:path"));
 var import_promises18 = require("node:fs/promises");
 var launchKeys = /* @__PURE__ */ new Set([
   "HOME",
+  "USER",
   "USERPROFILE",
   "PATH",
   "Path",
@@ -53244,10 +53327,12 @@ var launchKeys = /* @__PURE__ */ new Set([
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
   "CLAUDE_CONFIG_DIR",
+  "CLAUDE_SECURESTORAGE_CONFIG_DIR",
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "ANTHROPIC_BASE_URL",
   "ANTHROPIC_MODEL",
+  "ANTHROPIC_DEFAULT_FABLE_MODEL",
   "ANTHROPIC_DEFAULT_HAIKU_MODEL",
   "ANTHROPIC_DEFAULT_OPUS_MODEL",
   "ANTHROPIC_DEFAULT_SONNET_MODEL",
@@ -53272,16 +53357,18 @@ async function resolveHiddenOptions(cwd, sessionEnv, settings, extraArgs, model,
     cwd,
     settingSources: custom2 ? ["project", "local"] : ["user", "project", "local"]
   }), 2e3, "Claude account resolution timed out");
+  if (resolved.sources.some(({ source, settings: settings2 }) => source === "managed" && (settings2.disableAllHooks === false || settings2.hooks && settings2.disableAllHooks !== true || settings2.policyHelper || settings2.policyHelpers))) throw unsupported();
   if (resolved.sources.some(
     ({ source, settings: settings2 }) => (source === "project" || source === "local") && (settings2.env || settings2.apiKeyHelper || settings2.model)
   )) throw unsupported();
   const effective = { ...resolved.effective, ...settings };
-  if (effective.apiKeyHelper || effective.proxyAuthHelper || effective.awsCredentialExport || effective.awsAuthRefresh || effective.gcpAuthRefresh || effective.policyHelper) throw unsupported();
+  if (effective.apiKeyHelper || effective.proxyAuthHelper || effective.awsCredentialExport || effective.awsAuthRefresh || effective.gcpAuthRefresh || effective.policyHelper || effective.policyHelpers) throw unsupported();
   const inline = { ...resolved.effective.env, ...settings.env };
   function select(input) {
     const selected = {};
     for (const [key, value] of Object.entries(input)) {
       if (value === void 0) continue;
+      if (key === "CLAUDE_CODE_HOST_CREDS_FILE" || key === "CLAUDE_CODE_HOST_AUTH_ENV_VAR") throw unsupported();
       if (launchKeys.has(key)) selected[key] = value;
       else if (/^(CLAUDE_CODE_USE_|ANTHROPIC_.*(BASE_URL|AUTH|TOKEN$|API_KEY)|CLAUDE_CODE_OAUTH_)/.test(key)) {
         throw unsupported();
@@ -53856,13 +53943,14 @@ async function openSession(input, context, capabilities, signal) {
       queryFactory: context.queryFactory,
       optionsFactory: () => {
         const { settings: settings2, spread: spread2 } = resolveProviderOptions(session.config);
+        const pending = session.active?.launchExecutable;
         return resolveHiddenOptions(
           session.config.cwd,
           session.config.env,
           settings2,
           spread2.extraArgs,
           session.desiredModel,
-          executable
+          pending === void 0 ? session.queryExecutable : pending
         );
       }
     }),
@@ -53875,6 +53963,7 @@ async function openSession(input, context, capabilities, signal) {
     messages: new ClaudeMessageStream(),
     toolStream: new ClaudeToolStream(),
     query: null,
+    queryExecutable: null,
     abort: new AbortController(),
     pump: null,
     claudeSessionId: storedSessionId,
@@ -54627,6 +54716,10 @@ async function loadTranslationOptions(session, context) {
   const signal = session.translationAbort.signal;
   const values = await context.loadValues();
   if (signal.aborted) throw new LlmRequestCanceledError();
+  const active = session.active;
+  if (values.translatePrompts && values.translationContextEnabled && values.claudePromptTranslationOptIn && active?.kind === "prompt" && !active.sent && (!session.query || session.queryRestartNeeded)) {
+    active.launchExecutable = values.claudeExecutablePath || resolvePathClaude();
+  }
   const options = {
     contextKey: session.contextKey,
     promptBackend: values.claudePromptTranslationOptIn === true ? session.translationBackend : void 0,
@@ -54691,10 +54784,9 @@ async function prepareClaudeQuery(session, context, preparing) {
   }
   if (session.closed) throw new Error("Claude session is closed");
   session.subagents?.resetProcessTasks();
-  const values = await context.loadValues();
+  const executable = preparing?.launchExecutable !== void 0 ? preparing.launchExecutable : (await context.loadValues()).claudeExecutablePath || resolvePathClaude();
   if (session.closed || preparing && session.active !== preparing) throw new Error("Claude prompt was canceled during startup");
   if (session.query !== null) return;
-  const executable = values.claudeExecutablePath.length > 0 ? values.claudeExecutablePath : resolvePathClaude();
   const permissionMode = session.desiredMode ?? "default";
   assertClaudeMode(permissionMode, { ...process.env, ...session.config.env });
   const providerOptions = resolveProviderOptions(session.config);
@@ -54782,6 +54874,7 @@ async function prepareClaudeQuery(session, context, preparing) {
   session.commandsPublished = false;
   const query = context.queryFactory({ prompt: session.sink.iterable, options });
   session.query = query;
+  session.queryExecutable = executable;
   session.pump = pumpQuery(session, query, context);
   session.refreshModelCapabilitiesAt = 0;
   await refreshClaudeModelCapabilities(session, query, context);

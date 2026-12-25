@@ -63,9 +63,11 @@ and **Session translation context** enabled, turn on **Use Claude to translate C
 and answers to questions. A query can use your Claude quota. If Paseo
 already started translating the same prompt for display, the plugin shares
 that request instead of starting a second one. Tools, MCP, skills and
-hooks are disabled. If account settings cannot be isolated or the query fails,
-translation uses HTTP. Claude gets at most half the configured timeout within
-the overall budget. System prompts and reply display still use HTTP.
+hooks are disabled. The hidden query uses the same Claude executable as
+the main session. If managed hooks, credential helpers or host authentication
+prevent isolation, the plugin uses HTTP instead. Stopping the prompt cancels
+its Claude query. A shared HTTP fallback can finish for an open display.
+Claude gets at most half the configured timeout within the overall budget. System prompts and reply display still use HTTP.
 
 Slash-command frames keep their command word verbatim; only the free-text
 remainder is translated. Non-text content blocks (images) pass through
@@ -114,8 +116,9 @@ translates the turn's final reply rows verbatim, under the same session scope an
 cache key the app's reply renderer uses, so opening the conversation afterwards
 reuses that translation (or joins the still-running request) instead of
 translating again. The hidden preview is emitted, and the turn ended, as soon as
-about 220 characters of translation exist, or after one **Translation timeout**
-(a partial result is clipped with `...`). The row in progress keeps translating
+about 220 characters of translation exist or the request budget expires.
+With eligible backups, this budget is twice **Translation timeout**.
+Partial results are clipped with `...`. The row in progress keeps translating
 into the cache; later rows are left to the app. Rows the app does not render
 through the translated view (host-rendered content, or longer than the display
 limit), and every row while **Translate replies** is off, use a plain-text

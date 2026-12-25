@@ -14,6 +14,7 @@ export function createTranslationScope() {
     close(id: string) {
       pending.delete(id);
       live.delete(id);
+      history.delete(id);
     },
     providerFor: (id?: string) => id ? live.get(id) ?? history.get(id) : undefined,
     async resolve(id: string | undefined, context: PluginHandlerContext) {

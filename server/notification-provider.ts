@@ -10,6 +10,7 @@ import {
   isProviderImageMarkdown,
   resolveTranslationContextKey,
   sameLanguage,
+  visibleEndpoints,
   type TranslateSettingsValues,
 } from "../shared/translate";
 import { requiresHostRenderer } from "../shared/host-rendered-message";
@@ -19,6 +20,7 @@ import {
   notificationFallback,
 } from "../shared/notification-preview";
 import { createTranslator, type TranslatorDeps } from "./translate";
+import { routeTimeoutMs } from "./translation-fallback";
 import { createStepTracer } from "./memory-probe";
 import { inlineText, parseMarkdownBlocks, type BlockNode } from "../shared/markdown-parse";
 
@@ -155,8 +157,8 @@ export function withNotificationTranslation(
        * — the reply renderer's own cache key — so opening the conversation
        * afterwards is a cache hit (or joins the still-running request)
        * rather than a second translation. The wait ends as soon as enough
-       * translated text exists for the preview, or after one endpoint
-       * timeout; the current row keeps translating into the cache, while
+       * translated text exists for the preview, or after one route budget.
+       * The current row keeps translating into the cache, while
        * later rows are left to the app (they may never be read). With reply
        * translation off the app never reads those entries, so every row
        * uses the bounded plain-text excerpt instead.
@@ -187,7 +189,9 @@ export function withNotificationTranslation(
           };
           // A partial translation is still a faithful preview (it is clipped
           // anyway); only an empty one falls back to the generic message.
-          const timer = setTimeout(() => finish(plainSoFar(partial), false), values.translationTimeoutMs);
+          const endpoints = visibleEndpoints(values, deps.providerFor?.(session.contextKey));
+          const budget = routeTimeoutMs(values.translationTimeoutMs, endpoints.length);
+          const timer = setTimeout(() => finish(plainSoFar(partial), false), budget);
           const onAbort = () => finish("", false);
           signal.addEventListener("abort", onAbort, { once: true });
           void (async () => {

@@ -39,14 +39,15 @@ export async function completeWithHiddenBackend(
   timeoutMs: number,
   deadline = Date.now() + timeoutMs,
   recovery = false,
+  httpSignal = request.signal,
 ): Promise<string> {
-  async function attempt(ms: number, run: (signal: AbortSignal) => Promise<string>) {
-    if (request.signal.aborted || backend?.closedSignal?.aborted) throw new LlmRequestCanceledError();
+  async function attempt(ms: number, run: (signal: AbortSignal) => Promise<string>, signal: AbortSignal, closed?: AbortSignal) {
+    if (signal.aborted || closed?.aborted) throw new LlmRequestCanceledError();
     if (ms <= 0) throw new Error("Translation timed out");
     const controller = new AbortController();
     const abort = () => controller.abort();
-    request.signal.addEventListener("abort", abort, { once: true });
-    backend?.closedSignal?.addEventListener("abort", abort, { once: true });
+    signal.addEventListener("abort", abort, { once: true });
+    closed?.addEventListener("abort", abort, { once: true });
     try {
       const work = run(controller.signal);
       const canceled = new Promise<never>((_, reject) => {
@@ -55,8 +56,8 @@ export async function completeWithHiddenBackend(
       });
       return await withTimeout(Promise.race([work, canceled]), ms, "Translation timed out");
     } finally {
-      request.signal.removeEventListener("abort", abort);
-      backend?.closedSignal?.removeEventListener("abort", abort);
+      signal.removeEventListener("abort", abort);
+      closed?.removeEventListener("abort", abort);
       controller.abort();
     }
   }
@@ -65,11 +66,12 @@ export async function completeWithHiddenBackend(
     // Leave a full primary attempt and half a backup attempt under a 2x budget.
     const budget = Math.min(deadline - Date.now(), Math.ceil(timeoutMs / 2));
     try {
-      return await attempt(budget, (signal) => backend.complete({ ...request, signal }));
+      return await attempt(budget, (signal) => backend.complete({ ...request, signal }), request.signal, backend.closedSignal);
     } catch (error) {
       // A hidden recovery already followed an HTTP failure. Never loop back.
       if (recovery || request.signal.aborted || isTranslationCanceled(error)) throw error;
     }
   }
-  return attempt(deadline - Date.now(), (signal) => request.client.complete(request.messages, { signal, deadline }));
+  // Once HTTP starts, only the last waiter leaving should cancel it.
+  return attempt(deadline - Date.now(), (signal) => request.client.complete(request.messages, { signal, deadline }), httpSignal);
 }
