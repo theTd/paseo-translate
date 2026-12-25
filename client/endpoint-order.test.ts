@@ -18,6 +18,11 @@ it("keeps keys and per-service options on move and reopen, then allows Google al
   expect(saveOrder(reopened.slice(1))).toEqual([custom]);
 });
 
+it.each([a, b])("identifies malformed $protocol credentials in the draft", endpoint => {
+  const [row] = loadOrder([{ ...endpoint, apiKey: "first\nsecond" }]);
+  expect(endpointError(row)).toBe("invalidApiKey");
+});
+
 it("can configure the first row as a sole Google endpoint from a fresh install", () => {
   const [initial] = loadOrder(translateSettings.schema.parse({}).endpoints);
   expect(saveOrder([initial])).toEqual([]);

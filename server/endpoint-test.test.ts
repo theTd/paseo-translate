@@ -1,3 +1,4 @@
+import { createUpstreamGate } from "./translation-upstream";
 import { expect, it, vi } from "vitest";
 import { endpointTestRpc } from "../shared/endpoint-test";
 import { GOOGLE_NMT_URL, translationLlmModel } from "../shared/translate";
@@ -142,4 +143,25 @@ it("aborts unfinished calls on plugin unload", async () => {
 it("classifies an embedded provider failure even with HTTP 200", async () => {
   const result = await testEndpoint(input, async () => Response.json({ error: { status: "UNAVAILABLE" } }));
   expect(result).toEqual({ error: "service" });
+});
+
+it("shares the translation gate and cancels queued probes without sending them", async () => {
+  const gate = createUpstreamGate({ maxConcurrent: 1, maxQueued: 1 });
+  let release!: () => void;
+  const active = gate.run(() => new Promise<void>(resolve => { release = resolve; }));
+  const send = vi.fn<typeof fetch>(async () => Response.json({ choices: [{ message: { content: "OK" } }] }));
+  const probes = createEndpointTests(async () => [], send, gate);
+  const queued = probes.start(input);
+  try {
+    expect(gate.stats().queued).toBe(1);
+    expect(await probes.start({ ...input, id: "overflow" })).toEqual({ error: "service" });
+    probes.stop(input.id);
+    expect(await queued).toEqual({ error: "stopped" });
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    release();
+    await active;
+  }
+  expect(await probes.start(input)).toHaveProperty("ms");
+  expect(send).toHaveBeenCalledOnce();
 });

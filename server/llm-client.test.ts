@@ -858,7 +858,7 @@ describe("stream diagnostics", () => {
     setDiagnosticSink((line) => lines.push(line));
     try {
       const client = createLlmClient(config, {
-        fetchFn: capturingFetch([], () => sseResponse([`${sseData("ok")}data: [DONE]\n\n`])),
+        fetchFn: capturingFetch([], () => sseResponse([sseData("ok"), "data: [DONE]\n\n"])),
       });
       await expect(client.stream(messages, () => undefined)).resolves.toBe("ok");
       for (const stage of ["sse.read", "sse.decode", "sse.fold", "sse.delta", "sse.yield"]) {
@@ -893,6 +893,33 @@ describe("completion integrity and endpoint errors", () => {
     const client = createLlmClient(config, { fetchFn: capturingFetch([], () => sseResponse([partial])) });
     await expect(client.stream([], vi.fn())).rejects.toBeInstanceOf(EndpointUnavailable);
   });
+
+  it("accepts Together's eos finish reason for unary Chat Completions", async () => {
+    const client = createLlmClient({ ...config, protocol: "chat-completions" }, {
+      fetchFn: capturingFetch([], () => jsonResponse({ choices: [{ message: { content: "done" }, finish_reason: "eos" }] })),
+    });
+    await expect(client.complete([])).resolves.toBe("done");
+  });
+
+  it.each(["[DONE]", '{"choices":[{"finish_reason":"eos"}]}', '{"choices":[{"finish_reason":"stop"}]}'])(
+    "finishes and cancels the open HTTP body after %s", async terminal => {
+      const cancel = vi.fn();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(sseData("done") + `data: ${terminal}\n\n`));
+        },
+        pull() { throw new Error("connection reset after completion"); },
+        cancel,
+      }, { highWaterMark: 0 });
+      const client = createLlmClient({ ...config, protocol: "chat-completions" }, {
+        fetchFn: capturingFetch([], () => new Response(body as unknown as ConstructorParameters<typeof Response>[0], {
+          headers: { "content-type": "text/event-stream" },
+        })),
+      });
+      await expect(client.stream([], vi.fn())).resolves.toBe("done");
+      expect(cancel).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each(["length", "content_filter", "tool_calls"])("rejects Chat finish_reason %s", async reason => {
     const client = createLlmClient({ ...config, protocol: "chat-completions" }, {

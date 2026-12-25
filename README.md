@@ -62,10 +62,12 @@ and **Session translation context** enabled, turn on **Use Claude to translate C
 (`claudePromptTranslationOptIn`) to try an isolated query for uncached prompts
 and answers to questions. A query can use your Claude quota. If Paseo
 already started translating the same prompt for display, the plugin shares
-that request instead of starting a second one. Tools, MCP, skills and
-hooks are disabled. The hidden query uses the same Claude executable as
-the main session. If managed hooks, credential helpers or host authentication
-prevent isolation, the plugin uses HTTP instead. Stopping the prompt cancels
+that request instead of starting a second one. The hidden query uses the same Claude executable,
+disables tools, MCP and skills, and requests that hooks be disabled. Detected
+managed hooks, credential helpers, cached remote policy or a forced policy
+refresh cause HTTP fallback. **Keep this option off on managed accounts.**
+The SDK cannot verify new server policies before the CLI loads them.
+Stopping the prompt cancels
 its Claude query. A shared HTTP fallback can finish for an open display.
 Claude gets at most half the configured timeout within the overall budget. System prompts and reply display still use HTTP.
 

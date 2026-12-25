@@ -228,8 +228,8 @@ export default function contribute(server: PluginServerContext) {
   // path could not share a transcript with the client display path (which
   // scopes by agent id) and memories would orphan on every restart.
   const offSessionOpen = server.before("agent.session_open", ({ request }) => {
-    if (!isTranslateProvider(request.provider)) return;
     scope.record(request.agentId, request.provider);
+    if (!isTranslateProvider(request.provider)) return;
     return { ...request, env: { ...request.env, [TRANSLATE_AGENT_ID_ENV]: request.agentId } };
   });
   // The registration identifies direct calls even for titles and ACP's inner
@@ -259,7 +259,7 @@ export default function contribute(server: PluginServerContext) {
   const tests = createEndpointTests(async () => {
     const saved = await settingsReader.read();
     return saved.status === "ready" ? saved.values.endpoints.map(e => e.baseUrl) : [];
-  });
+  }, fetch, upstream);
   handleTraced(server, step, endpointTestRpc, tests.start);
   handleTraced(server, step, cancelTestRpc, ({ id }) => tests.stop(id));
   handleTraced(server, step, translateProvidersRpc, createProvidersHandler());

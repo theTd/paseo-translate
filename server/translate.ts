@@ -415,6 +415,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     source: { endpoint?: TranslationEndpoint };
     originalPrefix: string;
     readCache: () => string | undefined;
+    canUseHidden: () => Promise<boolean>;
     totalTimeoutMs: number;
     client: LlmClient;
     prefixMessages: ChatMessage[];
@@ -533,21 +534,22 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     const promptCacheKey = !lookup.primaryVisible || scopeKey === undefined ? undefined : resolveSessionPromptCacheKey(scopeKey);
     if (scopeKey !== undefined) await backendFor(scopeKey);
     const source: PreparedMiss["source"] = {};
+    const currentSettings = async () => {
+      const current = scopedSettings(await deps.loadConfig(), contextKey);
+      const updatedPair = resolveLanguagePair(current, direction);
+      if (deps.scopeGeneration?.(contextKey) !== generation || updatedPair.source !== pair.source || updatedPair.target !== pair.target ||
+          (scopeKey && !current.translationContextEnabled) ||
+          resolveTranslationSystemPrompt(current, pair) !== systemPrompt ||
+          (displayTranslationDirectionEnabled(values, direction) && !displayTranslationDirectionEnabled(current, direction))) {
+        return undefined;
+      }
+      return current;
+    };
     const client = createTranslationClient(values.endpoints, {
       timeoutMs: values.translationTimeoutMs,
       promptCacheKey,
       fetchFn: deps.fetchFn,
-      currentSettings: async () => {
-        const current = scopedSettings(await deps.loadConfig(), contextKey);
-        const updatedPair = resolveLanguagePair(current, direction);
-        if (deps.scopeGeneration?.(contextKey) !== generation || updatedPair.source !== pair.source || updatedPair.target !== pair.target ||
-            (scopeKey && !current.translationContextEnabled) ||
-            resolveTranslationSystemPrompt(current, pair) !== systemPrompt ||
-            (displayTranslationDirectionEnabled(values, direction) && !displayTranslationDirectionEnabled(current, direction))) {
-          return undefined;
-        }
-        return current;
-      },
+      currentSettings,
       source: { texts: [text], pair },
       onSuccess: endpoint => { source.endpoint = endpoint; },
     });
@@ -567,12 +569,18 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     const userContent = wrapTranslationInput(text);
     // Concurrent jobs must agree on destinations and credentials. Never put
     // these in-memory fingerprints in completed translations or history.
-    const route = values.endpoints.map(e => digest(JSON.stringify([serviceId(e), e.apiKey, e.fastMode ?? false])));
+    const fingerprint = (e: TranslationEndpoint) => digest(JSON.stringify([serviceId(e), e.apiKey, e.fastMode ?? false]));
+    const route = values.endpoints.map(fingerprint);
     return {
       key,
       source,
       originalPrefix: claudePrefix(contextKey),
       readCache: () => lookupTranslation(key, values),
+      canUseHidden: async () => {
+        const current = await currentSettings();
+        return values.claudePromptTranslationOptIn === true && current?.claudePromptTranslationOptIn === true &&
+          current.translatePrompts && current.endpoints.some(endpoint => route.includes(fingerprint(endpoint)));
+      },
       inflightKey: JSON.stringify([key, route, !!values.claudePromptTranslationOptIn, generation]),
       totalTimeoutMs: routeTimeoutMs(values.translationTimeoutMs, route.length),
       client,
@@ -736,6 +744,10 @@ export function createTranslator(deps: TranslatorDeps): Translator {
               signal: sessionSignal,
             };
             if (promptBackend || recoveryDeadline !== undefined) {
+              // The owning prompt may have waited on both the display and the upstream queue.
+              if (promptBackend && !(await prepared.canUseHidden())) {
+                throw new Error(TRANSLATION_ROUTE_FAILED + " (settings changed)");
+              }
               return completeWithHiddenBackend(
                 promptBackend, request, prepared.timeoutMs,
                 recoveryDeadline ?? Date.now() + prepared.totalTimeoutMs,
@@ -869,6 +881,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
           translationSource: {
             texts: packTexts, pair,
             batch: {
+              nonce,
               messages: i => requestMessagesAtExecution(packPrepared[i]),
               accept(rows, producers) {
                 positional = rows;

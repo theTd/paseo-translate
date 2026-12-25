@@ -8,6 +8,7 @@ import { createTranslateStreamManager, createTranslator, type TranslatorDeps } f
 import { createMemoryTranslationCacheStore } from "./translation-cache-store";
 import { createTranslationInflightRegistry } from "./translation-inflight";
 import { createTranslationContextManager } from "./translation-context";
+import { createUpstreamGate } from "./translation-upstream";
 import { createTranslationSessionManager } from "./translation-session";
 import type { TranslationBackend } from "./translation-backend";
 
@@ -145,7 +146,8 @@ describe("one endpoint request per text across paths", () => {
       await gate.promise;
       return new Response(JSON.stringify({ choices: [{ message: { content: "From HTTP" } }] }), { status });
     });
-    const deps = sharedDeps(fetchFn);
+    const deps = sharedDeps(fetchFn, settingsValues({ claudePromptTranslationOptIn: true }));
+    deps.providerFor = () => "translate-claude";
     deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
     deps.sessionManager = createTranslationSessionManager({ idleSessionMs: 0 });
     const join = vi.spyOn(deps.inflight!, "join");
@@ -169,9 +171,35 @@ describe("one endpoint request per text across paths", () => {
     } finally { gate.resolve(); manager.dispose(); deps.sessionManager.close(); }
   });
 
+  it.each(["context", "opt-in"])("rechecks %s before starting a queued hidden prompt", async mode => {
+    const values = settingsValues({ translationContextEnabled: true, claudePromptTranslationOptIn: true });
+    const fetchFn = vi.fn(async () => new Response("Unexpected"));
+    const deps = sharedDeps(fetchFn, values);
+    deps.providerFor = () => "translate-claude";
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const upstream = deps.upstream = createUpstreamGate({ maxConcurrent: 1, priorityHeadroom: 0 });
+    const gate = deferred();
+    const blocker = upstream.run(() => gate.promise);
+    const hidden = vi.fn(async () => "Unexpected");
+    const result = createTranslator(deps).translate("Bitte prüfen", "user-to-agent", {
+      contextKey: "agent", priority: true,
+      promptBackend: { kind: "claude", complete: hidden, stream: hidden, close: async () => {} },
+    });
+    try {
+      await until(() => upstream.stats().priorityQueued === 1);
+      if (mode === "context") values.translationContextEnabled = false;
+      else values.claudePromptTranslationOptIn = false;
+      gate.resolve();
+      await expect(result).rejects.toThrow("settings changed");
+      expect(hidden).not.toHaveBeenCalled();
+      expect(fetchFn).not.toHaveBeenCalled();
+    } finally { gate.resolve(); await blocker; deps.context.dispose(); }
+  });
+
   it("stops the owner's hidden prompt even after display joins, without HTTP fallback", async () => {
     const fetchFn = vi.fn(async () => new Response("Unexpected"));
-    const deps = sharedDeps(fetchFn);
+    const deps = sharedDeps(fetchFn, settingsValues({ claudePromptTranslationOptIn: true }));
+    deps.providerFor = () => "translate-claude";
     deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
     const join = vi.spyOn(deps.inflight!, "join");
     const tr = createTranslator(deps);
@@ -203,7 +231,8 @@ describe("one endpoint request per text across paths", () => {
   it.each(["stop", "close"])("keeps a joined display's HTTP fallback alive on owner %s", async mode => {
     const calls: HeldCall[] = [];
     const gate = deferred();
-    const deps = sharedDeps(heldFetch(calls, gate.promise, () => "HTTP answer"));
+    const deps = sharedDeps(heldFetch(calls, gate.promise, () => "HTTP answer"), settingsValues({ claudePromptTranslationOptIn: true }));
+    deps.providerFor = () => "translate-claude";
     deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
     deps.sessionManager = createTranslationSessionManager({ idleSessionMs: 0 });
     const tr = createTranslator(deps);
@@ -234,7 +263,8 @@ describe("one endpoint request per text across paths", () => {
 
   it.each(["close", "sdk"])("retries a reopened prompt only after owner cancellation (%s)", async mode => {
     const fetchFn = vi.fn(async () => new Response("Unexpected"));
-    const deps = sharedDeps(fetchFn);
+    const deps = sharedDeps(fetchFn, settingsValues({ claudePromptTranslationOptIn: true }));
+    deps.providerFor = () => "translate-claude";
     deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
     const tr = createTranslator(deps);
     const lifetime = new AbortController();
@@ -617,13 +647,43 @@ describe("display and prompt recovery lifetimes", () => {
     } finally { manager.dispose(); deps.context.dispose(); }
   });
 
+  it.each(["backup", "context", "opt-in", "generation", "route"])("blocks a hidden rescue after revoking %s", async mode => {
+    const gate = deferred();
+    let generation = 1;
+    const values = settingsValues({
+      endpoints: mode === "backup" || mode === "context" ? [firstEndpoint, backup] : [firstEndpoint],
+      translationContextEnabled: true, claudePromptTranslationOptIn: true,
+    });
+    const fetchFn = vi.fn(async () => { await gate.promise; return new Response("", { status: 429 }); });
+    const deps = sharedDeps(fetchFn, values);
+    deps.providerFor = () => "translate-claude";
+    deps.scopeGeneration = () => generation;
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const hidden = vi.fn(async () => "Unexpected");
+    const { manager, prompt } = await joinDisplay(deps, { kind: "claude", complete: hidden, stream: hidden, close: async () => {} });
+    try {
+      await until(() => fetchFn.mock.calls.length === 1);
+      if (mode === "backup") values.endpoints = [firstEndpoint];
+      if (mode === "route") values.endpoints = [backup];
+      if (mode === "context") values.translationContextEnabled = false;
+      if (mode === "opt-in") values.claudePromptTranslationOptIn = false;
+      if (mode === "generation") generation++;
+      gate.resolve();
+      await expect(prompt).rejects.toThrow("settings changed");
+      expect(hidden).not.toHaveBeenCalled();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    } finally { gate.resolve(); manager.dispose(); deps.context.dispose(); }
+  });
+
   it.each(["disabled", "success", "failure", "stop", "close"])("recovers an exhausted route only via opt-in hidden Claude (%s)", async mode => {
     const gate = deferred();
     const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () => {
       await gate.promise;
       return new Response("", { status: 429 });
     });
-    const deps = sharedDeps(fetchFn, settingsValues({ endpoints: [firstEndpoint, backup], translationContextEnabled: true }));
+    const deps = sharedDeps(fetchFn, settingsValues({
+      endpoints: [firstEndpoint, backup], translationContextEnabled: true, claudePromptTranslationOptIn: mode !== "disabled",
+    }));
     deps.providerFor = () => "translate-claude";
     deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
     const lifetime = new AbortController();

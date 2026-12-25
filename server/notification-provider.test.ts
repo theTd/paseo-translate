@@ -674,6 +674,34 @@ describe("notification provider", () => {
     await h.connection.close();
   });
 
+  it("keeps opted-in notifications generic if a same-language settings read later fails", async () => {
+    const h = await harness({ language: "en" });
+    await h.open();
+    h.turn("started", "initial");
+    h.text("Visible");
+    h.turn("completed", "initial");
+    await h.flush();
+    expect(h.previews()).toHaveLength(0);
+    h.failConfig();
+    h.turn("started");
+    h.receive({
+      type: "session.permission", sessionId: "s",
+      request: {
+        id: "p", name: "shell", kind: "tool", title: "Private", description: "Details", input: {},
+        actions: [{ id: "yes", label: "Allow", behavior: "allow" }],
+      },
+    });
+    h.text("Private response");
+    h.turn("completed");
+    await h.flush();
+    expect(h.events.find(event => event.type === "session.permission")).toMatchObject({
+      request: { title: notificationFallback("en", "permission"), description: "" },
+    });
+    expect(completionBody(h.events)).toBe(notificationFallback("en", "finished"));
+    expect(h.requests).toHaveLength(0);
+    await h.connection.close();
+  });
+
   it("lets another session finish while one translation is blocked", async () => {
     const blocked = deferred<string>();
     const entered = deferred<void>();

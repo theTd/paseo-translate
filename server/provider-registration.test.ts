@@ -29,7 +29,7 @@ it("routes each registered agent and its previews without relying on host IDs fo
   });
   const host = {
     registerSettings: () => ({ read: async () => ({ status: "ready", values }), subscribe: () => () => {} }),
-    registerProvider: vi.fn(), before: () => () => {}, on: () => () => {}, handle: vi.fn(),
+    registerProvider: vi.fn(), before: vi.fn((_name: string, _handler: (input: unknown) => unknown) => () => {}), on: () => () => {}, handle: vi.fn(),
   };
   const dispose = contribute(host as unknown as PluginServerContext);
   try {
@@ -48,5 +48,21 @@ it("routes each registered agent and its previews without relying on host IDs fo
       const route = ["https://other.example/chat/completions", "https://base.example/responses"];
       expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([...route, ...route]);
     }
-  } finally { dispose(); }
+    // A native session can replace a translated one without an intervening close.
+    const open = host.before.mock.calls.find(([name]) => name === "agent.session_open")![1];
+    const translate = host.handle.mock.calls.find(([contract]) => contract.name === "translate.text")![1];
+    open({ request: { agentId: "switched", provider: "translate-codex" } });
+    const fetchFn = vi.fn<typeof fetch>(async () => {
+      open({ request: { agentId: "switched", provider: "codex" } });
+      return new Response("", { status: 429 });
+    });
+    vi.stubGlobal("fetch", fetchFn);
+    const display = (text: string) => translate({ text, sessionKey: "switched", direction: "agent-to-user" }, {});
+    await expect(display("Pending")).rejects.toThrow("settings changed");
+    await expect(display("Native")).rejects.toThrow();
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual(Array(2).fill("https://other.example/chat/completions"));
+  } finally {
+    vi.unstubAllGlobals();
+    dispose();
+  }
 });

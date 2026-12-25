@@ -32,13 +32,13 @@ it.each([402, 408, 429, 500, 503, 504, 400])("routes HTTP %i once with independe
   expect(JSON.parse(String(init?.body))).toEqual({ messages, model: backup.model, stream: false });
 });
 
-it.each([400, 401, 403, 404, 413])("does not forward a permanent HTTP %i error", async status => {
+it.each([400, 401, 403, 404, 405, 413, 422])("does not forward a permanent HTTP %i error", async status => {
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(new Response("", { status }));
   await expect(createTranslationClient([primary, backup], { timeoutMs: 3000, fetchFn }).complete(messages)).rejects.toThrow("HTTP");
   expect(fetchFn).toHaveBeenCalledTimes(1);
 });
 
-it.each([400, 401, 403, 404])("treats a final HTTP %i as exhaustion only after a failed first service", async status => {
+it.each([400, 401, 403, 404, 405, 422])("treats a final HTTP %i as exhaustion only after a failed first service", async status => {
   const fetchFn = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(new Response("", { status: 503 }))
     .mockResolvedValueOnce(new Response("private", { status }));
@@ -445,3 +445,74 @@ it("recovers missing subset tags at the responding backup without replaying earl
   expect(await Promise.all(texts.map(text => translator.getCachedTranslation(text, "agent-to-user"))))
     .toEqual(["第一", undefined, "第三"]);
 });
+
+it.each([405, 422])("continues past a backup-only HTTP %i refusal", async status => {
+  const third = { ...backup, baseUrl: "https://third.example/v1" };
+  const fetchFn = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response("", { status: 503 }))
+    .mockResolvedValueOnce(new Response("", { status }))
+    .mockResolvedValueOnce(ok());
+  const client = createTranslationClient([primary, backup, third], { timeoutMs: 3000, fetchFn });
+  expect(await client.complete(messages)).toBe("translated");
+  expect(fetchFn.mock.calls[2][0]).toBe(third.baseUrl + "/chat/completions");
+});
+
+it("retries an untagged backup pack without timing out the primary again", async () => {
+  const settings = translateSettings.schema.parse({
+    userLanguage: "zh-CN", agentLanguage: "en", translationContextEnabled: false, endpoints: [primary, backup],
+  });
+  const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+    if (String(url).startsWith(primary.baseUrl)) return new Response("", { status: 408 });
+    const input = unwrapTranslationInput(JSON.parse(String(init?.body)).messages.at(-1).content);
+    const content = input.includes("<ti n=") ? "no tags" : "译文 " + input;
+    return Response.json({ choices: [{ message: { content } }] });
+  });
+  const translator = createTranslator({ loadConfig: async () => settings, fetchFn, providerFor: () => "translate-claude" });
+  const texts = ["first", "second"];
+  expect(await translator.translateMany(texts, "agent-to-user")).toEqual(["译文 first", "译文 second"]);
+  const url = backup.baseUrl + "/chat/completions";
+  expect(fetchFn.mock.calls.map(([u]) => u)).toEqual([primary.baseUrl + "/responses", url, url, url]);
+  settings.endpoints = [backup];
+  expect(await translator.getCachedTranslation("first", "agent-to-user")).toBe("译文 first");
+});
+
+it("does not refresh the pack deadline for untagged backup recovery", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1000);
+  try {
+    const fetchFn = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("", { status: 408 }))
+      .mockResolvedValueOnce(ok())
+      .mockImplementationOnce(async () => {
+        now.mockReturnValue(1101);
+        return ok();
+      });
+    const accept = vi.fn();
+    const client = createTranslationClient([primary, backup], { timeoutMs: 3000, fetchFn });
+    await client.complete(messages, {
+      deadline: 1100,
+      translationSource: {
+        texts: ["first", "second"], pair: { source: "en", target: "zh-CN" },
+        batch: { nonce: "test", messages: () => messages, accept },
+      },
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(accept.mock.calls[0][0][0]).toBe("translated");
+    expect(routeExhausted(accept.mock.calls[0][0][1])).toBe(true);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it.each([primary, backup, { protocol: "google-nmt" as const, model: "nmt", baseUrl: GOOGLE_NMT_URL }])(
+  "blocks a malformed saved $protocol key before sending text or advancing to another service", async service => {
+    const fetchFn = vi.fn<typeof fetch>(async () => new Response("", { status: 503 }));
+    const { endpoints } = translateSettings.schema.parse({ endpoints: [{ ...service, apiKey: "private\nkey" }, backup] });
+    const client = createTranslationClient(endpoints, {
+      timeoutMs: 3000, fetchFn, source: { texts: ["Translate this."], pair: { source: "en", target: "ja" } },
+    });
+    const error = await completeStreamFirst(client, messages).catch(error => error);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).not.toContain("private");
+    expect(classifyTranslationError(error)).toBe("fatal");
+    expect(fetchFn).not.toHaveBeenCalled();
+  });

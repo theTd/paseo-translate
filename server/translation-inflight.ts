@@ -174,6 +174,8 @@ export function createTranslationInflightRegistry(): TranslationInflightRegistry
         // Only a live submitting prompt can recover an unavailable display
         // request. Names also work across the bundled and host module copies.
         if (controller.signal.aborted || !(error instanceof Error)) throw error;
+        // Both a revoked route and a stopped Google chunk carry this reason.
+        if ("reason" in error && error.reason === "settings changed") throw error;
         const transport = isTransportFailure(error) || error.name === "TranslationStreamInterrupted";
         if (!transport && error.name !== "EndpointUnavailable" && error.name !== "TranslationRouteExhausted") throw error;
         for (const recover of entry.recoveries ?? []) {

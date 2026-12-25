@@ -628,6 +628,32 @@ describe("regional language pairs", () => {
   const canProbe = (endpoint: typeof chat, source: string, target: string) =>
     endpointTestRpc.input.safeParse({ id: "trial", endpoint, pair: { source, target }, sample: "Check this." }).success;
 
+  it("skips translation and probes for language aliases without collapsing regional variants", () => {
+    for (const [source, target] of [[" Japanese ", "ja"], ["日本語", "JA"], ["Korean", "한국어"], ["French", "fr"]]) {
+      expect(() => assertConfigured(translateSettings.schema.parse({ userLanguage: source, agentLanguage: target }))).not.toThrow();
+      expect(canProbe(chat, source, target)).toBe(false);
+    }
+    expect(canProbe(chat, "Portuguese", "pt-BR")).toBe(true);
+  });
+
+  it("keeps malformed saved keys editable but rejects draft probes", () => {
+    for (const service of [chat, nmt]) {
+      for (const apiKey of ["first\nsecond", "first\rsecond", "abc\0def", "abc密钥"]) {
+        const endpoint = { ...service, apiKey };
+        expect(translateSettings.schema.parse({ endpoints: [endpoint, chat] }).endpoints[0].apiKey).toBe(apiKey);
+        expect(canProbe(endpoint, "en", "ja")).toBe(false);
+      }
+      expect(endpointSchema.parse({ ...service, apiKey: " key\n" }).apiKey).toBe("key");
+    }
+    expect(canProbe({ ...chat, apiKey: "" }, "en", "ja")).toBe(true);
+  });
+
+  it("retains malformed keys in both migration positions for repair", () => {
+    const apiKey = "first\nsecond";
+    const v1 = { endpointBaseUrl: chat.baseUrl, endpointModel: "test", endpointApiKey: apiKey, fallbackEndpoints: [{ ...nmt, apiKey }] };
+    expect(translateSettings.schema.parse(migrateSettings(v1, 1)).endpoints.map(e => e.apiKey)).toEqual([apiKey, apiKey]);
+  });
+
   it("requires a compatible LLM for explicit English regional conversion", () => {
     const settings = translateSettings.schema.parse({ userLanguage: "en_US", agentLanguage: "en-GB", endpoints: [nmt, tllm] });
     expect(() => assertConfigured(settings)).toThrow("language pair");

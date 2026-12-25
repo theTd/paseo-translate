@@ -5,6 +5,7 @@
  * route. One attempt per call; the caller owns the failure policy.
  */
 
+import { assertValidApiKey } from "../shared/translate";
 import { createSizeWatch, createStepTracer } from "./memory-probe";
 
 export function requestBaseUrl(baseUrl: string): string {
@@ -175,6 +176,10 @@ export function httpError(status: number, body: string, stream = false): Error {
   return new Error(message);
 }
 
+function successfulFinish(reason: unknown): boolean {
+  return reason === "stop" || reason === "eos"; // Together uses eos for end of sequence.
+}
+
 /** A 200 response may itself carry a failed API request or truncated generation. */
 function validatePayload(value: unknown, event?: string): void {
   const payload = fields(Array.isArray(value) ? value[0] : value);
@@ -183,7 +188,7 @@ function validatePayload(value: unknown, event?: string): void {
   const failed = event === "error" || event === "response.error" || event === "response.failed" || event === "response.incomplete"
     || event === "response.cancelled" || event === "response.canceled" || response.error || payload.error || response.incomplete_details
     || response.status === "failed" || response.status === "incomplete" || response.status === "cancelled"
-    || (finish != null && finish !== "" && finish !== "stop");
+    || (finish != null && finish !== "" && !successfulFinish(finish));
   if (!failed) return;
   const kind = failureKind(value);
   if (kind) throw providerFailure(kind);
@@ -245,6 +250,7 @@ export function createLlmClient(
     const remaining = (request?.deadline ?? Infinity) - Date.now();
     if (remaining <= 0) throw new EndpointUnavailable("Translation deadline reached", "timeout", "transport");
     // Reject configuration errors before they can be classified as transport failures.
+    assertValidApiKey(config.apiKey);
     try {
       const base = new URL(config.baseUrl);
       if (!/^https?:\/\//i.test(config.baseUrl) || base.username || base.password) throw new Error();
@@ -590,7 +596,7 @@ async function readSseDeltas(
     if (type !== eventName && eventName) validatePayload(event, eventName);
     const delta = readStreamDelta(protocol, parsed);
     if (completed && delta) throw new InvalidCompletionError("text after stream completion");
-    if (type === "response.completed" || (Array.isArray(event.choices) && event.choices[0]?.finish_reason === "stop")) {
+    if (type === "response.completed" || (Array.isArray(event.choices) && successfulFinish(event.choices[0]?.finish_reason))) {
       completed = true;
     }
     return delta;
@@ -662,6 +668,9 @@ async function readSseDeltas(
           yielded = true;
         }
       } while (folded >= SSE_EVENT_SLICE);
+
+      // The server may keep the HTTP connection open after a terminal frame.
+      if (completed) break;
 
       // The final read goes through the same bounded fold as every other
       // chunk. Non-final reads always yield, including one-event chunks whose

@@ -35,7 +35,8 @@ sentence. Opening the panel sends nothing. Each test request may incur charges.
 tab and choose **1** under **Move to** to put it first, then **Save**.*
 
 Testing never changes priority or saves edits. Times measure one complete
-non-streaming translation from the daemon. Tests use the built-in prompt
+non-streaming translation from the daemon, excluding queue time. Tests share
+the translation concurrency limit and use the built-in prompt
 without conversation history, retries, fallback or the plugin cache. Each
 request uses the shorter of the configured timeout and 20 seconds.
 
@@ -137,8 +138,8 @@ is sensitive to one slow request.
 
 - The plugin tries services in order for quota, billing, connection, timeout
   and server failures. Cancellation stops the chain. Ordinary first-service
-  HTTP 400, 401, 403 and 404 errors also stop it. Check the language codes,
-  model and key before retrying.
+  refusals such as HTTP 401 or 403 also stop it. If a backup returns a 4xx
+  error, the next configured service can still try within the same deadline.
 - With backups, the first service gets its normal timeout. The total budget
   for a completion or first visible text is twice that timeout, including any
   hidden attempt. Non-streaming display requests also have a 25-second cap.

@@ -60,7 +60,7 @@ interface NotificationSession {
    * replayed track timelines.
    */
   notificationEligible: boolean;
-  values: TranslateSettingsValues | null;
+  notificationLanguage: string | null;
   abort: AbortController;
 }
 
@@ -101,7 +101,7 @@ export function withNotificationTranslation(
             closed: false,
             pending: Promise.resolve(),
             notificationEligible: true,
-            values: null,
+            notificationLanguage: null,
             terminationReceived: false,
             abort: new AbortController(),
           };
@@ -109,15 +109,16 @@ export function withNotificationTranslation(
         }
         return session;
       };
-      const loadValues = async (session: NotificationSession) => {
+      const loadPreviewPolicy = async (session: NotificationSession) => {
         try {
           const values = await deps.loadConfig();
-          // Same-language turns need no synthetic preview or permission rewrite.
-          session.values = sameLanguage(values.userLanguage, values.agentLanguage) ? null : values;
-          return session.values;
+          // A matching language skips the preview without revoking notification opt-in.
+          session.notificationLanguage = values.translateNotifications ? values.userLanguage : null;
+          if (!values.translateNotifications || sameLanguage(values.userLanguage, values.agentLanguage)) return null;
+          return { language: values.userLanguage, values };
         } catch {
           // A previously enabled session must not leak source text when settings become invalid.
-          return session.values;
+          return session.notificationLanguage === null ? null : { language: session.notificationLanguage, values: null };
         }
       };
       /** Plain-text excerpt of a source the app does not translate itself. */
@@ -293,10 +294,11 @@ export function withNotificationTranslation(
         }
         if (session.notificationEligible && event.type === "session.permission") {
           if (epoch !== session.epoch) return;
-          const values = await loadValues(session);
-          if (values?.translateNotifications) {
-            const source = permissionSummary(event.request);
-            const title = await permissionPreview(source, session, values, signal);
+          const policy = await loadPreviewPolicy(session);
+          if (policy) {
+            const title = policy.values
+              ? await permissionPreview(permissionSummary(event.request), session, policy.values, signal)
+              : notificationFallback(policy.language, "permission");
             if (closed || session.closed || epoch !== session.epoch) return;
             emit({ ...event, request: { ...event.request, title, description: "" } });
             return;
@@ -316,8 +318,8 @@ export function withNotificationTranslation(
             return;
           }
           if (event.state === "completed") {
-            const values = await loadValues(session);
-            if (values?.translateNotifications) {
+            const policy = await loadPreviewPolicy(session);
+            if (policy) {
               if (!supportsPluginTimeline) {
                 // This can only happen if an older host enables the setting after session open.
                 emit({
@@ -331,7 +333,9 @@ export function withNotificationTranslation(
                 session.lastEndedTurnId = event.turnId;
                 return;
               }
-              const text = await finishedPreview([...session.run.values()], session, values, signal);
+              const text = policy.values
+                ? await finishedPreview([...session.run.values()], session, policy.values, signal)
+                : notificationFallback(policy.language, "finished");
               if (closed || session.closed) return;
               if (epoch !== session.epoch) {
                 session.turnId = null;
@@ -415,8 +419,8 @@ export function withNotificationTranslation(
             // notifications and their last assistant text is consumed as run
             // output, so preview rows there would only corrupt it.
             session.notificationEligible = input.config.persist !== false;
-            const values = await loadValues(session);
-            if (values?.translateNotifications && !supportsPluginTimeline && session.notificationEligible) {
+            const policy = await loadPreviewPolicy(session);
+            if (policy && !supportsPluginTimeline && session.notificationEligible) {
               requestSessions.delete(input.requestId);
               throw new Error("Notification previews require Paseo timeline.plugin support");
             }

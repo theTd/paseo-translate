@@ -1,10 +1,11 @@
+import { createUpstreamGate } from "./translation-upstream";
 import type { TestInput, TestResult } from "../shared/endpoint-test";
 import { isSecureEndpointUrl, translationRequestMessage, translationSystemPrompt, wrapTranslationInput } from "../shared/translate";
 import { translateGoogle } from "./google-nmt";
 import { createLlmClient, EndpointUnavailable } from "./llm-client";
 
 // Only cancellation handles live here. Credentials and samples are never retained.
-export function createEndpointTests(savedUrls: () => Promise<readonly string[]>, send = fetch) {
+export function createEndpointTests(savedUrls: () => Promise<readonly string[]>, send = fetch, upstream = createUpstreamGate()) {
   const running = new Map<string, AbortController>();
   return {
     dispose() {
@@ -20,10 +21,14 @@ export function createEndpointTests(savedUrls: () => Promise<readonly string[]>,
       const controller = new AbortController();
       running.set(input.id, controller);
       try {
-        if (!isSecureEndpointUrl(input.endpoint.baseUrl) &&
-            !(await savedUrls()).includes(input.endpoint.baseUrl)) return { error: "request" };
-        if (controller.signal.aborted) return { error: "stopped" };
-        return await testEndpoint(input, send, controller);
+        return await upstream.run<TestResult>(async () => {
+          if (!isSecureEndpointUrl(input.endpoint.baseUrl) &&
+              !(await savedUrls()).includes(input.endpoint.baseUrl)) return { error: "request" };
+          if (controller.signal.aborted) return { error: "stopped" };
+          return testEndpoint(input, send, controller);
+        }, { signal: controller.signal });
+      } catch {
+        return { error: controller.signal.aborted ? "stopped" : "service" };
       } finally {
         running.delete(input.id);
       }

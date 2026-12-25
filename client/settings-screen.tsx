@@ -343,6 +343,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
     if (ready === null || active === null) return;
     const invalid = errors.findIndex((error, i) => {
       if (!error) return false;
+      if (error === "invalidApiKey") return true;
       // Preserve an untouched incomplete import when saving unrelated changes.
       const row = active.endpointOrder[i];
       const saved = ready.values.endpoints[row.rowId];

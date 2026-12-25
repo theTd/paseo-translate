@@ -327,6 +327,7 @@ async function createHarness(
   const { claudeVersion, ...settings } = overrides ?? {};
   const loadConfig = vi.fn(async () => ({ ...values, ...settings }));
   const provider = createTranslateClaudeProvider({
+    providerFor: () => "translate-claude",
     resolveVersion: async () => claudeVersion,
     loadConfig,
     fetchFn,

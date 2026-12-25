@@ -1,5 +1,5 @@
 import {
-  GOOGLE_NMT_URL, endpointSchema, isSecureEndpointUrl, validGoogleModel, type TranslationEndpoint,
+  GOOGLE_NMT_URL, endpointSchema, isSecureEndpointUrl, validApiKey, validGoogleModel, type TranslationEndpoint,
 } from "../shared/translate";
 
 export type EndpointDraft = TranslationEndpoint & { rowId: number; keyVersion: number; lastLlmModel?: string; placeholder?: true };
@@ -99,6 +99,7 @@ export function endpointError(row: EndpointDraft, saved: readonly TranslationEnd
     if (!validGoogleModel(row.model)) return "invalidProject";
     if (!row.apiKey.trim()) return "invalidGoogleKey";
   }
+  if (!validApiKey(row.apiKey.trim())) return "invalidApiKey";
   if (!endpointSchema.safeParse(row).success) return "invalidEndpoint";
   // A saved LAN endpoint can be moved without granting new rows the same exception.
   if (!isSecureEndpointUrl(row.baseUrl.trim()) && saved[row.rowId]?.baseUrl !== row.baseUrl.trim()) return "invalidEndpoint";

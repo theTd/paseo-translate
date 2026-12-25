@@ -135,3 +135,22 @@ it.each([
   const { result } = await exercise(text, q => q.replace("中间", "Middle"));
   expect(result).toBe(text.replace("中间", "Middle"));
 });
+
+it.each([
+  ["\\`", "`npm test`"],
+  ["\\\\\\`", "`npm\ntest`"],
+  ["\\`", "\\\\`npm test`"],
+  ["\\`", "`npm test\\`"],
+  ["\\`", "\\``npm test`"],
+  ["\\`", "`npm \\`` test`"],
+])("respects escaped backticks before prose and code in %s 运行 %s", async (literal, code) => {
+  const { sent, result } = await exercise(literal + " 运行 " + code + " 完毕", q =>
+    q.replace("运行", "Run").replace("完毕", "done"));
+  expect(sent.join(" ")).not.toMatch(/npm|test/);
+  expect(result).toBe(literal + " Run " + code + " done");
+});
+
+it("restores a URL ending next to an escaped backtick without duplicating the slash", async () => {
+  const text = "检查 https://example.com/\\`x`";
+  expect((await exercise(text, q => q.replace("检查", "Check"))).result).toBe(text.replace("检查", "Check"));
+});

@@ -129,13 +129,22 @@ export function validGoogleModel(model: string): boolean {
     model === translationLlmModel(project);
 }
 
-// Keep legacy aliases and let Google decide which other codes each model accepts.
+// Recognize the language names used in the UI and sample prompts. Other codes
+// pass through, including explicitly requested regional variants.
+const languageAliases = new Map([
+  ["en", "en"], ["english", "en"], ["英文", "en"], ["英语", "en"],
+  ["zh", "zh-CN"], ["zh-cn", "zh-CN"], ["zh-hans", "zh-CN"], ["zh-hans-cn", "zh-CN"],
+  ["chinese", "zh-CN"], ["simplified chinese", "zh-CN"], ["中文", "zh-CN"], ["简体中文", "zh-CN"],
+  ["arabic", "ar"], ["العربية", "ar"], ["french", "fr"], ["français", "fr"],
+  ["german", "de"], ["deutsch", "de"], ["japanese", "ja"], ["日本語", "ja"],
+  ["korean", "ko"], ["한국어", "ko"], ["portuguese", "pt"], ["português", "pt"],
+  ["brazilian portuguese", "pt-BR"], ["português brasileiro", "pt-BR"],
+  ["russian", "ru"], ["русский", "ru"], ["spanish", "es"], ["español", "es"],
+]);
+
 export function googleLanguage(input: string): string {
   const code = input.trim().replace(/_/g, "-");
-  const name = code.toLowerCase();
-  if (/^(en|english|英文|英语)$/.test(name)) return "en";
-  if (/^(zh|zh-cn|zh-hans|zh-hans-cn|chinese|simplified chinese|中文|简体中文)$/.test(name)) return "zh-CN";
-  return code;
+  return languageAliases.get(code.toLowerCase()) ?? code;
 }
 
 export function googleLanguagePair(pair: LanguagePair, model = "nmt"): LanguagePair | undefined {
@@ -188,18 +197,30 @@ export function endpointCapabilities(endpoint: Pick<TranslationEndpoint, "protoc
   return { fast: llm && !gemini, reasoning: llm, custom: llm && !gemini && host !== "https://api.openai.com" };
 }
 
-export const endpointSchema = service.refine(e => {
+const storedService = service.refine(e => {
   if (e.protocol === "google-nmt" && (!validGoogleModel(e.model) || e.baseUrl !== GOOGLE_NMT_URL || !e.apiKey)) return false;
   const caps = endpointCapabilities(e);
   return (!e.fastMode || caps.fast) && (!e.reasoningEffort || e.reasoningEffort === "default" || caps.reasoning);
 });
+
+// Legacy keys must stay editable. Check drafts, probes and live requests
+// separately so a malformed header can never trigger a transport fallback.
+export function validApiKey(key: string): boolean {
+  return /^[\x20-\x7e]*$/.test(key);
+}
+
+export function assertValidApiKey(key: string): void {
+  if (!validApiKey(key)) throw new Error("Translate plugin settings are invalid: check the API key.");
+}
+
+export const endpointSchema = storedService.refine(e => validApiKey(e.apiKey), { path: ["apiKey"] });
 
 // A partially filled v1 form must stay editable without becoming a live service.
 // Never infer a destination or send its credential to a guessed address.
 export function incompleteEndpoint(e: TranslationEndpoint): boolean {
   return e.protocol !== "google-nmt" && (!e.model || !/^https?:\/\//i.test(e.baseUrl));
 }
-const savedEndpoint = endpointSchema.or(service.extend({
+const savedEndpoint = storedService.or(service.extend({
   // Only a blank or bare host/path may bypass full URL parsing. A missing
   // model must never make credentials or a malformed scheme acceptable.
   baseUrl: service.shape.baseUrl.or(z.string().trim().regex(/^([a-z0-9._-]+(:[0-9]+)?(\/[a-z0-9._~/-]*)?)?$/i)),
@@ -228,7 +249,7 @@ export function migrateSettings(values: unknown, fromVersion: number) {
     endpointProtocol: z.enum(["responses", "chat-completions"]).default("responses"),
     endpointFastMode: z.boolean().optional(),
     translationReasoningEffort: service.shape.reasoningEffort,
-    fallbackEndpoints: z.array(endpointSchema.refine(e => isSecureEndpointUrl(e.baseUrl))).max(MAX_ENDPOINTS - 1).default([]),
+    fallbackEndpoints: z.array(storedService.refine(e => isSecureEndpointUrl(e.baseUrl))).max(MAX_ENDPOINTS - 1).default([]),
     primaryPosition: z.number().int().min(0).max(MAX_ENDPOINTS - 1).default(0),
   }).passthrough().parse(values);
   const endpoints = [...fallbackEndpoints];

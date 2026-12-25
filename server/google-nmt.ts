@@ -1,4 +1,4 @@
-import { GOOGLE_NMT_URL, validGoogleModel, googleLanguagePair, type LanguagePair, type TranslationEndpoint } from "../shared/translate";
+import { GOOGLE_NMT_URL, assertValidApiKey, validGoogleModel, googleLanguagePair, type LanguagePair, type TranslationEndpoint } from "../shared/translate";
 import {
   EndpointUnavailable, httpError, InvalidCompletionError, LlmRequestCanceledError, readBoundedResponseText,
 } from "./llm-client";
@@ -8,6 +8,7 @@ export interface TranslationSource {
   pair: LanguagePair;
   /** Only display batches have a positional consumer. */
   batch?: {
+    nonce?: string;
     messages(index: number): import("./llm-client").ChatMessage[];
     accept(rows: (string | Error)[], producers: TranslationEndpoint[]): void;
   };
@@ -15,16 +16,25 @@ export interface TranslationSource {
 
 // Keep opaque spans local. Translate prose in complete lines so the service
 // can move an identifier to a different place in the translated sentence.
+function backslashStart(text: string, index: number) {
+  while (index > 0 && text[index - 1] === "\\") index--;
+  return index;
+}
+
 function codeEnds(text: string) {
   // A code span ends at the next run of exactly the same width. Index
   // runs once so an unmatched opener never rescans the rest of the line.
-  const previous = new Map<number, number>();
+  const next = new Map<number, number>();
   const ends = new Map<number, number>();
-  for (const match of text.matchAll(/\x60+/g)) {
+  for (const match of Array.from(text.matchAll(/\x60+/g)).reverse()) {
     const width = match[0].length;
-    const start = previous.get(width);
-    if (start !== undefined) ends.set(start, match.index + width);
-    previous.set(width, match.index);
+    // A backslash is literal inside a span. Outside, an odd number
+    // of backslashes escapes only the first tick of a potential opener.
+    const slashes = match.index - backslashStart(text, match.index);
+    const opener = width - slashes % 2;
+    const end = next.get(opener);
+    if (end !== undefined) ends.set(match.index, end);
+    next.set(width, match.index + width);
   }
   return ends;
 }
@@ -53,7 +63,8 @@ function maskInline(text: string, save: (value: string) => string): string {
   let cursor = 0;
   for (let match; (match = literal.exec(text)); ) {
     const [part, label] = match;
-    masked += text.slice(cursor, match.index);
+    const start = part[0] === "`" ? Math.max(cursor, backslashStart(text, match.index)) : match.index;
+    masked += text.slice(cursor, start);
     if (label && part.startsWith("[")) {
       // Keep the two delimiters adjacent in the token table. A label
       // cannot contain brackets, so masking its literals recurses once.
@@ -62,7 +73,7 @@ function maskInline(text: string, save: (value: string) => string): string {
       masked += open + maskInline(label, save) + close;
     } else {
       literal.lastIndex = ends.get(match.index) ?? literal.lastIndex;
-      masked += save(text.slice(match.index, literal.lastIndex));
+      masked += save(text.slice(start, literal.lastIndex));
     }
     cursor = literal.lastIndex;
   }
@@ -243,6 +254,7 @@ export async function translateGoogle(input: TranslationSource,
   signal: AbortSignal | undefined, fetchFn: typeof fetch = fetch,
   stillEnabled?: () => Promise<boolean>): Promise<(string | Error)[]> {
   const pair = googleLanguagePair(input.pair, model);
+  assertValidApiKey(apiKey);
   if (!pair || !apiKey || !validGoogleModel(model)) throw new InvalidCompletionError("Invalid Google Cloud Translation settings");
   if (signal?.aborted) throw new LlmRequestCanceledError();
   // Apply the conservative Translation LLM character limit alongside v2 byte limits.
