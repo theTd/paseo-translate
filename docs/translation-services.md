@@ -1,77 +1,67 @@
 # Translation services
 
-[Set the service order](../README.md#agent-translation-order) in Paseo. Each
-tab has its own credentials and model options. Select any service to edit,
-move or remove it. Keep at least one when translation is needed.
+Open **Translate → Agent translation order** in Paseo. Start with one service
+and add backups as needed. [See the settings screen](../README.md#agent-translation-order).
 
-Paseo converts existing settings to one ordered list on first use. Back up
-the private settings before upgrading if you may need to downgrade.
-If the first service changes during migration, the plugin turns off native
-timeline translation. Review the new destination before re-enabling it.
+| Service | Endpoint protocol | What to enter |
+| --- | --- | --- |
+| OpenAI | Responses API | `https://api.openai.com/v1`, model and API key |
+| Google Cloud NMT | Google Cloud Translation | Leave **Model** on **NMT** and enter a Cloud Translation API key. |
+| Google Translation LLM | Google Cloud Translation | Choose **Translation LLM** and enter a Cloud Translation API key and **Project ID**. |
+| Google AI Studio | Chat Completions | [Gemini base URL](#google-setup), model and Gemini API key |
+| Local model | Chat Completions | [Local base URL](#local-model), model and a key if required |
 
-Incomplete entries stay editable and are skipped. Changing an address clears
-its key. If an old URL has an invalid scheme, credentials, a query or a fragment,
-migration stops and leaves the file intact. Correct the URL on the daemon
-host in `$PASEO_HOME/plugin-settings/translate/translate.json`, then reload
-the plugin. Re-enter the key after editing the address.
-**Reset** removes all plugin settings.
+Changing a service address clears its key. Use HTTPS except for loopback
+addresses. Previously saved LAN HTTP services can keep their existing URLs.
 
 ## Test a translation
 
-Open **⚡ Test** and check the sample and language direction. Use a short,
-non-sensitive sentence. Opening the panel sends nothing.
+Open **⚡ Test** and check the language direction. Enter a short, non-sensitive
+sentence. Opening the panel sends nothing. Each test request may incur charges.
 
-- **Test current** checks the selected service, including unsaved changes.
+- **Test current** tests the selected service, including unsaved changes.
 - **Test all** sends the same sentence once to each valid service in order.
-  The count excludes incomplete entries. Each request may incur charges.
-- **Stop** cancels the active request and skips the rest. Completed results
-  remain visible. A provider may still bill a request it already received.
+- **Stop** cancels the active request and keeps completed results.
 
-![Comparing OpenAI, Google Cloud and Local Mode, then moving Local Mode to first place](translation-test.gif)
+![Testing three services and moving Local Mode from third to first](translation-test.gif)
 
-*Recorded in Paseo with local demo services and simulated response times.*
+*Simulated timings in Paseo. Green marks the quickest response. Select its
+tab and choose **1** under **Move to** to put it first, then **Save**.*
 
-Times cover one non-streaming translation from the daemon to the complete
-reply. Green marks the shortest time in this run. A cold start can affect
-the result. Tests use the built-in prompt, bypass history, retries, fallback
-and the plugin cache, and never save settings or change priority. Each test
-uses the shorter of the configured timeout and 20 seconds.
-
-New addresses require HTTPS except on loopback. Existing LAN HTTP addresses
-can still be tested at their saved URLs.
-
-## Local model
-
-For a local OpenAI-compatible server, select **Chat Completions** and enter
-its base URL (for example, `http://127.0.0.1:11434/v1`) and model name.
-Leave the key blank only if the server allows it. Here, `127.0.0.1` means
-the machine running the Paseo daemon.
+Testing never changes priority or saves edits. Times measure one complete
+non-streaming translation from the daemon. Tests use the built-in prompt
+without conversation history, retries, fallback or the plugin cache. Each
+request uses the shorter of the configured timeout and 20 seconds.
 
 ## Google setup
 
-| Service | Endpoint protocol | Settings |
-| --- | --- | --- |
-| Cloud Translation NMT | Google Cloud Translation | Enter a Cloud Translation Basic API key. NMT is the default. |
-| Cloud Translation LLM | Google Cloud Translation | Select **Translation LLM** and enter the same kind of key plus a project ID or number. The plugin uses `us-central1`. |
-| Google AI Studio | Chat Completions | Use a Gemini API key and the [OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai) below. |
+**Cloud Translation** uses the language settings in both directions. Use
+[supported language codes](https://docs.cloud.google.com/translate/docs/languages)
+such as `ja` and `fr`. Switching between NMT and Translation LLM keeps the
+key. Translation LLM also accepts a project number in **Project ID** and
+uses `us-central1`.
 
-**Cloud Translation.** Set **Your language** and **Agent language** to
-[codes supported by your model](https://docs.cloud.google.com/translate/docs/languages),
-such as `ja` and `fr`. Switching Google models keeps the key.
+Both models receive plain text without instructions, glossary or history.
+The plugin protects common Markdown and code spans and rejects damaged
+placeholders. Translation LLM accepts up to 30,000 Unicode code points per
+request. A longer single line can fall back to another service.
 
-![Translation LLM configured as the only service](translation-llm.png)
+**AI Studio** uses the [OpenAI-compatible API](https://ai.google.dev/gemini-api/docs/openai).
+Enter the Gemini key without a `Bearer` prefix. A Cloud Translation key
+may lack access to Gemini.
 
-Both models receive plain text without the glossary, prompt or conversation
-history. The plugin preserves line breaks and protects common Markdown and
-code spans. It rejects damaged placeholders. Translation LLM requests are
-limited to 30,000 Unicode code points. A longer single line can fall back to
-another service. Neither model records translation history or summarizes it.
+- **Endpoint base URL** — `https://generativelanguage.googleapis.com/v1beta/openai/`
+- **Model** — a Gemini model available to your key, for example `gemini-3.8-flash`
 
-**AI Studio.** Enter `https://generativelanguage.googleapis.com/v1beta/openai/`
-as the base URL and a model such as `gemini-3.8-flash`. Paste the key without
-a `Bearer` prefix. The plugin adds `/chat/completions` and omits
-`prompt_cache_key` on the official Gemini host. Fast is hidden there. Leave
-reasoning at Default unless the chosen model supports it.
+The plugin appends `/chat/completions`, omits `prompt_cache_key` and hides
+Fast on this host. Leave reasoning at Default unless the model supports it.
+
+## Local model
+
+“Local Mode” in the demo is a service name. To use a local OpenAI-compatible
+server, enter its base URL and model name.
+For example, `http://127.0.0.1:11434/v1` points to the machine running the
+Paseo daemon. Leave the key blank only if the server allows it.
 
 ## Fallback and timeouts
 
@@ -82,9 +72,23 @@ reasoning at Default unless the chosen model supports it.
 - With backups, the first service gets its normal timeout. The total budget
   for a completion or first visible text is twice that timeout, including any
   hidden attempt. Non-streaming display requests also have a 25-second cap.
-- Streaming timeouts reset on each chunk. With backups, the stream must signal
+- Keep-alive comments do not reset streaming timeouts. With backups, the stream must signal
   completion. A single endpoint can still end at clean EOF. Partial streams
   are never combined or cached. A waiting prompt can restart once within budget.
 - Renaming and reordering preserve cached results. New entries ignore trailing
   URL slashes. Older entries migrate when read with their original URLs.
   Removing a service stops reuse of its translations.
+
+## Upgrading existing settings
+
+Paseo converts existing settings to one ordered list on first use. Back up
+the private settings before upgrading if you may need to downgrade.
+If the first service changes during migration, the plugin turns off native
+timeline translation. Review the new destination before re-enabling it.
+
+Incomplete imports stay editable and are skipped until repaired.
+If an old URL has an invalid scheme, credentials, a query or a fragment,
+migration stops and leaves the file intact. Correct the URL on the daemon
+host in `$PASEO_HOME/plugin-settings/translate/translate.json`, then reload
+the plugin. Re-enter the key after editing the address.
+If Paseo offers **Reset**, it removes all plugin settings.

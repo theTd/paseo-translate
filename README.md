@@ -1,35 +1,61 @@
 # Paseo Translate plugin
 
-Write in your language and let the agent work in another. The plugin translates
-your prompt before sending it. Replies stream in the agent’s language. Paseo
-translates them for display when the stream finishes.
+Write in your language and let Claude Code, Codex or an ACP agent work in
+another. The plugin translates prompts before sending them. Replies stream
+in the agent’s language. Paseo can show a translation once the text settles.
 
-With backups configured, the [timeout budget](docs/translation-services.md#fallback-and-timeouts)
-covers the whole chain. Streaming calls reset the idle timer on each chunk.
-Display and compaction requests try streaming first. If a gateway refuses
-streaming, the plugin tries one plain completion. It also accepts a JSON
-response to a streaming request.
+## Install
 
-Every unary, JSON-to-stream, and SSE response has an **8 MiB wire-byte ceiling**.
-SSE additionally stops after **200,000 events**, **400,000 translated characters**,
-or **10 minutes**. The reader yields to the event loop after every network chunk
-and every 2,048 events, including the final chunk, so continuous traffic cannot
-starve timers and diagnostics. A parser, size, or downstream callback failure
-aborts and cancels the original request before stream-first fallback starts.
+Use Paseo 0.17.0 or later. Enable `pluginsEnabled: true` in the daemon
+configuration and run `paseo reload` if you changed it. Plugins run
+unsandboxed. Install only code you trust.
 
-The agent's context stays purely in the agent language — it never sees the user
-language, and the canonical timeline keeps what each side actually said. The
-user-language rendering of replies exists only in the app's plugin view.
+From the plugin repository on the daemon host, install the dependencies,
+build the plugin and register the local directory.
+
+```sh
+npm ci
+npm run build
+paseo plugin install .
+```
+
+### Agent translation order
+
+1. Open **Translate** in Paseo’s plugin settings. Set **Your language** and
+   **Agent language**. They default to `en` and `de`. For Chinese prompts
+   and an English-speaking agent, use `zh-CN` and `en`.
+2. Under **Agent translation order**, [configure a service](docs/translation-services.md).
+   Give it a name or leave it blank for an automatic label. Use **Add endpoint**
+   for backups. You can configure up to five services.
+3. Open **⚡ Test** to [compare services](docs/translation-services.md#test-a-translation).
+   Select a tab and click a number under **Move to**. In the example,
+   choose **1** to move Google Cloud ahead of OpenAI. Click **Save** at
+   the bottom of the page.
+
+![Google Cloud at priority 2 with Translation LLM selected and the Project ID field visible](docs/agent-translation-order.png)
+
+Start a session with **Translate (Claude Code)**, **Translate (Codex)** or
+**Translate (ACP)**. All three share this order. If a service runs out of
+quota or becomes unavailable, the plugin [tries the next one](docs/translation-services.md#fallback-and-timeouts).
+Native timeline translation is off by default and uses only the first service when enabled.
+
+Paseo stores API keys in the daemon’s private plugin settings. Each service you add
+may receive text and incur charges. LLMs can also receive instructions and
+conversation history. Google Cloud Translation receives plain text only.
 
 ## How it works
 
-| Direction | Where | Failure policy |
+| What you see | When translation runs | If translation fails |
 | --- | --- | --- |
-| Prompt (you → agent) | The plugin's `translate-acp` provider proxies the inner ACP agent and translates `session/prompt` text blocks and the per-agent system prompt on the wire | Fail closed: a failed translation blocks that request with an error instead of leaking your language to the agent |
-| Prompt display (you → you) | A client timeline transformer + renderer (`translated-user-message`) shows the original and agent-language translation together in a plugin-owned right-aligned bubble. Translation starts automatically. Prompt submission caches joined display text and individual fragments, so cache-hot prompts need no extra endpoint call. Slash-command prefixes and serialized attachments stay verbatim | Display only; requires **Translate prompts**, a Translate provider, and a root agent. Failures leave the original. Matching languages and identical results show only one text. Runs on unmodified Paseo using the published plugin API. Replaced rows lack the native copy/rewind menu; original and translated text remain selectable |
-| Reply (agent → you) | A client timeline transformer + renderer opens a streaming translation job (`translate.stream.start/poll`) once the message is settled — `phase` is `complete`, or the live-head text has stayed unchanged for a quiet window: 800ms while the agent is idle, otherwise at least 6s and up to 4× the longest pause the item has shown (capped at 30s), so a slow or bursty stream is not translated mid-sentence — and renders each poll as Markdown. When the text changes after a job started, the client cancels the superseded job (`translate.stream.cancel`) and the daemon aborts its endpoint request unless another caller still waits for it | Display only: stream-first against the endpoint's SSE with bounded retries from a fresh job (exponential backoff, longer for `busy`; fatal errors such as oversized text or an unconfigured endpoint fail fast), then a retried `translate.text` fallback. No total time limit: a stream attempt is dropped only when its text stops growing for 2 × `translationTimeoutMs` + 15s of awake time (device sleep does not count). On failure the original text stays, with an error hint and a manual Retry translation button; non-fatal failures also retry by themselves when a host comes back online or the app returns to the foreground |
-| Reasoning (agent thinking → you) | A separate client timeline transformer + renderer (`translated-reasoning`) with the same streaming job machinery, rendering muted so thoughts never look like replies | Opt-in via the **Translate thinking** setting (default off — thinking blocks are often long, so translating them doubles endpoint spend on auxiliary text) and additionally requires **Translate replies** (the server display path shares that gate). Same display-only failure policy as replies, plus a Show original / Show translation toggle |
-| Session titles (agent → you) | History-list titles render in your language: the direct providers translate Claude transcript titles and Codex thread names/previews, and the ACP proxy translates `session/list` result titles inbound. Exact prompt-time originals always restore from cache first (no endpoint call, even with display translation off or matching languages); anything else goes through display translation, sequentially, with over-long titles and ACP entries past 100 per frame left verbatim | Display only; per-title fail soft (a failed title keeps its original text, the listing never fails for this) |
+| Prompt | Before a Translate provider sends your message to the agent | The request stops. |
+| Prompt in Paseo | Paseo automatically shows the translation beside the original when they differ. | The original stays visible. |
+| Reply | **Translate replies** translates settled text for display in Paseo. | The original stays visible with a retry option. |
+| Reasoning | **Translate thinking** also requires **Translate replies**. Thinking translation is off by default. | Paseo keeps the original. |
+| Session title | The provider restores a cached original when available, then translates other titles for display. | The original title stays in the list. |
+
+For CLI use, reply display does not add a translation step to the agent’s
+output. [Notification previews](#notification-previews) can make separate
+requests on the daemon, even with the app closed.
 
 **Translate (Claude Code)** uses HTTP by default. With **Translate prompts**
 and **Session translation context** enabled, turn on **Use Claude to translate Claude Code prompts**
@@ -48,6 +74,14 @@ request or a duplicate notification preview. For Chinese, Japanese or Korean
 input going to English, the plugin also skips prompts without CJK characters.
 This shortcut checks characters, so CJK punctuation alone can trigger a request.
 
+<details>
+<summary>How Paseo handles streaming, retries and caching</summary>
+
+The app starts a display job when a reply completes or its text stops changing.
+It waits 800 ms for an idle agent. For an active agent the window adapts to
+pauses, from 6 to 30 seconds. New text cancels the superseded job. If a stream
+fails, the app can retry and fall back to a non-streaming request.
+
 Display jobs that start within 80ms for the same session share one tagged
 endpoint call (up to 40 items / 80k source chars). A lone live reply still
 streams. If the model does not return the item tags, that batch falls back
@@ -62,6 +96,8 @@ notification previews join one running endpoint request instead of starting
 another. A prompt and its user-row display therefore show exactly the
 translation the agent received, billed once. A canceled display job leaves a
 shared request running for the remaining callers.
+
+</details>
 
 ## Notification previews
 
@@ -105,32 +141,16 @@ node scripts/verify-notification-host.mjs <paseo-checkout>
 
 ## Session translation context
 
-Each agent session keeps its own translation transcript: recent translation
-pairs (per direction) plus a compacted terminology memory shared by both
-directions. Requests are conditioned on that context, so a recurring concept
-translates the same way throughout one conversation. The direct Claude Code
-and Codex providers scope the transcript by the paseo agent id (bridged into
-the session env at open), so the prompt path and the in-app reply path share
-one transcript that survives resumes and daemon restarts. The ACP proxy uses
-the same agent id whenever the session carries that bridge, and falls back to
-the inner ACP session id otherwise (restart-stable via `session/load`, but
-separate from the display path's transcript). Each request also sees the
-newest pairs of the opposite direction (reversed into the requested direction,
-up to 8k chars), so a term you introduced in a prompt reads the same in the
-replies and the other way round. History replay records each restored user
-message together with the text the agent actually received, so after a resume
-the user row shows that exact translation instead of requesting a new, possibly
-different one. Exact-match
-cache hits still short-circuit without touching the endpoint. Cached entries
-are namespaced by the session scope (plus every output-affecting setting),
-never by the memory digest: the compacted memory is rewritten as a session
-ages, and a memory-bearing key would drop every cached translation of that
-session — re-billing the whole conversation the next time it is opened. So
-each text is translated once per session; a compaction changes only how later
-*misses* are conditioned, never the addressability of what was already
-translated. Terminology still cannot leak between sessions: the scope in the
-key keeps each session's namespace separate (standalone translations and
-sessions with context off live in their own scope-free namespace).
+With **Session translation context** enabled, the plugin keeps recent
+translation pairs and a terminology summary for each session. LLM requests
+can include up to 8,000 characters of examples from the opposite direction.
+Google Cloud Translation receives no history and contributes no entries to
+the summary, even when you choose Translation LLM.
+
+Claude Code and Codex share context between prompts and in-app replies
+using the Paseo agent ID. ACP uses that ID when available and otherwise
+keeps a separate transcript under the inner ACP session ID. Cached
+translations remain usable after the summary changes.
 
 When a session's transcript has been idle for **Compaction idle time**
 (default 30 minutes) AND exceeds **History compaction threshold** (default
@@ -144,13 +164,11 @@ independent per-request translation.
 
 ### Prompt cache key
 
-Every request of one session replays the same prefix (system prompt, then the
-turns committed so far, then the memory), so the plugin sends a stable
-`prompt_cache_key` per session and endpoint prompt caches can actually hit.
-The derived key is a hash of the session scope: deterministic across daemon
-restarts, distinct between sessions. Standalone translations (no replayable
-prefix) send no key. The Google AI Studio Chat Completions endpoint rejects
-this field, so the plugin omits it there even when pinned.
+For translations with session context, only the first service in the
+order can receive `prompt_cache_key`. This helps compatible LLMs reuse
+the shared prompt prefix. The default key is derived from the session and
+survives daemon restarts. Standalone requests, fallback services, Google
+Cloud Translation and Google AI Studio omit the key.
 
 Each agent's composer row gets a **⛁** pill to override that key by hand:
 
@@ -167,52 +185,21 @@ the key changes only which endpoint cache later requests land in. Keys are
 limited to letters, digits, `.`, `_`, `:`, `-` (128 chars) so a strict gateway
 cannot reject them.
 
-## Install
-
-Requires Paseo >= 0.17.0 with plugins enabled (`pluginsEnabled: true` in the
-daemon config, then `paseo reload`). Plugins are trusted, unsandboxed code; the
-provider spawns the inner agent command you configure. The API key is stored in
-host-scoped plugin settings on the daemon machine.
-
-```bash
-paseo plugin install E:\misc\paseo-translate-plugin
-```
-
-### Agent translation order
-
-Open **Translate → Agent translation order** in Paseo.
-
-1. Choose an endpoint protocol. For OpenAI-compatible services, enter the
-   base URL, key and model. For **Google Cloud Translation**, select NMT
-   or Translation LLM. Either can be your only service.
-2. Give the service a name or leave it blank for an automatic label.
-   Use **Add endpoint** to configure up to five services in total.
-3. Open **⚡ Test** to [check one draft or compare services](docs/translation-services.md#test-a-translation).
-   Sending a sample may incur charges.
-4. Select a tab to edit it. Click a number under **Move to** to reorder, then save.
-   In the example below, click **1** to try Google Cloud first.
-
-![Google Cloud selected at position 4, with the Move to buttons on the right](docs/agent-translation-order.png)
-
-Translate (Claude Code), Translate (Codex) and Translate (ACP) share one
-order. If you enable display translation for native agents, only the first
-service is used. Hidden Claude prompt translation remains opt-in.
-
-If a service runs out of quota or becomes unavailable, the plugin tries the next
-one. Each service may receive your text and incur charges. LLMs may also receive
-instructions and conversation context. See [Google setup and fallback rules](docs/translation-services.md).
-
-### Other settings
+## Other settings
 
 - **API Fast** and **Reasoning effort** are saved per service. Fast is off by
-  default and can cost more. For custom gateways, expand **Endpoint options**
+  default and can cost more. For custom servers, expand **Endpoint options**
   and enable only parameters supported by that model. Default reasoning
   omits the parameter. Google Cloud Translation uses neither setting.
 - **Your language** and **Agent language** set both directions, e.g. `en` and `de`.
-- **Inner agent command** — the ACP-speaking command to wrap for **Translate (ACP)**. The settings screen lists the daemon's providers and fills the command automatically where an ACP mode is verified: custom `extends: "acp"` providers use the command configured on the daemon, and CLIs shipping an ACP subcommand (`copilot --acp`, `cursor-agent acp`, `omp acp`, `opencode acp`) use their configured override or the built-in default. Claude Code and Codex still appear as ACP adapter presets (`cmd /c npx …` on Windows) for the ACP wrapper; prefer the direct **Translate (Claude Code)** / **Translate (Codex)** providers when you want native protocol support. Providers marked unknown may still ship an ACP mode the picker cannot detect — if the CLI has one, enter it manually (arguments are split on spaces; on Windows avoid `.cmd` shims or prefix them with `cmd /c`).
-- **Translation timeout** — per-request bound, prompts fail closed past it;
-  streaming calls treat it as an idle bound that restarts on every chunk
-- **Translation instructions** — **Additional rules** (glossary entries, terms
+- **Inner agent command** runs an ACP-compatible agent for **Translate (ACP)**.
+  Choose a provider preset or enter the command manually. Presets keep
+  argument boundaries. Manual input splits on spaces and does not parse quotes.
+- **Claude Code config directory** overrides `CLAUDE_CONFIG_DIR` for the
+  direct Claude provider if a wrapper stores transcripts outside `~/.claude`.
+- **Translation timeout** limits each attempt. Streaming calls use an idle
+  timeout. Keep-alive comments do not reset it.
+- **Translation instructions** (LLM services only) — **Additional rules** (glossary entries, terms
   to keep untranslated, tone) are appended after the built-in prompt and
   survive plugin updates that improve it; **Domain context** describes the
   project; **Effective prompt** shows exactly what the endpoint receives for
@@ -223,16 +210,6 @@ instructions and conversation context. See [Google setup and fallback rules](doc
   Additional rules; **Revert** returns to the built-in prompt
 - **Session translation context** keeps terminology consistent. Expand
   **Compaction settings** to adjust the idle time and size threshold.
-
-Create agents against **Translate (ACP)**, **Translate (Claude Code)**, or
-**Translate (Codex)**. Provider-list icons retain Claude's and Codex's native
-logos with a small translation badge at the bottom right. The generic ACP wrapper
-uses Paseo's agent fallback icon with the same badge. ACP sessions spawn the inner agent through the
-translating proxy with the session's own environment (daemon and
-`agent.session_open` hook variables, minus the translation bridge id), so
-wrapped agents that read per-session credentials work as they do under a
-natively spawned provider; the direct providers talk to Claude Code or Codex
-natively.
 
 ## Claude cache countdown and AFK compaction
 
@@ -454,7 +431,7 @@ is snapshotted at registration. Server-side and daemon-log text stays English.
 ## Develop
 
 ```bash
-npm install
+npm ci
 npm run build      # regenerates server/claude-provider.dist.cjs (commit it)
 npm run typecheck
 npm test
@@ -484,11 +461,27 @@ After editing plugin source, apply changes with `paseo plugin reload translate`.
 Reloading the provider plugin can affect active sessions; obtain explicit
 approval before running it while sessions are in use.
 
+### Translation transport limits
+
+With backups configured, the [timeout budget](docs/translation-services.md#fallback-and-timeouts)
+covers the whole chain. Streaming calls ignore keep-alive comments for timeout purposes.
+Display and compaction requests try streaming first. If a gateway refuses
+streaming, the plugin tries one plain completion. It also accepts a JSON
+response to a streaming request.
+
+Every unary, JSON-to-stream, and SSE response has an **8 MiB wire-byte ceiling**.
+SSE additionally stops after **200,000 events**, **400,000 translated characters**,
+or **10 minutes**. The reader yields to the event loop after every network chunk
+and every 2,048 events, including the final chunk, so continuous traffic cannot
+starve timers and diagnostics. A parser, size, or downstream callback failure
+aborts and cancels the original request before stream-first fallback starts.
+
 ## Limitations
 
-- **Installing this plugin replaces the assistant-message, user-message, and reasoning
-  rendering for every agent on the daemon** with this plugin's translated views (timeline
-  transformers are app-wide), not just agents using the Translate provider.
+- Timeline transformers register app-wide. By default, translation applies
+  only to Translate agents. **Translate every agent's timeline** extends
+  reply and optional thinking translation to native agents. Their prompts
+  remain unchanged.
   Reasoning keeps a muted style so it never looks like a reply; when thinking
   translation is off (the default) the muted view shows the original text.
   Reasoning also keeps the host's collapse behavior: expanded while the
@@ -532,13 +525,11 @@ approval before running it while sessions are in use.
   one tagged endpoint call (parse failure falls back to per-item). `busy`
   refusals still back off longer with jitter if the pending-job cap is hit,
   then degrade to direct unary calls.
-- Prompt turns pay one extra translation round trip before the agent starts.
+- Uncached prompts that need translation wait for it before the agent starts.
 - Session translation context resends recent translation history with each
-  endpoint call (bounded by the compaction threshold and the twice-size
+  contextual LLM call (bounded by the compaction threshold and the twice-size
   trim) plus up to 8k chars of opposite-direction pairs; turn it off to
   minimize endpoint spend.
-- The inner agent command is split on spaces; quoted arguments are not
-  supported in the settings UI.
 - `prompt_cache_key` is only a hint: gateways that ignore it still serve every
   request, just without the shared prefix cache. Other gateways that reject
   this field may fail even with an automatically derived key.
