@@ -48462,6 +48462,9 @@ var TRANSLATE_PROVIDER_IDS = [
   TRANSLATE_CLAUDE_PROVIDER_ID,
   TRANSLATE_CODEX_PROVIDER_ID
 ];
+function isTranslateProvider(provider) {
+  return TRANSLATE_PROVIDER_IDS.some((id2) => id2 === provider);
+}
 var TRANSLATE_AGENT_ID_ENV = "PASEO_TRANSLATE_AGENT_ID";
 function resolveTranslationContextKey(env, fallback) {
   const agentId = env[TRANSLATE_AGENT_ID_ENV]?.trim();
@@ -48536,8 +48539,6 @@ var translateSettings = (0, import_plugin.defineSettings)({
     endpointProtocol: external_exports.enum(["responses", "chat-completions"]).default("responses"),
     /** Opt in to Fast processing. Unset leaves the endpoint's default tier intact. */
     endpointFastMode: external_exports.boolean().optional(),
-    /** Unset on older installs. All three Translate providers share the order by default. */
-    endpointOrderScope: external_exports.enum(["all", "claude"]).optional(),
     primaryPosition: external_exports.number().int().min(0).max(MAX_FALLBACK_ENDPOINTS).optional(),
     fallbackEndpoints: external_exports.array(fallbackEndpoint).max(MAX_FALLBACK_ENDPOINTS).optional(),
     /**
@@ -49336,11 +49337,6 @@ async function completeWithHiddenBackend(backend, request, timeoutMs, deadline =
   return attempt(deadline - Date.now(), (signal) => request.client.complete(request.messages, { signal, deadline }));
 }
 
-// server/translation-scope.ts
-function usesEndpointOrder(provider, settings) {
-  return provider === TRANSLATE_CLAUDE_PROVIDER_ID || settings.endpointOrderScope !== "claude" && TRANSLATE_PROVIDER_IDS.some((id2) => id2 === provider);
-}
-
 // server/prompt-text.ts
 var step3 = createStepTracer();
 async function translatePromptFragment(text, translate) {
@@ -49492,7 +49488,7 @@ function createTranslator(deps) {
   const inflight = deps.inflight ?? createTranslationInflightRegistry();
   const upstream = upstreamGateFor(deps);
   function scopedSettings(values, key) {
-    if (!values.fallbackEndpoints?.length || usesEndpointOrder(deps.providerFor?.(key), values)) return values;
+    if (!values.fallbackEndpoints?.length || isTranslateProvider(deps.providerFor?.(key))) return values;
     return { ...values, fallbackEndpoints: void 0 };
   }
   const claudePrefix = (id2) => deps.originalNamespace ?? (deps.providerFor?.(id2) === TRANSLATE_CLAUDE_PROVIDER_ID ? "claude:" : "");

@@ -196,10 +196,9 @@ Open **Translate → Agent translation order** in Paseo.
 
 ![Google Cloud selected at position 4, with the Move to buttons on the right](docs/agent-translation-order.png)
 
-**Scope on upgrade.** By default, Translate (Claude Code), Translate (Codex)
-and Translate (ACP) share the order, including existing configurations.
-Select **Claude Code only** to keep Codex and ACP on the original endpoint.
-Native agents are unaffected. Hidden Claude prompt translation remains opt-in.
+Translate (Claude Code), Translate (Codex) and Translate (ACP) share one
+order. Native agents never use the additional services. Hidden Claude
+prompt translation remains opt-in.
 
 If a service runs out of quota or becomes unavailable, the plugin tries the next
 one. Each service may receive your text and incur charges. LLMs may also receive

@@ -31,6 +31,7 @@ import {
   TRANSLATION_TEXT_LIMIT,
   TRANSLATE_CLAUDE_PROVIDER_ID,
   displayTranslationDirectionEnabled,
+  isTranslateProvider,
   resolveLanguagePair,
   resolveTranslationBatchSystemPrompt,
   resolveTranslationSystemPrompt,
@@ -44,7 +45,6 @@ import {
   type TranslateDirection,
   type TranslateSettingsValues,
 } from "../shared/translate";
-import { usesEndpointOrder } from "./translation-scope";
 import { TRANSLATION_BUSY_MESSAGE, TRANSLATION_ROUTE_FAILED } from "../shared/translation-retry";
 import {
   isSerializedAttachment,
@@ -343,7 +343,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
   const inflight = deps.inflight ?? createTranslationInflightRegistry();
   const upstream = upstreamGateFor(deps);
   function scopedSettings(values: TranslateSettingsValues, key?: string): TranslateSettingsValues {
-    if (!values.fallbackEndpoints?.length || usesEndpointOrder(deps.providerFor?.(key), values)) return values;
+    if (!values.fallbackEndpoints?.length || isTranslateProvider(deps.providerFor?.(key))) return values;
     return { ...values, fallbackEndpoints: undefined };
   }
 
@@ -1264,7 +1264,7 @@ export function createTranslateHandler(
     const callOptions = { contextKey: input.sessionKey, signal: controller.signal };
     const work = (async () => {
       const values = await deps.loadConfig();
-      routed = !!values.fallbackEndpoints?.length && usesEndpointOrder(deps.providerFor?.(input.sessionKey), values);
+      routed = !!values.fallbackEndpoints?.length && isTranslateProvider(deps.providerFor?.(input.sessionKey));
       if (!displayTranslationDirectionEnabled(values, input.direction)) {
         // Matching display switch off: the renderer keeps the original text.
         return { text: input.text };

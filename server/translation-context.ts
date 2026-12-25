@@ -10,13 +10,13 @@ const step = createStepTracer();
 import type { TranslationCacheStore } from "./translation-cache-store";
 import type { PromptCacheKeyManager } from "./prompt-cache-key";
 import {
+  isTranslateProvider,
   resolveLanguagePair,
   unwrapTranslationInput,
   wrapTranslationInput,
   type TranslateDirection,
   type TranslateSettingsValues,
 } from "../shared/translate";
-import { usesEndpointOrder } from "./translation-scope";
 
 /** One committed translation exchange: the wrapped source and its translation. */
 export interface TranslationTurn {
@@ -197,7 +197,7 @@ export function createTranslationContextManager(deps: TranslationContextManagerD
     state.compacting = true;
     try {
       // NMT translates source text only. Never send it compaction instructions.
-      const backups = usesEndpointOrder(state.provider, values) ? values.fallbackEndpoints?.filter(e => e.protocol !== "google-nmt") : undefined;
+      const backups = isTranslateProvider(state.provider) ? values.fallbackEndpoints?.filter(e => e.protocol !== "google-nmt") : undefined;
       const client = createTranslationClient(
         {
           allowLegacyEof: !backups?.length,
@@ -217,7 +217,7 @@ export function createTranslationContextManager(deps: TranslationContextManagerD
           fetchFn: deps.fetchFn,
           currentSettings: async () => {
             const current = await deps.loadConfig();
-            return usesEndpointOrder(state.provider, current) ? current : undefined;
+            return isTranslateProvider(state.provider) ? current : undefined;
           },
           primaryPosition: values.fallbackEndpoints?.slice(0, values.primaryPosition ?? 0)
             .filter(e => e.protocol !== "google-nmt").length,

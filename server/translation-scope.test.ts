@@ -20,7 +20,7 @@ function translated() {
 }
 
 describe("agent translation order", () => {
-  it.each(TRANSLATE_PROVIDER_IDS)("uses the order for %s on upgrade and respects a later opt-out", async provider => {
+  it.each(TRANSLATE_PROVIDER_IDS)("shares the order for %s prompts and replies, including a reordered first choice", async provider => {
     const values = settings();
     const scope = createTranslationScope();
     scope.record("host-agent", provider);
@@ -35,15 +35,11 @@ describe("agent translation order", () => {
     expect(await display.translateStream("Run tests", "agent-to-user", () => {}, reply)).toBe("translated");
     expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([original, extra, original, extra].map(s => s + "/chat/completions"));
 
-    values.endpointOrderScope = "claude";
+    values.primaryPosition = 1;
     fetchFn.mockClear();
-    const attempts = await Promise.allSettled([
-      prompt.translate("修复问题", "user-to-agent", input),
-      display.translate("Fix it", "agent-to-user", reply),
-    ]);
-    const enabled = provider === "translate-claude";
-    expect(attempts.map(a => a.status)).toEqual(Array(2).fill(enabled ? "fulfilled" : "rejected"));
-    expect(fetchFn.mock.calls.filter(([url]) => String(url).startsWith(extra))).toHaveLength(enabled ? 2 : 0);
+    expect(await prompt.translate("修复问题", "user-to-agent", input)).toBe("translated");
+    expect(await display.translate("Fix it", "agent-to-user", reply)).toBe("translated");
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual(Array(2).fill(extra + "/chat/completions"));
   });
 
   it("never selects additional services for native, unverified or closed agents", async () => {
@@ -60,18 +56,36 @@ describe("agent translation order", () => {
     expect(fetchFn.mock.calls.map(([url]) => url)).toEqual(Array(3).fill(original + "/chat/completions"));
   });
 
-  it("does not forward to a service after scope narrows while the primary is in flight", async () => {
+  it("does not forward to a service after the session closes while the primary is in flight", async () => {
     const values = settings();
+    const scope = createTranslationScope();
+    scope.record("live", "translate-codex");
     const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () => {
-      values.endpointOrderScope = "claude";
+      scope.close("live");
       return new Response("", { status: 429 });
     });
-    const tr = createTranslator({ loadConfig: async () => values, fetchFn, providerFor: () => "translate-codex" });
-    await expect(tr.translate("Try once", "agent-to-user")).rejects.toThrow("settings changed");
+    const tr = createTranslator({ loadConfig: async () => values, fetchFn, providerFor: scope.providerFor });
+    await expect(tr.translate("Try once", "agent-to-user", { contextKey: "live" })).rejects.toThrow("settings changed");
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
-  it.each(TRANSLATE_PROVIDER_IDS)("rechecks %s compaction scope using the original owner", async provider => {
+  it("never sends a summary to a service removed during a failed compaction request", async () => {
+    let now = 1000;
+    const values = { ...settings(), translationContextIdleMinutes: 1, translationContextMaxChars: 5 };
+    const fetchFn = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
+      values.fallbackEndpoints = [];
+      return new Response("", { status: 429 });
+    }).mockResolvedValueOnce(translated());
+    const context = createTranslationContextManager({
+      loadConfig: async () => values, fetchFn, now: () => now, sweepIntervalMs: 0,
+    });
+    context.record("session", "user-to-agent", "hello", "你好", "translate-codex");
+    now += 61_000;
+    await context.sweep();
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([original + "/chat/completions"]);
+  });
+
+  it.each([...TRANSLATE_PROVIDER_IDS, "native"])("uses the recorded %s owner for compaction", async provider => {
     let now = 500;
     const values = { ...settings(), translationContextIdleMinutes: 1, translationContextMaxChars: 5, primaryPosition: 1 };
     const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () => translated());
@@ -79,11 +93,10 @@ describe("agent translation order", () => {
     const context = createTranslationContextManager({ loadConfig, fetchFn, now: () => now, sweepIntervalMs: 0 });
     const tr = createTranslator({ loadConfig, fetchFn, context, providerFor: () => provider });
     await tr.translate("A long sentence", "agent-to-user", { contextKey: "inner" });
-    values.endpointOrderScope = "claude";
     now += 61000;
     await context.sweep();
     expect(fetchFn.mock.calls.map(([url]) => url)).toEqual(
-      [extra, provider === "translate-claude" ? extra : original].map(s => s + "/chat/completions"));
+      Array(2).fill((provider === "native" ? original : extra) + "/chat/completions"));
   });
 });
 

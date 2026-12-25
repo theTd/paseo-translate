@@ -47,7 +47,7 @@ import {
   assertConfigured,
   TRANSLATE_AGENT_ID_ENV,
   TRANSLATE_PROVIDER_ID, TRANSLATE_CLAUDE_PROVIDER_ID, TRANSLATE_CODEX_PROVIDER_ID,
-  TRANSLATE_PROVIDER_IDS,
+  isTranslateProvider,
   translateProvidersRpc,
   translateSettings,
   translateStreamCancelRpc,
@@ -227,7 +227,7 @@ export default function contribute(server: PluginServerContext) {
   // path could not share a transcript with the client display path (which
   // scopes by agent id) and memories would orphan on every restart.
   const offSessionOpen = server.before("agent.session_open", ({ request }) => {
-    if (!(TRANSLATE_PROVIDER_IDS as readonly string[]).includes(request.provider)) return;
+    if (!isTranslateProvider(request.provider)) return;
     scope.record(request.agentId, request.provider);
     return { ...request, env: { ...request.env, [TRANSLATE_AGENT_ID_ENV]: request.agentId } };
   });

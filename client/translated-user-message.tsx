@@ -6,7 +6,7 @@ import {
   type PluginTimelineItemProps,
 } from "@getpaseo/plugin/client";
 import {
-  TRANSLATE_PROVIDER_IDS,
+  isTranslateProvider,
   isUserPromptTranslationEligible,
   translateSettings,
   type TranslatedUserMessageData,
@@ -41,8 +41,7 @@ export function TranslatedUserMessage(props: PluginTimelineItemProps<TranslatedU
     settings.status === "ready"
       ? `${settings.values.userLanguage}>${settings.values.agentLanguage}`
       : null;
-  const ownedByTranslateProvider =
-    provider !== null && (TRANSLATE_PROVIDER_IDS as readonly string[]).includes(provider);
+  const ownedByTranslateProvider = isTranslateProvider(provider);
   const eligible = isUserPromptTranslationEligible({
     text: data.text,
     translatePrompts: settings.status === "ready" && settings.values.translatePrompts,

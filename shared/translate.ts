@@ -21,6 +21,10 @@ export const TRANSLATE_PROVIDER_IDS = [
   TRANSLATE_CODEX_PROVIDER_ID,
 ] as const;
 
+export function isTranslateProvider(provider: string | null | undefined): boolean {
+  return TRANSLATE_PROVIDER_IDS.some(id => id === provider);
+}
+
 /**
  * Env var the plugin injects in `before("agent.session_open")` so a provider
  * session can recover the paseo agent id. The daemon hands providers a fresh
@@ -183,8 +187,6 @@ export const translateSettings = defineSettings({
     endpointProtocol: z.enum(["responses", "chat-completions"]).default("responses"),
     /** Opt in to Fast processing. Unset leaves the endpoint's default tier intact. */
     endpointFastMode: z.boolean().optional(),
-    /** Unset on older installs. All three Translate providers share the order by default. */
-    endpointOrderScope: z.enum(["all", "claude"]).optional(),
     primaryPosition: z.number().int().min(0).max(MAX_FALLBACK_ENDPOINTS).optional(),
     fallbackEndpoints: z.array(fallbackEndpoint).max(MAX_FALLBACK_ENDPOINTS).optional(),
     /**

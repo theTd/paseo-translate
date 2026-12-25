@@ -50,7 +50,6 @@ export interface Draft {
   endpointModel: string;
   endpointProtocol: TranslateSettingsValues["endpointProtocol"];
   endpointFastMode: boolean;
-  endpointOrderScope: "claude" | "all";
   // A single null marks the original endpoint, which keeps its existing settings.
   // Move whole rows so uncontrolled credential inputs follow their endpoint.
   endpointOrder: (FallbackDraft | null)[];
@@ -90,7 +89,6 @@ function draftFrom(settings: ReadySettings): Draft {
     endpointProtocol: values.endpointProtocol,
     endpointFastMode: values.endpointFastMode ?? false,
     endpointOrder,
-    endpointOrderScope: values.endpointOrderScope ?? "all",
     reasoningEffort: values.translationReasoningEffort,
     systemPrompt: values.translationSystemPrompt,
     domainContext: values.translationDomainContext,
@@ -411,7 +409,6 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
         endpointFastMode: active.endpointFastMode,
         fallbackEndpoints,
         primaryPosition,
-        endpointOrderScope: active.endpointOrderScope,
         translationReasoningEffort: active.reasoningEffort,
         // An unedited copy of the seeded built-in template resolves to the
         // same prompt, but saved verbatim it would stop following built-in
@@ -567,21 +564,6 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
         trailing={test.trigger}
         info={<Text style={mutedStyle}>{t("endpointOrderHint")}</Text>}
       >
-        {hasOrder && (
-          <SettingsCard>
-            <SettingsSelect
-              label={t("orderScope")}
-              hint={t(active.endpointOrderScope === "all" ? "orderScopeHint" : "scopeClaudeHint")}
-              value={active.endpointOrderScope}
-              options={[
-                { label: t("scopeAll"), value: "all" },
-                { label: t("scopeClaude"), value: "claude" },
-              ]}
-              onValueChange={(endpointOrderScope) => patch({ endpointOrderScope })}
-              disabled={settings.saving}
-            />
-          </SettingsCard>
-        )}
         {test.menu(active, index, ready.values.endpointBaseUrl)}
         <View onLayout={event => test.setWide(event.nativeEvent.layout.width >= 600)}
           style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
