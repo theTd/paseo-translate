@@ -64,7 +64,7 @@ it("isolates NMT results by producing endpoint, survives reordering and skips co
   const cacheStore = createMemoryTranslationCacheStore();
   const fetchFn = vi.fn<typeof fetch>().mockImplementation(async url =>
     url === GOOGLE_NMT_URL ? answer(["Test it"]) : new Response("",{status:402}));
-  const make = (allow:boolean) => createTranslator({loadConfig, fetchFn, cacheStore, context, allowFallback:()=>allow});
+  const make = (allow:boolean) => createTranslator({loadConfig, fetchFn, cacheStore, context, providerFor: () => allow ? "translate-claude" : undefined});
   const tr = make(true);
   const opts = {contextKey:"agent"};
   const input = "请测试";
@@ -87,7 +87,7 @@ it("sends raw batch items only and caches every item in the NMT namespace", asyn
   const settings = translateSettings.schema.parse({userLanguage:"zh-CN",agentLanguage:"en",translationContextEnabled:false,
     endpointBaseUrl:"https://primary.example",endpointModel:"m",fallbackEndpoints:[backup]});
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response("",{status:429})).mockResolvedValueOnce(answer(["一","二"]));
-  const tr = createTranslator({loadConfig:async()=>settings,fetchFn,allowFallback:()=>true});
+  const tr = createTranslator({loadConfig:async()=>settings,fetchFn,providerFor: () => "translate-claude"});
   expect(await tr.translateMany(["one","two"],"agent-to-user")).toEqual(["一","二"]);
   expect(JSON.parse(String(fetchFn.mock.calls[1]?.[1]?.body)).q).toEqual(["one","two"]);
   settings.fallbackEndpoints = [];
@@ -99,7 +99,7 @@ it("sends a new uncached prompt to the first chosen service, not the original UR
     endpointBaseUrl:"https://primary.example",endpointModel:"m",fallbackEndpoints:[backup], primaryPosition:1});
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(answer(["Run the tests."]))
     .mockResolvedValueOnce(Response.json({output:[{type:"message",content:[{type:"output_text",text:"Fix it."}]}]}));
-  const tr = createTranslator({loadConfig:async()=>settings,fetchFn,allowFallback:()=>true});
+  const tr = createTranslator({loadConfig:async()=>settings,fetchFn,providerFor: () => "translate-claude"});
   expect(await tr.translate("请测试","user-to-agent")).toBe("Run the tests.");
   settings.primaryPosition = 0;
   expect(await tr.translate("请修复","user-to-agent")).toBe("Fix it.");
@@ -121,7 +121,7 @@ it("keeps a valid sibling on a damaged NMT batch without replaying paid calls", 
     endpointBaseUrl:"https://primary.example",endpointModel:"m",fallbackEndpoints:[backup]});
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response("",{status:402}))
     .mockResolvedValueOnce(answer(["一","损坏"]));
-  const tr = createTranslator({loadConfig:async()=>settings,fetchFn,allowFallback:()=>true});
+  const tr = createTranslator({loadConfig:async()=>settings,fetchFn,providerFor: () => "translate-claude"});
   await expect(tr.translateMany(["one","run `foo`"],"agent-to-user")).rejects.toThrow("structure");
   expect(await tr.translate("one","agent-to-user")).toBe("一");
   expect(await tr.getCachedTranslation("run `foo`","agent-to-user")).toBeUndefined();
@@ -133,7 +133,7 @@ it("sends only damaged items to the next configured service", async () => {
     endpointBaseUrl:"https://primary.example",endpointModel:"m",fallbackEndpoints:[backup],primaryPosition:1});
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(answer(["一","损坏"]))
     .mockResolvedValueOnce(Response.json({output:[{type:"message",content:[{type:"output_text",text:"执行 `foo`"}]}]}));
-  const tr = createTranslator({loadConfig:async()=>settings,fetchFn,allowFallback:()=>true});
+  const tr = createTranslator({loadConfig:async()=>settings,fetchFn,providerFor: () => "translate-claude"});
   expect(await tr.translateMany(["one","run `foo`"],"agent-to-user")).toEqual(["一","执行 `foo`"]);
   expect(fetchFn).toHaveBeenCalledTimes(2);
   settings.fallbackEndpoints = [];
@@ -151,7 +151,7 @@ it.each([
     endpointBaseUrl:"https://primary.example",endpointModel:"m",fallbackEndpoints:[backup],primaryPosition:1});
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({error},{status:403}))
     .mockResolvedValueOnce(Response.json({output:[{type:"message",content:[{type:"output_text",text:"检查"}]}]}));
-  const tr = createTranslator({loadConfig:async()=>settings,fetchFn,allowFallback:()=>true});
+  const tr = createTranslator({loadConfig:async()=>settings,fetchFn,providerFor: () => "translate-claude"});
   const result = tr.translate("    Note (important): restart", "agent-to-user");
   if (quota) await expect(result).resolves.toBe("检查");
   else await expect(result).rejects.toThrow("403");
@@ -162,7 +162,7 @@ it("keeps a sibling translation when an oversized item cannot be sent", async ()
   const settings = translateSettings.schema.parse({userLanguage:"zh-CN",agentLanguage:"en",translationContextEnabled:false,
     endpointBaseUrl:"https://primary.example",endpointModel:"m",fallbackEndpoints:[backup]});
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response("",{status:402})).mockResolvedValueOnce(answer(["OK"]));
-  const tr = createTranslator({loadConfig:async()=>settings,fetchFn,allowFallback:()=>true});
+  const tr = createTranslator({loadConfig:async()=>settings,fetchFn,providerFor: () => "translate-claude"});
   await expect(tr.translateMany(["好的","文".repeat(32000)],"user-to-agent")).rejects.toThrow();
   expect(await tr.getCachedTranslation("好的","user-to-agent")).toBe("OK");
   expect(JSON.parse(String(fetchFn.mock.calls[1][1]?.body)).q).toEqual(["好的"]);

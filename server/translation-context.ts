@@ -16,6 +16,7 @@ import {
   type TranslateDirection,
   type TranslateSettingsValues,
 } from "../shared/translate";
+import { usesEndpointOrder } from "./translation-scope";
 
 /** One committed translation exchange: the wrapped source and its translation. */
 export interface TranslationTurn {
@@ -32,7 +33,6 @@ export interface TranslationContextSnapshot {
 export interface TranslationContextManagerDeps {
   loadConfig(): Promise<TranslateSettingsValues>;
   fetchFn?: typeof fetch;
-  allowFallback?: (key: string) => boolean;
   /**
    * Persistence for compacted terminology memories (keyed by scope), so a
    * daemon restart keeps the established conventions. The translation cache
@@ -53,7 +53,7 @@ export interface TranslationContextManagerDeps {
 }
 
 interface ScopeState {
-  claudeScope?: boolean;
+  provider?: string;
   memory: string;
   turns: Record<TranslateDirection, TranslationTurn[]>;
   /** Sum of kept turn text lengths across both directions. */
@@ -197,7 +197,7 @@ export function createTranslationContextManager(deps: TranslationContextManagerD
     state.compacting = true;
     try {
       // NMT translates source text only. Never send it compaction instructions.
-      const backups = state.claudeScope ? values.fallbackEndpoints?.filter(e => e.protocol !== "google-nmt") : undefined;
+      const backups = usesEndpointOrder(state.provider, values) ? values.fallbackEndpoints?.filter(e => e.protocol !== "google-nmt") : undefined;
       const client = createTranslationClient(
         {
           allowLegacyEof: !backups?.length,
@@ -215,6 +215,10 @@ export function createTranslationContextManager(deps: TranslationContextManagerD
         backups,
         {
           fetchFn: deps.fetchFn,
+          currentSettings: async () => {
+            const current = await deps.loadConfig();
+            return usesEndpointOrder(state.provider, current) ? current : undefined;
+          },
           primaryPosition: values.fallbackEndpoints?.slice(0, values.primaryPosition ?? 0)
             .filter(e => e.protocol !== "google-nmt").length,
         },
@@ -313,6 +317,7 @@ export function createTranslationContextManager(deps: TranslationContextManagerD
       direction: TranslateDirection,
       user: string,
       assistant: string,
+      provider?: string,
     ): void {
       const state = scopeState(scopeKey);
       const turn: TranslationTurn = { user, assistant };
@@ -322,7 +327,7 @@ export function createTranslationContextManager(deps: TranslationContextManagerD
       state.chars += user.length + assistant.length;
       // A later close or history-cache eviction must not change the owner
       // of a pending compaction. Credentials are always loaded at execution.
-      state.claudeScope = deps.allowFallback?.(scopeKey);
+      state.provider = provider;
       state.dirty = true;
       state.lastActivityAt = now();
     },

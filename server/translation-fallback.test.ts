@@ -86,7 +86,7 @@ it("does not repeat an exhausted HTTP chain through the session backend or the r
   });
   const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () => new Response("secret", { status: 503 }));
   const translator = createTranslator({
-    loadConfig, fetchFn, allowFallback: key => key === "claude",
+    loadConfig, fetchFn, providerFor: key => key === "claude" ? "translate-claude" : undefined,
     context: createTranslationContextManager({ loadConfig, sweepIntervalMs: 0 }),
     backendFactory: { create: createHttpTranslationBackend },
   });
@@ -117,9 +117,9 @@ it("checks the host provider for historical sessions after reload", async () => 
     },
   }) } } } as unknown as Parameters<typeof scope.resolve>[1];
   for (const id of ["history", "other", "unknown"]) await scope.resolve(id, context);
-  expect(scope.allowFallback("history")).toBe(true);
-  expect(scope.allowFallback("other")).toBe(false);
-  expect(scope.allowFallback("unknown")).toBe(false);
+  expect(scope.providerFor("history")).toBe("translate-claude");
+  expect(scope.providerFor("other")).toBe("translate-codex");
+  expect(scope.providerFor("unknown")).toBe(undefined);
 });
 
 it.each(["disconnect", "stall"])("keeps a backup available before the first translated token: %s", async mode => {
@@ -144,9 +144,9 @@ it("compacts Claude context through the backup when primary quota runs out", asy
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response("", { status: 429 })).mockResolvedValueOnce(ok());
   const context = createTranslationContextManager({
     loadConfig: async () => ({ ...settings, translationContextIdleMinutes: 1, translationContextMaxChars: 5 }),
-    fetchFn, allowFallback: key => key === "claude", now: () => now, sweepIntervalMs: 0,
+    fetchFn, now: () => now, sweepIntervalMs: 0,
   });
-  context.record("claude", "user-to-agent", "hello", "你好");
+  context.record("claude", "user-to-agent", "hello", "你好", "translate-claude");
   now += 61000;
   await context.sweep();
   expect(fetchFn.mock.calls[1]?.[0]).toBe(backup.baseUrl + "/chat/completions");
@@ -161,7 +161,7 @@ it("preserves completed translations and the prompt cache epoch after adding or 
   const loadConfig = async () => settings;
   const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () =>
     Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: "done" }] }] }));
-  const translator = createTranslator({ loadConfig, fetchFn, sessionManager, allowFallback: () => true,
+  const translator = createTranslator({ loadConfig, fetchFn, sessionManager, providerFor: () => "translate-claude",
     context: createTranslationContextManager({ loadConfig, sweepIntervalMs: 0 }) });
   const request = () => translator.translate("review this", "agent-to-user", { contextKey: "agent" });
   expect(await request()).toBe("done");
@@ -179,9 +179,9 @@ it("keeps a live session authorized after more than 512 other agents", async () 
   const scope = createTranslationScope();
   scope.record("live", "translate-claude");
   for (let i = 0; i < 550; i++) scope.record(String(i), "translate-claude");
-  expect(scope.allowFallback("live")).toBe(true);
+  expect(scope.providerFor("live")).toBe("translate-claude");
   scope.close("live");
-  expect(scope.allowFallback("live")).toBe(false);
+  expect(scope.providerFor("live")).toBe(undefined);
 });
 
 it("switches after a buffered partial but never commits a failed stream", async () => {
@@ -227,7 +227,7 @@ it("never joins another provider's in-flight fallback route when context is off"
   });
   const fetchFn = vi.fn<typeof fetch>().mockImplementation(async url =>
     String(url).includes("backup.example") ? ok() : new Response("", { status: 429 }));
-  const tr = createTranslator({ inflight, loadConfig, fetchFn, allowFallback: key => key === "claude" });
+  const tr = createTranslator({ inflight, loadConfig, fetchFn, providerFor: key => key === "claude" ? "translate-claude" : undefined });
   const [a,b] = await Promise.allSettled(["claude","other"].map(contextKey =>
     tr.translate("hello there", "agent-to-user", { contextKey })));
   expect(a.status).toBe("fulfilled");

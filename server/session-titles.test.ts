@@ -59,7 +59,7 @@ describe("session title display translation", () => {
   it("recovers the Claude original without a live agent ID or network call", async () => {
     const cacheStore = createMemoryTranslationCacheStore();
     const deps = { loadConfig: async () => values, cacheStore, originalNamespace: "claude:" };
-    const writer = createTranslator({ ...deps, allowFallback: id => id === "live", fetchFn: translatingFetch() });
+    const writer = createTranslator({ ...deps, providerFor: id => id === "live" ? "translate-claude" : undefined, fetchFn: translatingFetch() });
     const title = await writer.translate("Hallo Welt", "user-to-agent", { contextKey: "live" });
     const reader = createTranslator(deps);
     const sessions = await translateSessionTitlesForDisplay([session(title)], {

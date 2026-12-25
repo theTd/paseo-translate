@@ -14,7 +14,13 @@ type Backup = NonNullable<TranslateSettingsValues["fallbackEndpoints"]>[number];
 export function createTranslationClient(
   primary: LlmEndpointConfig,
   backups: readonly Backup[] | undefined,
-  options: { primaryPosition?: number; fetchFn?: typeof fetch; source?: TranslationSource; onSuccess?: (backup?: Backup) => void },
+  options: {
+    primaryPosition?: number;
+    fetchFn?: typeof fetch;
+    source?: TranslationSource;
+    onSuccess?: (backup?: Backup) => void;
+    currentSettings?: () => Promise<TranslateSettingsValues | undefined>;
+  },
 ): LlmClient {
   if (!backups?.length) return createLlmClient(primary, options);
   function exhausted(reason: string): Error {
@@ -24,6 +30,13 @@ export function createTranslationClient(
   }
   const endpoints: (Backup | LlmEndpointConfig)[] = [...backups];
   endpoints.splice(Math.min(options.primaryPosition ?? 0, endpoints.length), 0, primary);
+
+  async function stillEnabled(endpoint: Backup): Promise<boolean> {
+    if (!options.currentSettings || endpoint === primary) return true;
+    const current = await options.currentSettings();
+    return !!current?.fallbackEndpoints?.some(e => e.protocol === endpoint.protocol &&
+      e.baseUrl === endpoint.baseUrl && e.model === endpoint.model && e.apiKey === endpoint.apiKey);
+  }
 
   function canAdvance(error: unknown, index: number): boolean {
     if (error instanceof EndpointUnavailable) return true;
@@ -44,6 +57,11 @@ export function createTranslationClient(
     for (let index = start; index < endpoints.length; index++) {
       const endpoint = endpoints[index];
       if (request?.signal?.aborted) throw new LlmRequestCanceledError();
+      // A queued call or a later hop must respect a scope change or a removed key.
+      if (endpoint !== primary && !(await stillEnabled(endpoint))) {
+        if (index === endpoints.length - 1) throw exhausted("settings changed");
+        continue;
+      }
       // Preserve a healthy primary's normal timeout regardless of list length.
       if (deadline <= Date.now()) break;
       const timeoutMs = index === 0 ? primary.timeoutMs
@@ -92,6 +110,10 @@ export function createTranslationClient(
           }, attempt));
         } catch (error) {
           if (!(error instanceof StreamRefusedError) || emitted) throw error;
+          if (endpoint !== primary && !(await stillEnabled(endpoint))) {
+            if (index === endpoints.length - 1) throw exhausted("settings changed");
+            continue;
+          }
           // Retry just this endpoint without streaming, never the whole list.
           return success(await client.complete(messages, attempt));
         }

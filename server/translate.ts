@@ -28,6 +28,7 @@ import type { TranslationSessionManager } from "./translation-session";
 import { completeWithHiddenBackend, type TranslationBackend, type TranslationBackendFactory } from "./translation-backend";
 import {
   TRANSLATION_TEXT_LIMIT,
+  TRANSLATE_CLAUDE_PROVIDER_ID,
   displayTranslationDirectionEnabled,
   resolveLanguagePair,
   resolveTranslationBatchSystemPrompt,
@@ -42,6 +43,7 @@ import {
   type TranslateDirection,
   type TranslateSettingsValues,
 } from "../shared/translate";
+import { usesEndpointOrder } from "./translation-scope";
 import { TRANSLATION_BUSY_MESSAGE, TRANSLATION_ROUTE_FAILED } from "../shared/translation-retry";
 import {
   isSerializedAttachment,
@@ -107,7 +109,7 @@ export interface TranslatorDeps {
   sessionManager?: TranslationSessionManager;
   /** Optional provider-specific hidden session backend. HTTP remains the fallback. */
   backendFactory?: TranslationBackendFactory;
-  allowFallback?: (contextKey?: string) => boolean;
+  providerFor?: (contextKey?: string) => string | undefined;
   originalNamespace?: string;
 }
 
@@ -340,11 +342,11 @@ export function createTranslator(deps: TranslatorDeps): Translator {
   const inflight = deps.inflight ?? createTranslationInflightRegistry();
   const upstream = upstreamGateFor(deps);
   function scopedSettings(values: TranslateSettingsValues, key?: string): TranslateSettingsValues {
-    if (!values.fallbackEndpoints?.length || deps.allowFallback?.(key)) return values;
+    if (!values.fallbackEndpoints?.length || usesEndpointOrder(deps.providerFor?.(key), values)) return values;
     return { ...values, fallbackEndpoints: undefined };
   }
 
-  const claudePrefix = (id?: string) => deps.originalNamespace ?? (deps.allowFallback?.(id) ? "claude:" : "");
+  const claudePrefix = (id?: string) => deps.originalNamespace ?? (deps.providerFor?.(id) === TRANSLATE_CLAUDE_PROVIDER_ID ? "claude:" : "");
   function lookupTranslation(key: string, values: TranslateSettingsValues) {
     const primary = cache.get(key);
     if (primary !== undefined) return primary;
@@ -385,7 +387,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     timeoutMs: number;
     direction: TranslateDirection;
     contextMaxChars: number;
-    recordContext?: { scopeKey: string };
+    recordContext?: { scopeKey: string; provider?: string };
   };
   type SetupResult = { trivial: string } | { cached: string } | PreparedMiss;
   type CacheLookup = { trivial: string } | {
@@ -514,6 +516,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       {
         fetchFn: deps.fetchFn,
         primaryPosition: values.primaryPosition,
+        currentSettings: async () => scopedSettings(await deps.loadConfig(), contextKey),
         source: { texts: [text], pair },
         onSuccess: (backup) => {
           source.prefix = backup ? backupPrefix(backup) : "";
@@ -553,7 +556,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       timeoutMs: values.translationTimeoutMs,
       direction,
       contextMaxChars: values.translationContextMaxChars,
-      ...(scopeKey !== undefined ? { recordContext: { scopeKey } } : {}),
+      ...(scopeKey !== undefined ? { recordContext: { scopeKey, provider: deps.providerFor?.(contextKey) } } : {}),
     } as const;
   }
 
@@ -598,6 +601,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
         direction,
         prepared.userContent,
         translated,
+        prepared.recordContext.provider,
       );
     }
     done();
@@ -916,7 +920,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
             if (cache.get(prefix + rawKey) === result) providers.add(prefix);
           }
         }
-        const namespace = deps.allowFallback?.(options?.contextKey) ? "claude:" : "";
+        const namespace = deps.providerFor?.(options?.contextKey) === TRANSLATE_CLAUDE_PROVIDER_ID ? "claude:" : "";
         const write = (key: string) => {
           if (providers.size) cache.set("routed:" + key, JSON.stringify({ providers: [...providers], display }));
           else cache.set(namespace + key, display);
@@ -1232,7 +1236,7 @@ export function createTranslateHandler(
     const callOptions = { contextKey: input.sessionKey, signal: controller.signal };
     const work = (async () => {
       const values = await deps.loadConfig();
-      routed = !!values.fallbackEndpoints?.length && !!deps.allowFallback?.(input.sessionKey);
+      routed = !!values.fallbackEndpoints?.length && usesEndpointOrder(deps.providerFor?.(input.sessionKey), values);
       if (!displayTranslationDirectionEnabled(values, input.direction)) {
         // Matching display switch off: the renderer keeps the original text.
         return { text: input.text };

@@ -383,7 +383,6 @@ export function createTranslateClaudeProvider(deps: ClaudeProviderDeps): Provide
     ...deps, backendFactory: undefined,
     // Session-list titles are local to this provider and have no live agent ID.
     originalNamespace: "claude:",
-    allowFallback: id => id === undefined || deps.allowFallback?.(id) === true,
   });
   const unregisterForks = new Map<string, () => void>();
   // The installed binary can change, so keep one short-lived probe per path.

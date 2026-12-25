@@ -322,7 +322,7 @@ describe("a live prompt joining interrupted display output", () => {
         : [],
     }));
     // A Codex-like caller has no Claude route predicate at all.
-    if (withBackup) deps.allowFallback = () => true;
+    if (withBackup) deps.providerFor = () => "translate-claude";
     const join = vi.spyOn(deps.inflight!, "join");
     const translator = createTranslator(deps);
     const text = "Bitte repariere die Tests";
@@ -455,7 +455,7 @@ describe("display and prompt recovery lifetimes", () => {
       return new Response("", { status: 429 });
     });
     const deps = sharedDeps(fetchFn, settingsValues({ fallbackEndpoints: [backup], translationContextEnabled: true }));
-    deps.allowFallback = () => true;
+    deps.providerFor = () => "translate-claude";
     deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
     const lifetime = new AbortController();
     const hidden = vi.fn(async () => mode === "success" ? "answer" : new Promise<string>(() => {}));

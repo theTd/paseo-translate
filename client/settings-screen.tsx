@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useRpc, useSettings, type PluginSurfaceProps, type SettingsState } from "@getpaseo/plugin/client";
@@ -6,6 +6,7 @@ import {
   SettingsAction,
   SettingsCard,
   SettingsInput,
+  type SettingsInputHandle,
   SettingsRow,
   SettingsSection,
   SettingsSelect,
@@ -13,8 +14,6 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import {
   BUILT_IN_TRANSLATION_PROMPT_TEMPLATE,
-  GOOGLE_NMT_URL,
-  isNmtPair,
   MAX_FALLBACK_ENDPOINTS,
   resolveTranslationSystemPrompt,
   translateProvidersRpc,
@@ -27,10 +26,18 @@ import {
   useTranslate,
   type UiLanguageSetting,
 } from "./i18n";
+import {
+  editRow,
+  endpointError,
+  endpointLabel,
+  loadOrder,
+  moveRow,
+  saveOrder,
+  type FallbackDraft,
+  type FallbackEndpoint,
+} from "./endpoint-order";
 
 type ReadySettings = Extract<SettingsState<typeof translateSettings.schema>, { status: "ready" }>;
-
-import { loadOrder, moveRow, saveOrder, type FallbackDraft, type FallbackEndpoint } from "./endpoint-order";
 
 interface Draft {
   revision: string;
@@ -40,7 +47,8 @@ interface Draft {
   endpointModel: string;
   endpointProtocol: TranslateSettingsValues["endpointProtocol"];
   endpointFastMode: boolean;
-  // A single null marks the original endpoint, whose fields are edited above.
+  endpointOrderScope: "claude" | "all";
+  // A single null marks the original endpoint, which keeps its existing settings.
   // Move whole rows so uncontrolled credential inputs follow their endpoint.
   endpointOrder: (FallbackDraft | null)[];
   reasoningEffort: TranslateSettingsValues["translationReasoningEffort"];
@@ -79,6 +87,7 @@ function draftFrom(settings: ReadySettings): Draft {
     endpointProtocol: values.endpointProtocol,
     endpointFastMode: values.endpointFastMode ?? false,
     endpointOrder,
+    endpointOrderScope: values.endpointOrderScope ?? "all",
     reasoningEffort: values.translationReasoningEffort,
     systemPrompt: values.translationSystemPrompt,
     domainContext: values.translationDomainContext,
@@ -139,6 +148,15 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
     [theme],
   );
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const invalidField = useRef<SettingsInputHandle>(null);
+  const [focusRequest, setFocusRequest] = useState(0);
+  // The target editor may have to mount first. Only Save requests focus.
+  useEffect(() => {
+    if (focusRequest) invalidField.current?.focus();
+  }, [focusRequest]);
+  // Loaded rows use IDs 0..3. Never recycle an ID after deleting a draft row.
+  const nextRowId = useRef(MAX_FALLBACK_ENDPOINTS);
   const [draftError, setDraftError] = useState<string | null>(null);
   // Bumped only when the displayed form must reset (discard or save); editing
   // alone must not remount the inputs or the focused field loses focus.
@@ -168,6 +186,10 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
   const readyRef = useRef<ReadySettings | null>(null);
   readyRef.current = ready;
   const active = draft ?? (ready === null ? null : draftFrom(ready));
+  const errors = useMemo(
+    () => active?.endpointOrder.map(row => endpointError(row, active)) ?? [],
+    [active],
+  );
 
   const patch = useCallback((changes: Partial<Draft> | ((draft: Draft) => Partial<Draft>)) => {
     setDraftError(null);
@@ -177,49 +199,20 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
     });
   }, []);
 
-  function addFallback() {
-    patch(({ endpointOrder }) => ({
-      endpointOrder: [
-        ...endpointOrder,
-        {
-          rowId: Math.max(...endpointOrder.map((entry) => entry?.rowId ?? -1)) + 1,
-          keyVersion: 0, baseUrl: "", apiKey: "", model: "", protocol: "chat-completions",
-        },
-      ],
-    }));
+  function addEndpoint() {
+    if (!active || active.endpointOrder.length > MAX_FALLBACK_ENDPOINTS) return;
+    const row: FallbackDraft = {
+      rowId: nextRowId.current++, keyVersion: 0,
+      baseUrl: "", apiKey: "", model: "", protocol: "chat-completions",
+    };
+    patch(({ endpointOrder }) => ({ endpointOrder: [...endpointOrder, row] }));
+    setSelectedIndex(active.endpointOrder.length);
   }
 
   function editFallback(row: FallbackDraft, changes: Partial<FallbackEndpoint>) {
     patch(({ endpointOrder }) => ({
-      endpointOrder: endpointOrder.map((entry) => {
-        if (entry?.rowId !== row.rowId) return entry;
-        // Ignore delayed input events after switching services or replacing the key field.
-        const wasNmt = entry.protocol === "google-nmt";
-        if (wasNmt !== (row.protocol === "google-nmt")) return entry;
-        if (changes.apiKey !== undefined && row.keyVersion !== entry.keyVersion) return entry;
-        const next = { ...entry, ...changes };
-        const isNmt = next.protocol === "google-nmt";
-        if (wasNmt !== isNmt) {
-          next.baseUrl = isNmt ? GOOGLE_NMT_URL : "";
-          next.model = isNmt ? "nmt" : "";
-        }
-        if (wasNmt !== isNmt || next.baseUrl !== entry.baseUrl) {
-          next.apiKey = "";
-          next.keyVersion++;
-        }
-        return next;
-      }),
+      endpointOrder: endpointOrder.map(entry => entry && editRow(entry, row, changes)),
     }));
-  }
-
-  function removeFallback(rowId: number) {
-    patch(({ endpointOrder }) => ({
-      endpointOrder: endpointOrder.filter((entry) => entry?.rowId !== rowId),
-    }));
-  }
-
-  function moveEndpoint(rowId: number | undefined, offset: -1 | 1) {
-    patch(({ endpointOrder }) => ({ endpointOrder: moveRow(endpointOrder, rowId, offset) }));
   }
 
   const pickProvider = useCallback(
@@ -363,6 +356,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
   );
 
   const discard = useCallback(() => {
+    setSelectedIndex(0);
     setDraft(null);
     setDraftError(null);
     setCustomPromptOpen(false);
@@ -373,6 +367,15 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
 
   const save = useCallback(async () => {
     if (ready === null || active === null) return;
+    const invalid = errors.findIndex(Boolean);
+    // Keep the first-run language preferences editable before setup.
+    const unconfigured = active.endpointOrder.length === 1 && !active.endpointBaseUrl.trim() && !active.endpointModel.trim();
+    if (invalid >= 0 && !unconfigured) {
+      setSelectedIndex(invalid);
+      setFocusRequest(count => count + 1);
+      setDraftError(t(errors[invalid]!));
+      return;
+    }
     const timeoutMs = Number.parseInt(active.timeoutText.trim(), 10);
     if (!Number.isFinite(timeoutMs)) {
       setDraftError(t("timeoutNotANumber"));
@@ -395,15 +398,6 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
       .split(/\s+/)
       .filter((part) => part.length > 0);
     const { fallbackEndpoints, primaryPosition } = saveOrder(active.endpointOrder);
-    if (fallbackEndpoints.some((entry) => entry.protocol === "google-nmt" &&
-      (!entry.apiKey.trim() || !isNmtPair(active.userLanguage, active.agentLanguage)))) {
-      setDraftError(t("invalidNmt"));
-      return;
-    }
-    if (!translateSettings.schema.shape.fallbackEndpoints.safeParse(fallbackEndpoints).success) {
-      setDraftError(t("invalidFallback"));
-      return;
-    }
     const saved = await ready.save(
       {
         endpointBaseUrl: active.endpointBaseUrl,
@@ -413,6 +407,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
         endpointFastMode: active.endpointFastMode,
         fallbackEndpoints,
         primaryPosition,
+        endpointOrderScope: active.endpointOrderScope,
         translationReasoningEffort: active.reasoningEffort,
         // An unedited copy of the seeded built-in template resolves to the
         // same prompt, but saved verbatim it would stop following built-in
@@ -446,9 +441,10 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
     );
     if (saved) {
       discard();
+      setSelectedIndex(selectedIndex);
       await ready.reload();
     }
-  }, [ready, active, discard, t]);
+  }, [ready, active, discard, selectedIndex, errors, t]);
 
   const sectionInfo = useMemo<ReactNode>(
     () => <Text style={mutedStyle}>{t("settingsInfo")}</Text>,
@@ -495,26 +491,30 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
   ];
   const fallbackProtocols = [
     ...protocolOptions,
-    { label: "Google Cloud Translation (NMT)", value: "google-nmt" as const },
+    { label: "Google NMT", value: "google-nmt" as const },
   ];
-  const fallbackAction = (label: string, onPress: () => void) => (
-    <Pressable accessibilityRole="button" disabled={settings.saving} onPress={onPress}>
-      <Text style={{ color: theme.colors.foreground, paddingVertical: 8 }}>{label}</Text>
-    </Pressable>
-  );
-  const priorityRow = (row: FallbackDraft | null, index: number) => (
-    <SettingsRow
-      label={t("fallbackNumber", { n: index + 1 })}
-      hint={row === null ? t("originalEndpoint", { model: active.endpointModel }) : undefined}
-    >
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16 }}>
-        {index > 0 && fallbackAction(t("moveUp"), () => moveEndpoint(row?.rowId, -1))}
-        {index + 1 < active.endpointOrder.length &&
-          fallbackAction(t("moveDown"), () => moveEndpoint(row?.rowId, 1))}
-        {row !== null && fallbackAction(t("removeFallback"), () => removeFallback(row.rowId))}
-      </View>
-    </SettingsRow>
-  );
+  const rows = active.endpointOrder;
+  const index = Math.min(selectedIndex, rows.length - 1);
+  const row = rows[index];
+  const isNmt = row?.protocol === "google-nmt";
+  const selectedError = errors[index];
+  const hasOrder = rows.length > 1;
+  const errorTarget = isNmt
+    ? (row.apiKey.trim() ? "language" : "key")
+    : ((row?.baseUrl ?? active.endpointBaseUrl).trim() && !(row?.model ?? active.endpointModel).trim() ? "model" : "url");
+  const move = (value: string) => {
+    const target = Number(value);
+    if (!Number.isInteger(target) || target < 0 || target >= rows.length) return;
+    patch(({ endpointOrder }) => ({ endpointOrder: moveRow(endpointOrder, index, target) }));
+    setSelectedIndex(target);
+  };
+  const remove = () => {
+    if (row === null) return;
+    patch(({ endpointOrder }) => ({
+      endpointOrder: endpointOrder.filter(entry => entry?.rowId !== row.rowId),
+    }));
+    setSelectedIndex(Math.min(index, rows.length - 2));
+  };
   const customPromptVisible = customPromptOpen || active.systemPrompt.trim().length > 0;
   // Live preview of exactly what the model receives for replies, from the
   // draft (unsaved edits included) and the shared resolver the server uses.
@@ -533,6 +533,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
       <SettingsSection title={t("sectionLanguages")}>
         <SettingsCard key={`languages-${formKey}`}>
           <SettingsInput
+            ref={errorTarget === "language" ? invalidField : undefined}
             label={t("userLanguage")}
             hint={t("userLanguageHint")}
             initialValue={active.userLanguage}
@@ -557,60 +558,157 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
         </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title={t("sectionEndpoint")}>
-        <SettingsCard key={`endpoint-${formKey}-${active.revision}`}>
-          <SettingsInput
-            label={t("endpointUrl")}
-            hint={t("endpointUrlHint")}
-            initialValue={active.endpointBaseUrl}
-            onChangeText={changeBaseUrl}
+      <SettingsSection
+        title={t("endpointOrder")}
+        info={<Text style={mutedStyle}>{t("endpointOrderHint")}</Text>}
+      >
+        {hasOrder && (
+          <SettingsCard>
+            <SettingsSelect
+              label={t("orderScope")}
+              hint={t(active.endpointOrderScope === "all" ? "orderScopeHint" : "scopeClaudeHint")}
+              value={active.endpointOrderScope}
+              options={[
+                { label: t("scopeAll"), value: "all" },
+                { label: t("scopeClaude"), value: "claude" },
+              ]}
+              onValueChange={(endpointOrderScope) => patch({ endpointOrderScope })}
+              disabled={settings.saving}
+            />
+          </SettingsCard>
+        )}
+        <View accessibilityRole="tablist" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+          {rows.map((entry, rank) => {
+            const selected = rank === index;
+            const label = endpointLabel(entry, active.endpointBaseUrl, t("newEndpoint"));
+            return (
+              <Pressable
+                key={entry?.rowId ?? "original"}
+                accessibilityRole="tab"
+                accessibilityLabel={hasOrder ? [rank + 1, label, errors[rank] && t(errors[rank]!)].filter(Boolean).join(" ") : label}
+                aria-selected={selected}
+                accessibilityState={{ selected }}
+                disabled={settings.saving}
+                onPress={() => setSelectedIndex(rank)}
+                style={{
+                  paddingVertical: 9, paddingHorizontal: 14, borderRadius: 9, maxWidth: "100%",
+                  backgroundColor: selected ? theme.colors.surface2 : theme.colors.surface1,
+                  borderWidth: 1, borderColor: selected ? theme.colors.border : "transparent",
+                }}
+              >
+                <Text
+                  numberOfLines={1}
+                  style={{ color: selected ? theme.colors.foreground : theme.colors.foregroundMuted,
+                    fontWeight: selected ? "600" : "400" }}
+                >
+                  {hasOrder ? `${rank + 1}  ${label}` : label}
+                  {hasOrder && errors[rank] && <Text style={{ color: theme.colors.statusDanger }}> ●</Text>}
+                </Text>
+              </Pressable>
+            );
+          })}
+          {rows.length <= MAX_FALLBACK_ENDPOINTS && (
+            <Pressable
+              accessibilityRole="button"
+              disabled={settings.saving}
+              onPress={addEndpoint}
+              style={{ paddingVertical: 9, paddingHorizontal: 12 }}
+            >
+              <Text style={{ color: theme.colors.foreground }}>＋ {t("addEndpoint")}</Text>
+            </Pressable>
+          )}
+        </View>
+        <SettingsCard key={`endpoint-${formKey}-${active.revision}-${row?.rowId ?? "original"}`}>
+          {hasOrder && (
+            <SettingsSelect
+              label={t("priority")}
+              hint={row === null ? t("requiredEndpoint") : undefined}
+              value={String(index)}
+              options={rows.map((_, rank) => ({
+                value: String(rank), label: t("position", { n: rank + 1, total: rows.length }),
+              }))}
+              disabled={settings.saving}
+              onValueChange={move}
+            />
+          )}
+          <SettingsSelect
+            label={t("endpointProtocol")}
+            hint={isNmt ? t("nmtHint") : row === null ? t("endpointProtocolHint") : undefined}
+            value={row?.protocol ?? active.endpointProtocol}
+            options={row ? fallbackProtocols : protocolOptions}
             disabled={settings.saving}
+            onValueChange={(protocol) => {
+              if (row) editFallback(row, { protocol });
+              else if (protocol !== "google-nmt") changeEndpointProtocol(protocol);
+            }}
           />
+          {!isNmt && (
+            <SettingsInput
+              ref={errorTarget === "url" ? invalidField : undefined}
+              label={t("endpointUrl")}
+              hint={t("endpointUrlHint")}
+              initialValue={row?.baseUrl ?? active.endpointBaseUrl}
+              onChangeText={row ? baseUrl => editFallback(row, { baseUrl }) : changeBaseUrl}
+              disabled={settings.saving}
+            />
+          )}
+          {!isNmt && (
+            <SettingsInput
+              ref={errorTarget === "model" ? invalidField : undefined}
+              label={t("model")}
+              initialValue={row?.model ?? active.endpointModel}
+              onChangeText={row ? model => editFallback(row, { model }) : changeModel}
+              disabled={settings.saving}
+            />
+          )}
           <SettingsInput
-            key={active.endpointKeyVersion}
+            key={`key-${row?.keyVersion ?? active.endpointKeyVersion}`}
+            ref={errorTarget === "key" ? invalidField : undefined}
             label={t("apiKey")}
-            hint={t("apiKeyHint")}
-            initialValue={active.endpointApiKey}
-            onChangeText={changeApiKey}
+            hint={isNmt ? undefined : t("apiKeyHint")}
+            initialValue={row?.apiKey ?? active.endpointApiKey}
+            onChangeText={row ? apiKey => editFallback(row, { apiKey }) : changeApiKey}
             disabled={settings.saving}
             secureTextEntry
           />
-          <SettingsInput
-            label={t("model")}
-            initialValue={active.endpointModel}
-            onChangeText={changeModel}
-            disabled={settings.saving}
-          />
-          <SettingsSelect
-            label={t("endpointProtocol")}
-            hint={t("endpointProtocolHint")}
-            value={active.endpointProtocol}
-            options={protocolOptions}
-            disabled={settings.saving}
-            onValueChange={changeEndpointProtocol}
-          />
-          <SettingsSwitch
-            label={t("endpointFastMode")}
-            hint={t("endpointFastModeHint")}
-            value={active.endpointFastMode}
-            onValueChange={changeEndpointFastMode}
-            disabled={settings.saving}
-          />
-          <SettingsSelect
-            label={t("reasoningEffort")}
-            hint={t("reasoningEffortHint")}
-            value={active.reasoningEffort}
-            options={[
-              { label: t("effortDefault"), value: "default" },
-              { label: t("effortNone"), value: "none" },
-              { label: t("effortMinimal"), value: "minimal" },
-              { label: t("effortLow"), value: "low" },
-              { label: t("effortMedium"), value: "medium" },
-              { label: t("effortHigh"), value: "high" },
-            ]}
-            disabled={settings.saving}
-            onValueChange={changeReasoningEffort}
-          />
+          {row === null ? (
+            <>
+              <SettingsSwitch
+                label={t("endpointFastMode")}
+                hint={t("endpointFastModeHint")}
+                value={active.endpointFastMode}
+                onValueChange={changeEndpointFastMode}
+                disabled={settings.saving}
+              />
+              <SettingsSelect
+                label={t("reasoningEffort")}
+                hint={t("reasoningEffortHint")}
+                value={active.reasoningEffort}
+                options={[
+                  { label: t("effortDefault"), value: "default" },
+                  { label: t("effortNone"), value: "none" },
+                  { label: t("effortMinimal"), value: "minimal" },
+                  { label: t("effortLow"), value: "low" },
+                  { label: t("effortMedium"), value: "medium" },
+                  { label: t("effortHigh"), value: "high" },
+                ]}
+                disabled={settings.saving}
+                onValueChange={changeReasoningEffort}
+              />
+            </>
+          ) : (
+            <SettingsAction
+              label={endpointLabel(row, "", t("newEndpoint"))}
+              actionLabel={t("removeEndpoint")}
+              onPress={remove}
+              disabled={settings.saving}
+            />
+          )}
+          {selectedError && (hasOrder || draftError) && (
+            <Text accessibilityRole="alert" style={{ color: theme.colors.statusDanger }}>{t(selectedError)}</Text>
+          )}
+        </SettingsCard>
+        <SettingsCard key={`timeout-${formKey}-${active.revision}`}>
           <SettingsInput
             label={t("translationTimeout")}
             hint={t("translationTimeoutHint")}
@@ -619,61 +717,6 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
             disabled={settings.saving}
           />
         </SettingsCard>
-      </SettingsSection>
-
-      <SettingsSection
-        title={t("claudeFallbacks")}
-        info={<Text style={mutedStyle}>{t("claudeFallbacksHint")}</Text>}
-      >
-        {active.endpointOrder.length > 1 && active.endpointOrder.map((row, index) => row === null ? (
-          <SettingsCard key="original">{priorityRow(row, index)}</SettingsCard>
-        ) : (
-          <SettingsCard key={`fallback-${formKey}-${active.revision}-${row.rowId}`}>
-            {priorityRow(row, index)}
-            <SettingsSelect
-              label={t("endpointProtocol")}
-              value={row.protocol}
-              options={fallbackProtocols}
-              hint={row.protocol === "google-nmt" ? t("nmtHint") : undefined}
-              disabled={settings.saving}
-              onValueChange={(protocol) => editFallback(row, { protocol })}
-            />
-            {row.protocol !== "google-nmt" && (
-              <SettingsInput
-                label={t("endpointUrl")}
-                initialValue={row.baseUrl}
-                onChangeText={(baseUrl) => editFallback(row, { baseUrl })}
-                disabled={settings.saving}
-              />
-            )}
-            <SettingsInput
-              key={row.keyVersion}
-              label={t("apiKey")}
-              initialValue={row.apiKey}
-              onChangeText={(apiKey) => editFallback(row, { apiKey })}
-              disabled={settings.saving}
-              secureTextEntry
-            />
-            {row.protocol !== "google-nmt" && (
-              <SettingsInput
-                label={t("model")}
-                initialValue={row.model}
-                onChangeText={(model) => editFallback(row, { model })}
-                disabled={settings.saving}
-              />
-            )}
-          </SettingsCard>
-        ))}
-        {active.endpointOrder.length - 1 < MAX_FALLBACK_ENDPOINTS && (
-          <SettingsCard>
-            <SettingsAction
-              label={t("sectionEndpoint")}
-              actionLabel={t("addFallback")}
-              disabled={settings.saving}
-              onPress={addFallback}
-            />
-          </SettingsCard>
-        )}
       </SettingsSection>
 
       <SettingsSection title={t("sectionScope")} info={sectionInfo}>

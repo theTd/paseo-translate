@@ -44,6 +44,7 @@ import { withNotificationTranslation } from "./server/notification-provider";
 import {
   assertConfigured,
   TRANSLATE_AGENT_ID_ENV,
+  TRANSLATE_PROVIDER_ID, TRANSLATE_CLAUDE_PROVIDER_ID, TRANSLATE_CODEX_PROVIDER_ID,
   TRANSLATE_PROVIDER_IDS,
   translateProvidersRpc,
   translateSettings,
@@ -138,7 +139,6 @@ export default function contribute(server: PluginServerContext) {
   // which is restart-stable but separate from the display path's agent id.
   const scope = createTranslationScope();
   const context = createTranslationContextManager({
-    allowFallback: scope.allowFallback,
     loadConfig,
     promptCacheKeys,
     memoryStore: contextMemoryStore,
@@ -229,13 +229,17 @@ export default function contribute(server: PluginServerContext) {
     scope.record(request.agentId, request.provider);
     return { ...request, env: { ...request.env, [TRANSLATE_AGENT_ID_ENV]: request.agentId } };
   });
-  server.registerProvider(withNotificationTranslation(createTranslateProvider(deps), deps));
-  const displayDeps = { ...deps, allowFallback: scope.allowFallback };
-  const claude = createTranslateClaudeProvider({ ...displayDeps, forkCoordinator, cacheCoordinator });
-  server.registerProvider(withNotificationTranslation(claude, displayDeps));
+  // The registration identifies direct calls even for titles and ACP's inner
+  // session IDs. Display RPCs instead resolve the host agent below.
+  const acp = { ...deps, providerFor: () => TRANSLATE_PROVIDER_ID };
+  const claude = { ...deps, providerFor: () => TRANSLATE_CLAUDE_PROVIDER_ID };
+  const codex = { ...deps, providerFor: () => TRANSLATE_CODEX_PROVIDER_ID };
+  server.registerProvider(withNotificationTranslation(createTranslateProvider(acp), acp));
+  server.registerProvider(withNotificationTranslation(
+    createTranslateClaudeProvider({ ...claude, forkCoordinator, cacheCoordinator }), claude));
   handleTraced(server, step, forkClaudeSessionRpc, createClaudeSessionForkHandler({ coordinator: forkCoordinator }));
-  server.registerProvider(withNotificationTranslation(createTranslateCodexProvider(deps), deps));
-  // Display RPCs are shared. Only opt in for Claude sessions identified by the host.
+  server.registerProvider(withNotificationTranslation(createTranslateCodexProvider(codex), codex));
+  const displayDeps = { ...deps, providerFor: scope.providerFor };
   const translate = createTranslateHandler(displayDeps);
   handleTraced(server, step, translateTextRpc, async (input, context) => {
     await scope.resolve(input.sessionKey, context);

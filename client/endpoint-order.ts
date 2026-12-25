@@ -1,9 +1,7 @@
-import type { TranslateSettingsValues } from "../shared/translate";
+import { GOOGLE_NMT_URL, isNmtPair, translateSettings, type TranslateSettingsValues } from "../shared/translate";
 
 export type FallbackEndpoint = NonNullable<TranslateSettingsValues["fallbackEndpoints"]>[number];
-
 export type FallbackDraft = FallbackEndpoint & { rowId: number; keyVersion: number };
-
 type Order = (FallbackDraft | null)[];
 
 // null represents the existing endpoint. Never copy its credentials to another row.
@@ -13,12 +11,10 @@ export function loadOrder(values: Pick<TranslateSettingsValues, "fallbackEndpoin
   return rows;
 }
 
-export function moveRow(rows: Order, id: number | undefined, offset: -1 | 1): Order {
-  const i = rows.findIndex(row => row?.rowId === id);
-  const target = i + offset;
-  if (i < 0 || target < 0 || target >= rows.length) return rows;
+export function moveRow(rows: Order, from: number, to: number): Order {
+  if (from === to || !(from in rows) || !(to in rows)) return rows;
   const next = [...rows];
-  [next[i], next[target]] = [next[target], next[i]];
+  next.splice(to, 0, ...next.splice(from, 1));
   return next;
 }
 
@@ -27,4 +23,47 @@ export function saveOrder(rows: Order) {
     primaryPosition: rows.indexOf(null),
     fallbackEndpoints: rows.filter(row => row !== null).map(({ rowId, keyVersion, ...endpoint }) => endpoint),
   };
+}
+
+// Only display the service hostname. Paths, query strings and userinfo can contain secrets.
+export function endpointLabel(row: FallbackDraft | null, originalUrl: string, placeholder: string): string {
+  if (row?.protocol === "google-nmt") return "Google NMT";
+  try {
+    const url = new URL(row?.baseUrl ?? originalUrl);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return placeholder;
+    if (url.protocol === "https:" && url.host === "api.openai.com") return "OpenAI";
+    if (url.protocol === "https:" && url.host === "generativelanguage.googleapis.com") return "Gemini";
+    return url.host || placeholder;
+  } catch {
+    return placeholder;
+  }
+}
+
+export function editRow(entry: FallbackDraft, rendered: FallbackDraft, changes: Partial<FallbackEndpoint>): FallbackDraft {
+  // Late events from an unmounted field must never restore a previous destination's credentials.
+  if (entry.rowId !== rendered.rowId || entry.protocol !== rendered.protocol) return entry;
+  if (changes.apiKey !== undefined &&
+      (entry.keyVersion !== rendered.keyVersion || entry.baseUrl !== rendered.baseUrl)) return entry;
+  const next = { ...entry, ...changes };
+  const isNmt = next.protocol === "google-nmt";
+  const changedService = (entry.protocol === "google-nmt") !== isNmt;
+  if (changedService) {
+    next.baseUrl = isNmt ? GOOGLE_NMT_URL : "";
+    next.model = isNmt ? "nmt" : "";
+  }
+  if (next.baseUrl !== entry.baseUrl || changedService) {
+    next.apiKey = "";
+    next.keyVersion++;
+  }
+  return next;
+}
+
+export function endpointError(row: FallbackDraft | null, draft: {
+  endpointBaseUrl: string; endpointModel: string; userLanguage: string; agentLanguage: string;
+}) {
+  if (!row) return draft.endpointBaseUrl.trim() && draft.endpointModel.trim() ? null : "invalidEndpoint";
+  if (row.protocol === "google-nmt" && (!row.apiKey.trim() || !isNmtPair(draft.userLanguage, draft.agentLanguage))) {
+    return "invalidNmt";
+  }
+  return translateSettings.schema.shape.fallbackEndpoints.safeParse([row]).success ? null : "invalidFallback";
 }

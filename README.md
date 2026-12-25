@@ -187,12 +187,20 @@ Then open the plugin's **Translate** settings screen in the app and configure:
 - **Endpoint protocol** — **Responses** (`/v1/responses`, the default; the
   current OpenAI API) or **Chat Completions** (`/v1/chat/completions`, the
   lowest common denominator). Switch if your gateway has no Responses route
-- **Claude Code translation order** — add up to four services to the original
-  endpoint. Use **Move up** or **Move down** to choose which to try first, then
-  save. For example, move Google NMT above OpenAI to use it first. The order
-  affects new requests. Cached text is reused until the producing endpoint
-  is removed. Without additional services the original endpoint runs alone.
-  For English and Simplified Chinese, choose **Google Cloud Translation (NMT)**
+- **Agent translation order** — choose a numbered tab to edit a service.
+  Selecting a tab does not change the order. Set **Priority** to move the service
+  to a new position, then save. For example, select Google NMT and set it to
+  position 1 to try it first. You can add up to four services alongside the
+  required original endpoint. The timeout applies to all services.
+
+  **Upgrade note:** the order now applies to Translate (Claude Code), Translate
+  (Codex) and Translate (ACP) by default, including existing configurations.
+  Any listed service may receive the text of these agents. Choose **Claude Code
+  only** to keep Codex and ACP on the original endpoint. Native agents do not
+  gain access to the additional services. The separate hidden Claude prompt
+  setting is still opt-in and Claude-only.
+
+  For English and Simplified Chinese, choose **Google NMT**
   and supply a Cloud Translation Basic API key. This sends plain text to Google's
   fixed v2 endpoint, without the conversation, glossary or translation prompt.
   It preserves line breaks and protects common Markdown and code spans. It is
@@ -214,7 +222,9 @@ Then open the plugin's **Translate** settings screen in the app and configure:
   prompt may request a complete replacement once within its remaining time.
   Reordering backups preserves cached translations. Removing a backup stops
   reuse of its endpoint-specific translations. The policy covers prompts,
-  display, notifications and context compaction for confirmed Claude sessions.
+  display, notifications and context compaction for eligible Translate sessions.
+  With additional services configured, a stream must signal completion. A clean
+  EOF alone remains supported for single-endpoint gateways.
 - **API Fast** (`endpointFastMode`) is off by default. Enable it for OpenAI or
   compatible endpoints that support `service_tier: "fast"`. The plugin sends
   that field on Responses and Chat Completions requests when enabled.

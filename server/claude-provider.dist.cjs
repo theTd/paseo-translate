@@ -48449,8 +48449,15 @@ function promptTranslationParts(text) {
 }
 
 // shared/translate.ts
+var TRANSLATE_PROVIDER_ID = "translate-acp";
 var TRANSLATE_CLAUDE_PROVIDER_ID = "translate-claude";
 var TRANSLATE_CLAUDE_PROVIDER_LABEL = "Translate (Claude Code)";
+var TRANSLATE_CODEX_PROVIDER_ID = "translate-codex";
+var TRANSLATE_PROVIDER_IDS = [
+  TRANSLATE_PROVIDER_ID,
+  TRANSLATE_CLAUDE_PROVIDER_ID,
+  TRANSLATE_CODEX_PROVIDER_ID
+];
 var TRANSLATE_AGENT_ID_ENV = "PASEO_TRANSLATE_AGENT_ID";
 function resolveTranslationContextKey(env, fallback) {
   const agentId = env[TRANSLATE_AGENT_ID_ENV]?.trim();
@@ -48505,6 +48512,8 @@ var translateSettings = (0, import_plugin.defineSettings)({
     endpointProtocol: external_exports.enum(["responses", "chat-completions"]).default("responses"),
     /** Opt in to Fast processing. Unset leaves the endpoint's default tier intact. */
     endpointFastMode: external_exports.boolean().optional(),
+    /** Unset on older installs. All three Translate providers share the order by default. */
+    endpointOrderScope: external_exports.enum(["all", "claude"]).optional(),
     primaryPosition: external_exports.number().int().min(0).max(MAX_FALLBACK_ENDPOINTS).optional(),
     fallbackEndpoints: external_exports.array(fallbackEndpoint).max(MAX_FALLBACK_ENDPOINTS).optional(),
     /**
@@ -48901,6 +48910,11 @@ function createTranslationClient(primary, backups, options) {
   }
   const endpoints = [...backups];
   endpoints.splice(Math.min(options.primaryPosition ?? 0, endpoints.length), 0, primary);
+  async function stillEnabled(endpoint) {
+    if (!options.currentSettings || endpoint === primary) return true;
+    const current = await options.currentSettings();
+    return !!current?.fallbackEndpoints?.some((e) => e.protocol === endpoint.protocol && e.baseUrl === endpoint.baseUrl && e.model === endpoint.model && e.apiKey === endpoint.apiKey);
+  }
   function canAdvance(error51, index) {
     if (error51 instanceof EndpointUnavailable) return true;
     if (!(error51 instanceof Error)) return false;
@@ -48913,6 +48927,10 @@ function createTranslationClient(primary, backups, options) {
     for (let index = start; index < endpoints.length; index++) {
       const endpoint = endpoints[index];
       if (request?.signal?.aborted) throw new LlmRequestCanceledError();
+      if (endpoint !== primary && !await stillEnabled(endpoint)) {
+        if (index === endpoints.length - 1) throw exhausted("settings changed");
+        continue;
+      }
       if (deadline <= Date.now()) break;
       const timeoutMs = index === 0 ? primary.timeoutMs : Math.max(1, Math.min(primary.timeoutMs, Math.floor((deadline - Date.now()) / (endpoints.length - index))));
       const attempt = { ...request, deadline: Math.min(deadline, Date.now() + timeoutMs) };
@@ -48960,6 +48978,10 @@ function createTranslationClient(primary, backups, options) {
           }, attempt));
         } catch (error51) {
           if (!(error51 instanceof StreamRefusedError) || emitted) throw error51;
+          if (endpoint !== primary && !await stillEnabled(endpoint)) {
+            if (index === endpoints.length - 1) throw exhausted("settings changed");
+            continue;
+          }
           return success2(await client.complete(messages, attempt));
         }
       } catch (error51) {
@@ -49286,6 +49308,11 @@ async function completeWithHiddenBackend(backend, request, timeoutMs, deadline =
   return attempt(deadline - Date.now(), (signal) => request.client.complete(request.messages, { signal, deadline }));
 }
 
+// server/translation-scope.ts
+function usesEndpointOrder(provider, settings) {
+  return provider === TRANSLATE_CLAUDE_PROVIDER_ID || settings.endpointOrderScope !== "claude" && TRANSLATE_PROVIDER_IDS.some((id2) => id2 === provider);
+}
+
 // server/prompt-text.ts
 var step3 = createStepTracer();
 async function translatePromptFragment(text, translate) {
@@ -49437,10 +49464,10 @@ function createTranslator(deps) {
   const inflight = deps.inflight ?? createTranslationInflightRegistry();
   const upstream = upstreamGateFor(deps);
   function scopedSettings(values, key) {
-    if (!values.fallbackEndpoints?.length || deps.allowFallback?.(key)) return values;
+    if (!values.fallbackEndpoints?.length || usesEndpointOrder(deps.providerFor?.(key), values)) return values;
     return { ...values, fallbackEndpoints: void 0 };
   }
-  const claudePrefix = (id2) => deps.originalNamespace ?? (deps.allowFallback?.(id2) ? "claude:" : "");
+  const claudePrefix = (id2) => deps.originalNamespace ?? (deps.providerFor?.(id2) === TRANSLATE_CLAUDE_PROVIDER_ID ? "claude:" : "");
   function lookupTranslation(key, values) {
     const primary = cache.get(key);
     if (primary !== void 0) return primary;
@@ -49544,6 +49571,7 @@ function createTranslator(deps) {
       {
         fetchFn: deps.fetchFn,
         primaryPosition: values.primaryPosition,
+        currentSettings: async () => scopedSettings(await deps.loadConfig(), contextKey),
         source: { texts: [text], pair },
         onSuccess: (backup) => {
           source.prefix = backup ? backupPrefix(backup) : "";
@@ -49581,7 +49609,7 @@ ${snapshot.memory}` : systemPrompt;
       timeoutMs: values.translationTimeoutMs,
       direction,
       contextMaxChars: values.translationContextMaxChars,
-      ...scopeKey !== void 0 ? { recordContext: { scopeKey } } : {}
+      ...scopeKey !== void 0 ? { recordContext: { scopeKey, provider: deps.providerFor?.(contextKey) } } : {}
     };
   }
   function requestMessages(prepared) {
@@ -49614,7 +49642,8 @@ ${snapshot.memory}` : prepared.systemPrompt;
         prepared.recordContext.scopeKey,
         direction,
         prepared.userContent,
-        translated
+        translated,
+        prepared.recordContext.provider
       );
     }
     done();
@@ -49846,7 +49875,7 @@ ${snapshot.memory}` : prepared.systemPrompt;
             if (cache.get(prefix + rawKey) === result) providers.add(prefix);
           }
         }
-        const namespace = deps.allowFallback?.(options?.contextKey) ? "claude:" : "";
+        const namespace = deps.providerFor?.(options?.contextKey) === TRANSLATE_CLAUDE_PROVIDER_ID ? "claude:" : "";
         const write = (key) => {
           if (providers.size) cache.set("routed:" + key, JSON.stringify({ providers: [...providers], display }));
           else cache.set(namespace + key, display);
@@ -53195,8 +53224,7 @@ function createTranslateClaudeProvider(deps) {
     ...deps,
     backendFactory: void 0,
     // Session-list titles are local to this provider and have no live agent ID.
-    originalNamespace: "claude:",
-    allowFallback: (id2) => id2 === void 0 || deps.allowFallback?.(id2) === true
+    originalNamespace: "claude:"
   });
   const unregisterForks = /* @__PURE__ */ new Map();
   const versionCache = /* @__PURE__ */ new Map();

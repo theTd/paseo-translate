@@ -14,7 +14,7 @@ import { withNotificationTranslation } from "./notification-provider";
 import { createTranslateStreamManager, type TranslatorDeps } from "./translate";
 import { createMemoryTranslationCacheStore } from "./translation-cache-store";
 import { createTranslationInflightRegistry } from "./translation-inflight";
-import { translateSettings, unwrapTranslationInput } from "../shared/translate";
+import { TRANSLATE_PROVIDER_IDS, translateSettings, unwrapTranslationInput } from "../shared/translate";
 import { isNotificationPreview, notificationFallback } from "../shared/notification-preview";
 
 function deferred<T>() {
@@ -198,6 +198,31 @@ function completionBody(events: ProviderEvent[]): string {
 }
 
 describe("notification provider", () => {
+  it.each(TRANSLATE_PROVIDER_IDS)("uses the registered %s route for notification previews", async provider => {
+    const h = await harness();
+    const values = await h.deps.loadConfig();
+    const endpoint = "https://notification-backup.example/v1";
+    const calls: string[] = [];
+    h.deps.providerFor = () => provider;
+    h.deps.loadConfig = async () => ({
+      ...values, primaryPosition: 1,
+      fallbackEndpoints: [{ baseUrl: endpoint, protocol: "chat-completions", model: "other", apiKey: "test" }],
+    });
+    h.deps.fetchFn = async url => {
+      calls.push(String(url));
+      return Response.json({ choices: [{ message: { content: "任务完成" } }] });
+    };
+    try {
+      await h.open();
+      h.turn("started");
+      h.text("Done");
+      h.turn("completed");
+      await h.flush();
+      expect(completionBody(h.events)).toBe("任务完成");
+      expect(calls).toEqual([endpoint + "/chat/completions"]);
+    } finally { await h.connection.close(); }
+  });
+
   it("preserves open ordering and advertises the plugin timeline capability", async () => {
     const h = await harness();
     await h.open();
