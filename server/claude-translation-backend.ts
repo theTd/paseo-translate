@@ -1,6 +1,6 @@
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { stat } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import { resolveSettings, type SDKMessage, type SDKUserMessage, type Options } from "@anthropic-ai/claude-agent-sdk";
 import { resolveClaudeConfigDir } from "./claude-project-dir";
 import { LlmRequestCanceledError } from "./llm-client";
@@ -20,7 +20,7 @@ const launchKeys = new Set([
 
 function hasHelper(settings: Record<string, unknown>): boolean {
   return Boolean(settings.apiKeyHelper || settings.proxyAuthHelper || settings.otelHeadersHelper ||
-    settings.awsCredentialExport ||
+    settings.customHeadersHelper || settings.awsCredentialExport ||
     settings.awsAuthRefresh || settings.gcpAuthRefresh || settings.policyHelper || settings.policyHelpers);
 }
 
@@ -32,14 +32,15 @@ export async function resolveHiddenOptions(
   const configDir = path.resolve(cwd, sessionEnv.CLAUDE_CONFIG_DIR || resolveClaudeConfigDir());
   const custom = configDir !== path.resolve(resolveClaudeConfigDir());
   const unsupported = () => new Error("Cannot isolate the Claude account for translation");
-  // resolveSettings reads the daemon user directory. Never silently substitute
-  // that account when the session uses settings from another directory.
-  if (custom) {
-    const userSettings = await stat(path.join(configDir, "settings.json")).catch(error => {
+  // The SDK can skip cached remote policy and only reads the daemon user
+  // directory. Decline either uninspected source without reading its contents.
+  const unchecked = ["remote-settings.json"];
+  if (custom) unchecked.push("settings.json");
+  for (const file of unchecked) {
+    const present = await lstat(path.join(configDir, file)).catch(error => {
       if (error.code !== "ENOENT") throw error;
-      return undefined;
     });
-    if (userSettings) throw unsupported();
+    if (present) throw unsupported();
   }
   if (extraArgs && ("settings" in extraArgs || "setting-sources" in extraArgs || "managed-settings" in extraArgs)) throw unsupported();
   const resolved = await withTimeout(resolveSettings({
@@ -47,8 +48,9 @@ export async function resolveHiddenOptions(
   }), 2000, "Claude account resolution timed out");
   // Managed policy still applies with settingSources: [] and can override
   // disableAllHooks. The CLI can also execute per-platform policyHelpers.
+  if (resolved.effective.forceRemoteSettingsRefresh || settings.forceRemoteSettingsRefresh) throw unsupported();
   if (resolved.sources.some(({ source, settings }) => source === "managed" &&
-      (settings.disableAllHooks === false || (settings.hooks && settings.disableAllHooks !== true) ||
+      (settings.forceRemoteSettingsRefresh || settings.disableAllHooks === false || (settings.hooks && settings.disableAllHooks !== true) ||
        hasHelper(settings)))) throw unsupported();
   // Never promote untrusted project settings to privileged CLI launch flags.
   if (resolved.sources.some(({ source, settings }) =>
@@ -62,7 +64,8 @@ export async function resolveHiddenOptions(
     for (const [key, value] of Object.entries(input)) {
       if (value === undefined) continue;
       if (key === "CLAUDE_CODE_HOST_CREDS_FILE" || key === "CLAUDE_CODE_HOST_AUTH_ENV_VAR" ||
-          key === "CLAUDE_CODE_CUSTOM_OAUTH_URL") throw unsupported();
+          key === "CLAUDE_CODE_CUSTOM_OAUTH_URL" || key === "CLAUDE_CODE_REMOTE_SETTINGS_PATH" ||
+          key === "CLAUDE_CODE_MANAGED_SETTINGS_PATH" || key === "CLAUDE_CODE_MOCK_REMOTE_SETTINGS") throw unsupported();
       if (launchKeys.has(key)) selected[key] = value;
       else if (/^(CLAUDE_CODE_USE_|ANTHROPIC_.*(BASE_URL|AUTH|TOKEN$|API_KEY)|CLAUDE_CODE_OAUTH_)/.test(key)) {
         throw unsupported();

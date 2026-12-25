@@ -52551,25 +52551,27 @@ var launchKeys = /* @__PURE__ */ new Set([
   "CLAUDE_CODE_OAUTH_REFRESH_TOKEN"
 ]);
 function hasHelper(settings) {
-  return Boolean(settings.apiKeyHelper || settings.proxyAuthHelper || settings.otelHeadersHelper || settings.awsCredentialExport || settings.awsAuthRefresh || settings.gcpAuthRefresh || settings.policyHelper || settings.policyHelpers);
+  return Boolean(settings.apiKeyHelper || settings.proxyAuthHelper || settings.otelHeadersHelper || settings.customHeadersHelper || settings.awsCredentialExport || settings.awsAuthRefresh || settings.gcpAuthRefresh || settings.policyHelper || settings.policyHelpers);
 }
 async function resolveHiddenOptions(cwd, sessionEnv, settings, extraArgs, model, executable) {
   const configDir = import_node_path8.default.resolve(cwd, sessionEnv.CLAUDE_CONFIG_DIR || resolveClaudeConfigDir());
   const custom2 = configDir !== import_node_path8.default.resolve(resolveClaudeConfigDir());
   const unsupported = () => new Error("Cannot isolate the Claude account for translation");
-  if (custom2) {
-    const userSettings = await (0, import_promises18.stat)(import_node_path8.default.join(configDir, "settings.json")).catch((error51) => {
+  const unchecked = ["remote-settings.json"];
+  if (custom2) unchecked.push("settings.json");
+  for (const file2 of unchecked) {
+    const present = await (0, import_promises18.lstat)(import_node_path8.default.join(configDir, file2)).catch((error51) => {
       if (error51.code !== "ENOENT") throw error51;
-      return void 0;
     });
-    if (userSettings) throw unsupported();
+    if (present) throw unsupported();
   }
   if (extraArgs && ("settings" in extraArgs || "setting-sources" in extraArgs || "managed-settings" in extraArgs)) throw unsupported();
   const resolved = await withTimeout(OGt({
     cwd,
     settingSources: custom2 ? ["project", "local"] : ["user", "project", "local"]
   }), 2e3, "Claude account resolution timed out");
-  if (resolved.sources.some(({ source, settings: settings2 }) => source === "managed" && (settings2.disableAllHooks === false || settings2.hooks && settings2.disableAllHooks !== true || hasHelper(settings2)))) throw unsupported();
+  if (resolved.effective.forceRemoteSettingsRefresh || settings.forceRemoteSettingsRefresh) throw unsupported();
+  if (resolved.sources.some(({ source, settings: settings2 }) => source === "managed" && (settings2.forceRemoteSettingsRefresh || settings2.disableAllHooks === false || settings2.hooks && settings2.disableAllHooks !== true || hasHelper(settings2)))) throw unsupported();
   if (resolved.sources.some(
     ({ source, settings: settings2 }) => (source === "project" || source === "local") && (settings2.env || settings2.apiKeyHelper || settings2.model)
   )) throw unsupported();
@@ -52580,7 +52582,7 @@ async function resolveHiddenOptions(cwd, sessionEnv, settings, extraArgs, model,
     const selected = {};
     for (const [key, value] of Object.entries(input)) {
       if (value === void 0) continue;
-      if (key === "CLAUDE_CODE_HOST_CREDS_FILE" || key === "CLAUDE_CODE_HOST_AUTH_ENV_VAR" || key === "CLAUDE_CODE_CUSTOM_OAUTH_URL") throw unsupported();
+      if (key === "CLAUDE_CODE_HOST_CREDS_FILE" || key === "CLAUDE_CODE_HOST_AUTH_ENV_VAR" || key === "CLAUDE_CODE_CUSTOM_OAUTH_URL" || key === "CLAUDE_CODE_REMOTE_SETTINGS_PATH" || key === "CLAUDE_CODE_MANAGED_SETTINGS_PATH" || key === "CLAUDE_CODE_MOCK_REMOTE_SETTINGS") throw unsupported();
       if (launchKeys.has(key)) selected[key] = value;
       else if (/^(CLAUDE_CODE_USE_|ANTHROPIC_.*(BASE_URL|AUTH|TOKEN$|API_KEY)|CLAUDE_CODE_OAUTH_)/.test(key)) {
         throw unsupported();
