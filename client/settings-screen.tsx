@@ -505,9 +505,8 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
   const errorTarget = isGoogle
     ? (selectedError === "invalidProject" ? "project" : row.apiKey.trim() ? "language" : "key")
     : ((row?.baseUrl ?? active.endpointBaseUrl).trim() && !(row?.model ?? active.endpointModel).trim() ? "model" : "url");
-  const move = (value: string) => {
-    const target = Number(value);
-    if (!Number.isInteger(target) || target < 0 || target >= rows.length) return;
+  const move = (target: number) => {
+    if (target === index) return;
     patch(({ endpointOrder }) => ({ endpointOrder: moveRow(endpointOrder, index, target) }));
     setSelectedIndex(target);
   };
@@ -580,58 +579,82 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
             />
           </SettingsCard>
         )}
-        <View accessibilityRole="tablist" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-          {rows.map((entry, rank) => {
-            const selected = rank === index;
-            const label = endpointLabel(entry, active.endpointBaseUrl, t("newEndpoint"));
-            return (
-              <Pressable
-                key={entry?.rowId ?? "original"}
-                accessibilityRole="tab"
-                accessibilityLabel={hasOrder ? [rank + 1, label, errors[rank] && t(errors[rank]!)].filter(Boolean).join(" ") : label}
-                aria-selected={selected}
-                accessibilityState={{ selected }}
-                disabled={settings.saving}
-                onPress={() => setSelectedIndex(rank)}
-                style={{
-                  paddingVertical: 9, paddingHorizontal: 14, borderRadius: 9, maxWidth: "100%",
-                  backgroundColor: selected ? theme.colors.surface2 : theme.colors.surface1,
-                  borderWidth: 1, borderColor: selected ? theme.colors.border : "transparent",
-                }}
-              >
-                <Text
-                  numberOfLines={1}
-                  style={{ color: selected ? theme.colors.foreground : theme.colors.foregroundMuted,
-                    fontWeight: selected ? "600" : "400" }}
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+          <View accessibilityRole="tablist" style={{ maxWidth: "100%", flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+            {rows.map((entry, rank) => {
+              const selected = rank === index;
+              const label = endpointLabel(entry, active.endpointBaseUrl, t("newEndpoint"));
+              return (
+                <Pressable
+                  key={entry?.rowId ?? "original"}
+                  accessibilityRole="tab"
+                  accessibilityLabel={hasOrder ? [rank + 1, label, errors[rank] && t(errors[rank]!)].filter(Boolean).join(" ") : label}
+                  aria-selected={selected}
+                  accessibilityState={{ selected }}
+                  disabled={settings.saving}
+                  onPress={() => setSelectedIndex(rank)}
+                  style={{
+                    paddingVertical: 9, paddingHorizontal: 14, borderRadius: 9, maxWidth: "100%",
+                    backgroundColor: selected ? theme.colors.surface2 : theme.colors.surface1,
+                    borderWidth: 1, borderColor: selected ? theme.colors.border : "transparent",
+                  }}
                 >
-                  {hasOrder ? `${rank + 1}  ${label}` : label}
-                  {hasOrder && errors[rank] && <Text style={{ color: theme.colors.statusDanger }}> ●</Text>}
-                </Text>
+                  <Text
+                    numberOfLines={1}
+                    style={{ color: selected ? theme.colors.foreground : theme.colors.foregroundMuted,
+                      fontWeight: selected ? "600" : "400" }}
+                  >
+                    {hasOrder ? `${rank + 1}  ${label}` : label}
+                    {hasOrder && errors[rank] && <Text style={{ color: theme.colors.statusDanger }}> ●</Text>}
+                  </Text>
+                </Pressable>
+              );
+            })}
+            {rows.length <= MAX_FALLBACK_ENDPOINTS && (
+              <Pressable
+                accessibilityRole="button"
+                disabled={settings.saving}
+                onPress={addEndpoint}
+                style={{ paddingVertical: 9, paddingHorizontal: 12 }}
+              >
+                <Text style={{ color: theme.colors.foreground }}>＋ {t("addEndpoint")}</Text>
               </Pressable>
-            );
-          })}
-          {rows.length <= MAX_FALLBACK_ENDPOINTS && (
-            <Pressable
-              accessibilityRole="button"
-              disabled={settings.saving}
-              onPress={addEndpoint}
-              style={{ paddingVertical: 9, paddingHorizontal: 12 }}
-            >
-              <Text style={{ color: theme.colors.foreground }}>＋ {t("addEndpoint")}</Text>
-            </Pressable>
+            )}
+          </View>
+          {hasOrder && (
+            <View style={{ flexDirection: "row", alignItems: "center", marginLeft: "auto", gap: 8 }}>
+              <Text style={mutedStyle}>{t("moveTo")}</Text>
+              <View style={{ flexDirection: "row", backgroundColor: theme.colors.surface1,
+                borderWidth: 1, borderColor: theme.colors.border, borderRadius: 10, padding: 3, gap: 2 }}>
+                {rows.map((_, rank) => (
+                  <Pressable
+                    key={rank}
+                    accessibilityRole="button"
+                    accessibilityLabel={t("moveToRank", { n: rank + 1 })}
+                    aria-pressed={index === rank}
+                    accessibilityState={{ selected: index === rank }}
+                    disabled={settings.saving}
+                    onPress={() => move(rank)}
+                    style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center",
+                      backgroundColor: index === rank ? theme.colors.surface2 : "transparent", borderRadius: 7 }}
+                  >
+                    <Text style={{ color: index === rank ? theme.colors.foreground : theme.colors.foregroundMuted,
+                      fontWeight: index === rank ? "700" : "400" }}>{rank + 1}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
           )}
         </View>
         <SettingsCard key={`endpoint-${formKey}-${active.revision}-${row?.rowId ?? "original"}`}>
-          {hasOrder && (
-            <SettingsSelect
-              label={t("priority")}
-              hint={row === null ? t("requiredEndpoint") : undefined}
-              value={String(index)}
-              options={rows.map((_, rank) => ({
-                value: String(rank), label: t("position", { n: rank + 1, total: rows.length }),
-              }))}
+          {row && (
+            <SettingsInput
+              key="endpoint-name"
+              label={t("endpointName")}
+              placeholder={endpointLabel({ ...row, name: undefined }, "", t("newEndpoint"))}
+              initialValue={row.name ?? ""}
+              onChangeText={name => editFallback(row, { name })}
               disabled={settings.saving}
-              onValueChange={move}
             />
           )}
           <SettingsSelect
@@ -706,7 +729,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
           {row === null ? (
             <>
               <SettingsSwitch
-                label={t("endpointFastMode")}
+                label={t(endpointLabel(null, active.endpointBaseUrl, "") === "OpenAI" ? "endpointFastRecommended" : "endpointFastMode")}
                 hint={t("endpointFastModeHint")}
                 value={active.endpointFastMode}
                 onValueChange={changeEndpointFastMode}

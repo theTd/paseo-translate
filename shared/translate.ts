@@ -125,20 +125,23 @@ export function validGoogleModel(model: string): boolean {
     model === translationLlmModel(project);
 }
 
-export function nmtLanguage(input: string): "en" | "zh-CN" | undefined {
-  const name = input.trim().toLowerCase().replace(/_/g, "-");
+// Keep legacy aliases and let Google decide which other codes each model accepts.
+function googleLanguage(input: string): string {
+  const code = input.trim().replace(/_/g, "-");
+  const name = code.toLowerCase();
   if (/^(en|en-us|en-gb|english|英文|英语)$/.test(name)) return "en";
   if (/^(zh|zh-cn|zh-hans|zh-hans-cn|chinese|simplified chinese|中文|简体中文)$/.test(name)) return "zh-CN";
-  return undefined;
+  return code;
 }
 
-export function isNmtPair(source: string, target: string): boolean {
-  const from = nmtLanguage(source);
-  const to = nmtLanguage(target);
-  return !!from && !!to && from !== to;
+export function googleLanguagePair(pair: LanguagePair): LanguagePair | undefined {
+  const source = googleLanguage(pair.source);
+  const target = googleLanguage(pair.target);
+  return source && target && source.toLowerCase() !== target.toLowerCase() ? { source, target } : undefined;
 }
 
 const fallbackEndpoint = z.object({
+  name: z.string().trim().optional(),
   baseUrl: z.string().trim().url().refine((raw) => {
     try {
       const url = new URL(raw);

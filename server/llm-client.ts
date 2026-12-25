@@ -7,6 +7,10 @@
 
 import { createSizeWatch, createStepTracer } from "./memory-probe";
 
+export function requestBaseUrl(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/, "");
+}
+
 const step = createStepTracer();
 /** Wire bytes accepted for one unary body or SSE stream, before decoding. */
 const ENDPOINT_MAX_BYTES = 8 * 1024 * 1024;
@@ -228,7 +232,7 @@ export function createLlmClient(
     const remaining = (request?.deadline ?? Infinity) - Date.now();
     if (remaining <= 0) throw new EndpointUnavailable("Translation deadline reached", "timeout", "transport");
     const path = config.protocol === "responses" ? "/responses" : "/chat/completions";
-    const url = `${config.baseUrl.replace(/\/+$/, "")}${path}`;
+    const url = `${requestBaseUrl(config.baseUrl)}${path}`;
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (config.apiKey.length > 0) headers.authorization = `Bearer ${config.apiKey}`;
     const controller = new AbortController();

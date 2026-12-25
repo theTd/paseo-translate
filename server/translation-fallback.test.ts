@@ -234,3 +234,21 @@ it("never joins another provider's in-flight fallback route when context is off"
   expect(b.status).toBe("rejected");
   expect(fetchFn).toHaveBeenCalledTimes(3);
 });
+
+it("reuses cached fallback translations after renaming or changing only trailing slashes", async () => {
+  const settings = translateSettings.schema.parse({ endpointBaseUrl: primary.baseUrl + "/",
+    endpointModel: primary.model, fallbackEndpoints: [backup], primaryPosition: 1,
+    translationContextEnabled: false, userLanguage: "zh-CN", agentLanguage: "en" });
+  const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () => ok());
+  const tr = createTranslator({ loadConfig: async () => settings, fetchFn, providerFor: () => "translate-claude" });
+  const request = () => tr.translate("Read this", "agent-to-user", { contextKey: "agent" });
+  await request();
+  settings.endpointBaseUrl = primary.baseUrl;
+  settings.fallbackEndpoints = [{ ...backup, name: "Docs", baseUrl: backup.baseUrl + "///" }];
+  expect(await request()).toBe("translated");
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+  settings.fallbackEndpoints[0].baseUrl = backup.baseUrl + "/other";
+  await request();
+  expect(fetchFn).toHaveBeenCalledTimes(2);
+  expect(fetchFn.mock.calls[1][0]).toBe(backup.baseUrl + "/other/chat/completions");
+});

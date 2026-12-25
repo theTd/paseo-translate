@@ -615,6 +615,40 @@ describe("streaming translation jobs", () => {
     await expect(manager.poll({ jobId })).rejects.toThrow(/Unknown translation job/);
   });
 
+  it("promotes an existing slash-suffixed cache entry before the settings URL changes", async () => {
+    const config = { ...values, endpointBaseUrl: values.endpointBaseUrl + "/" };
+    const cacheStore = createMemoryTranslationCacheStore();
+    const old = JSON.parse(legacyCacheKeyFor("Hello", "user-to-agent"));
+    old.baseUrl = createHash("sha256").update(config.endpointBaseUrl).digest("hex");
+    cacheStore.set(JSON.stringify(old), "Hallo");
+    const tr = createTranslator({ loadConfig: async () => config, cacheStore });
+    expect(await tr.getCachedTranslation("Hello", "user-to-agent")).toBe("Hallo");
+    config.endpointBaseUrl = values.endpointBaseUrl;
+    expect(await tr.getCachedTranslation("Hello", "user-to-agent")).toBe("Hallo");
+  });
+
+  it("promotes a legacy routed display without making it visible after its service is removed", async () => {
+    const endpoint = { baseUrl: "https://backup.example/v1/", protocol: "chat-completions" as const, model: "m", apiKey: "" };
+    const config = { ...values, fallbackEndpoints: [endpoint] };
+    const cacheStore = createMemoryTranslationCacheStore();
+    const tr = createTranslator({ loadConfig: async () => config, cacheStore, providerFor: () => "translate-claude" });
+    const prefix = "claude:backup:" + createHash("sha256")
+      .update(JSON.stringify([endpoint.baseUrl, endpoint.model, endpoint.protocol])).digest("hex") + ":";
+    const key = JSON.parse(legacyCacheKeyFor("Hello", "user-to-agent"));
+    const { effort, prompt, text, ...fields } = key;
+    const rawKey = JSON.stringify({ ...fields, protocol: values.endpointProtocol, effort, prompt, text });
+    cacheStore.set(prefix + rawKey, "Hallo");
+    cacheStore.set("routed:prompt-display:v1:" + rawKey, JSON.stringify({ providers: [prefix], display: "Hallo" }));
+    for (const url of ["https://backup.example/v1/", "https://backup.example/v1"]) {
+      endpoint.baseUrl = url;
+      expect(await tr.getCachedTranslation("Hello", "user-to-agent")).toBe("Hallo");
+      expect(await tr.restorePromptDisplay("Hello")).toBe("Hallo");
+    }
+    config.fallbackEndpoints = [];
+    expect(await tr.getCachedTranslation("Hello", "user-to-agent")).toBeUndefined();
+    expect(await tr.restorePromptDisplay("Hello")).toBeUndefined();
+  });
+
   it("serves cache hits without touching the endpoint", async () => {
     const calls: Array<{ stream: boolean }> = [];
     const cacheStore = createMemoryTranslationCacheStore();

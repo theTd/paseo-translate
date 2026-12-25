@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { GOOGLE_NMT_URL, isNmtPair, translateSettings } from "../shared/translate";
+import { GOOGLE_NMT_URL, googleLanguagePair, translateSettings } from "../shared/translate";
 import { translateGoogle } from "./google-nmt";
 import { createTranslator } from "./translate";
 import { createTranslationContextManager } from "./translation-context";
@@ -48,9 +48,15 @@ it("enforces byte limits before any billable call", async () => {
   expect(fetchFn).not.toHaveBeenCalled();
 });
 
-it("restricts protocols and language pairs", () => {
-  expect(isNmtPair("English", "中文")).toBe(true);
-  for (const language of ["zh-Hant","zh-TW","EN","invalid"]) expect(isNmtPair("en", language)).toBe(false);
+it("keeps legacy aliases and accepts distinct language codes without a provider list", () => {
+  expect(googleLanguagePair({ source: "English", target: "中文" })).toEqual(pair);
+  expect(googleLanguagePair({ source: " zh_TW ", target: "pt-BR" })).toEqual({ source: "zh-TW", target: "pt-BR" });
+  for (const [source, target] of [["fr", "FR"], ["中文", "zh-CN"], ["", "ja"], ["ja", " "]]) {
+    expect(googleLanguagePair({ source, target })).toBeUndefined();
+  }
+});
+
+it("restricts the Google model, URL and credentials", () => {
   for (const change of [{ baseUrl: "https://other.example" }, { model: "other" }, { apiKey: "" }]) {
     expect(translateSettings.schema.safeParse({fallbackEndpoints:[{...backup,...change}]}).success).toBe(false);
   }
@@ -223,4 +229,29 @@ it("counts Unicode code points across a Translation LLM chunk without reducing N
   expect(fetchFn).toHaveBeenCalledTimes(2);
   await expect(run([edge + "x"], fetchFn)).resolves.toEqual([edge + "x"]);
   expect(fetchFn).toHaveBeenCalledTimes(3);
+});
+
+it("tolerates outer line breaks while preserving source line endings and rejecting inserted lines", async () => {
+  const google = (translated: string) => translateGoogle({ texts: ["  Read `x`  \r\n"], pair },
+    { ...backup, model: resource }, Date.now() + 3000, undefined, async () => answer([translated]));
+  await expect(google("阅读 __PT0_0__\r\n")).resolves.toEqual(["  阅读 `x`  \r\n"]);
+  await expect(google("阅读\n__PT0_0__\n")).rejects.toThrow("structure");
+  await expect(google("\r\n")).rejects.toThrow("structure");
+});
+
+it.each(["nmt", resource])("uses the configured languages in both directions with %s", async model => {
+  const settings = translateSettings.schema.parse({
+    userLanguage: "ja", agentLanguage: "fr", translationContextEnabled: false,
+    endpointBaseUrl: "https://primary.example", endpointModel: "primary", primaryPosition: 1,
+    fallbackEndpoints: [{ ...backup, model }],
+  });
+  const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(answer(["Bonjour"]))
+    .mockResolvedValueOnce(answer(["こんにちは"]));
+  const tr = createTranslator({ loadConfig: async () => settings, fetchFn, providerFor: () => "translate-claude" });
+  expect(await tr.translate("こんにちは", "user-to-agent")).toBe("Bonjour");
+  expect(await tr.translate("Bonjour", "agent-to-user")).toBe("こんにちは");
+  expect(fetchFn.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+    { source: "ja", target: "fr", format: "text", model, q: ["こんにちは"] },
+    { source: "fr", target: "ja", format: "text", model, q: ["Bonjour"] },
+  ]);
 });

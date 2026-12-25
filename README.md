@@ -1,15 +1,14 @@
 # Paseo Translate plugin
 
-Converse in your language while the agent works in another. Prompts are translated
-into the agent language before they reach the inner agent; replies stream back in
-the agent's own words and are translated in the app after each stream completes.
-Display-path and compaction calls are stream-first: a stream refusal falls back
-to one plain completion inside the same call, and a JSON answer to a stream
-request (a gateway that ignores `stream: true`) is accepted as-is. The
-fail-closed prompt path instead uses one bounded completion, so the configured
-timeout stays its hard bound. Streaming calls bound idle time instead of total
-time: the timeout restarts on every received chunk, so a long translation that
-keeps streaming is never cut off, while a stalled stream still fails.
+Write in your language and let the agent work in another. The plugin translates
+your prompt before sending it. Replies stream in the agent’s language. Paseo
+translates them for display when the stream finishes.
+
+With backups configured, the [timeout budget](docs/translation-services.md#fallback-and-timeouts)
+covers the whole chain. Streaming calls reset the idle timer on each chunk.
+Display and compaction requests try streaming first. If a gateway refuses
+streaming, the plugin tries one plain completion. It also accepts a JSON
+response to a streaming request.
 
 Every unary, JSON-to-stream, and SSE response has an **8 MiB wire-byte ceiling**.
 SSE additionally stops after **200,000 events**, **400,000 translated characters**,
@@ -181,68 +180,36 @@ host-scoped plugin settings on the daemon machine.
 paseo plugin install E:\misc\paseo-translate-plugin
 ```
 
-Then open the plugin's **Translate** settings screen in the app and configure:
+### Agent translation order
 
-- **Endpoint base URL / API key / model** — any OpenAI-compatible endpoint
-- **Endpoint protocol** — **Responses** (`/v1/responses`, the default; the
-  current OpenAI API) or **Chat Completions** (`/v1/chat/completions`, the
-  lowest common denominator). Switch if your gateway has no Responses route
-- **Agent translation order** — choose a numbered tab to edit a service.
-  Selecting a tab does not change the order. Set **Priority** to move the service
-  to a new position, then save. For example, select Google NMT and set it to
-  position 1 to try it first. You can add up to four services alongside the
-  required original endpoint. The timeout applies to all services.
+Open **Translate → Agent translation order** in Paseo.
 
-  **Upgrade note:** the order now applies to Translate (Claude Code), Translate
-  (Codex) and Translate (ACP) by default, including existing configurations.
-  Any listed service may receive the text of these agents. Choose **Claude Code
-  only** to keep Codex and ACP on the original endpoint. Native agents do not
-  gain access to the additional services. The separate hidden Claude prompt
-  setting is still opt-in and Claude-only.
+1. Configure the original OpenAI-compatible endpoint with its base URL, API key
+   and model. Use **Responses API** by default or **Chat Completions** for
+   gateways without a Responses route.
+2. Select **Add endpoint** to add up to four more services. Give each a name
+   or leave it blank to show the service or hostname.
+3. Select a tab to edit it. Click a number under **Move to** to change its
+   priority, then save. In the example below, click **1** to try Google Cloud first.
 
-  For English ↔ Simplified Chinese, add **Google Cloud Translation** and
-  enter a Cloud Translation Basic API key. Choose **NMT** (the default, including
-  existing Google NMT entries) or **Translation LLM**. For the latter, enter the
-  Google Cloud project ID or project number, e.g. `sample-project`. The plugin
-  builds the [Translation LLM resource name](https://docs.cloud.google.com/translate/docs/translation-llm)
-  using `us-central1`. Switching models keeps your key. Before downgrading to an
-  NMT-only version, switch back to NMT and save.
+![Google Cloud selected at position 4, with the Move to buttons on the right](docs/agent-translation-order.png)
 
-  Both models send plain text to Google's
-  fixed v2 endpoint, without the conversation, glossary or translation prompt.
-  It preserves line breaks and protects common Markdown and code spans. It is
-  not a full Markdown parser. A missing or duplicated placeholder fails the
-  translation. Translation LLM batches are capped at 30,000 Unicode code points
-  per request. A longer single line fails validation and can fall back to the
-  next service. Neither model summarizes context or adds turns to translation history.
+**Scope on upgrade.** By default, Translate (Claude Code), Translate (Codex)
+and Translate (ACP) share the order, including existing configurations.
+Select **Claude Code only** to keep Codex and ACP on the original endpoint.
+Native agents are unaffected. Hidden Claude prompt translation remains opt-in.
 
-  For [Google AI Studio](https://ai.google.dev/gemini-api/docs/openai), select
-  **Chat Completions**, set the base URL to
-  `https://generativelanguage.googleapis.com/v1beta/openai/`, enter a model
-  such as `gemini-3.8-flash`, and paste the Gemini API key without a `Bearer`
-  prefix. The plugin appends `/chat/completions`. Leave Fast off and reasoning
-  at Default when those controls are available. Use HTTPS except on
-  loopback. Keys are stored in the host's plugin settings like the primary key.
-  Enabling this can send the text, translation instructions and context to
-  another service and may incur charges.
-  On billing/quota errors, HTTP 408/429/5xx or connection failures, the plugin
-  tries the next service in order. The first service gets its normal timeout. When
-  backups are configured, the total budget is twice that timeout for a completion
-  or the first visible text, including any hidden attempt. The display-only
-  unary RPC stops at 25 seconds even if that leaves no time for a backup.
-  An active stream uses an idle timeout. Cancellation and first-service authentication
-  failures stop the chain. A partial stream is never spliced or cached. A waiting
-  prompt may request a complete replacement once within its remaining time.
-  Reordering backups preserves cached translations. Removing a backup stops
-  reuse of its endpoint-specific translations. The policy covers prompts,
-  display, notifications and context compaction for eligible Translate sessions.
-  With additional services configured, a stream must signal completion. A clean
-  EOF alone remains supported for single-endpoint gateways.
-- **API Fast** (`endpointFastMode`) is off by default. Enable it for OpenAI or
-  compatible endpoints that support `service_tier: "fast"`. The plugin sends
-  that field on Responses and Chat Completions requests when enabled.
-  Gateways that lack support may return HTTP 400, which the plugin surfaces.
-- **Reasoning effort** — thinking depth sent with each translation request (Default/minimal/low/medium/high; Default omits the parameter). Low or minimal keeps prompt translation fast since it sits on the fail-closed path of every turn
+If a service runs out of quota or becomes unavailable, the plugin tries the next
+one. Each service may receive your text and incur charges. LLMs may also receive
+instructions and conversation context. See [Google setup and fallback rules](docs/translation-services.md).
+
+### Other settings
+
+- **API Fast** is off by default. On the original endpoint, it requests faster
+  translation at a higher price. Enable it only if the service supports
+  `service_tier: "fast"`.
+- **Reasoning effort** controls how much the translation model thinks.
+  Default omits the parameter. Low or minimal can reduce prompt latency.
 - **Your language** and **Agent language** — e.g. `en` and `de`
 - **Inner agent command** — the ACP-speaking command to wrap for **Translate (ACP)**. The settings screen lists the daemon's providers and fills the command automatically where an ACP mode is verified: custom `extends: "acp"` providers use the command configured on the daemon, and CLIs shipping an ACP subcommand (`copilot --acp`, `cursor-agent acp`, `omp acp`, `opencode acp`) use their configured override or the built-in default. Claude Code and Codex still appear as ACP adapter presets (`cmd /c npx …` on Windows) for the ACP wrapper; prefer the direct **Translate (Claude Code)** / **Translate (Codex)** providers when you want native protocol support. Providers marked unknown may still ship an ACP mode the picker cannot detect — if the CLI has one, enter it manually (arguments are split on spaces; on Windows avoid `.cmd` shims or prefix them with `cmd /c`).
 - **Translation timeout** — per-request bound, prompts fail closed past it;

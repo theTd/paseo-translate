@@ -1,4 +1,4 @@
-import { GOOGLE_NMT_URL, isNmtPair, validGoogleModel, translateSettings, type TranslateSettingsValues } from "../shared/translate";
+import { GOOGLE_NMT_URL, googleLanguagePair, validGoogleModel, translateSettings, type TranslateSettingsValues } from "../shared/translate";
 
 export type FallbackEndpoint = NonNullable<TranslateSettingsValues["fallbackEndpoints"]>[number];
 export type FallbackDraft = FallbackEndpoint & { rowId: number; keyVersion: number; lastLlmModel?: string };
@@ -21,12 +21,14 @@ export function moveRow(rows: Order, from: number, to: number): Order {
 export function saveOrder(rows: Order) {
   return {
     primaryPosition: rows.indexOf(null),
-    fallbackEndpoints: rows.filter(row => row !== null).map(({ rowId, keyVersion, lastLlmModel, ...endpoint }) => endpoint),
+    fallbackEndpoints: rows.filter(row => row !== null).map(({ rowId, keyVersion, lastLlmModel, name, ...endpoint }) =>
+      name?.trim() ? { ...endpoint, name: name.trim() } : endpoint),
   };
 }
 
-// Only display the service hostname. Paths, query strings and userinfo can contain secrets.
+// Only derive automatic names from the service hostname. Paths, query strings and userinfo can contain secrets.
 export function endpointLabel(row: FallbackDraft | null, originalUrl: string, placeholder: string): string {
+  if (row?.name?.trim()) return row.name.trim();
   if (row?.protocol === "google-nmt") return row.model === "nmt" ? "Google NMT" : "Google Translation LLM";
   try {
     const url = new URL(row?.baseUrl ?? originalUrl);
@@ -72,7 +74,7 @@ export function endpointError(row: FallbackDraft | null, draft: {
 }) {
   if (!row) return draft.endpointBaseUrl.trim() && draft.endpointModel.trim() ? null : "invalidEndpoint";
   if (row.protocol === "google-nmt" && !validGoogleModel(row.model)) return "invalidProject";
-  if (row.protocol === "google-nmt" && (!row.apiKey.trim() || !isNmtPair(draft.userLanguage, draft.agentLanguage))) {
+  if (row.protocol === "google-nmt" && (!row.apiKey.trim() || !googleLanguagePair({ source: draft.userLanguage, target: draft.agentLanguage }))) {
     return "invalidNmt";
   }
   return translateSettings.schema.shape.fallbackEndpoints.safeParse([row]).success ? null : "invalidFallback";

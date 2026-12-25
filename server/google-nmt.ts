@@ -1,4 +1,4 @@
-import { GOOGLE_NMT_URL, validGoogleModel, nmtLanguage, type LanguagePair, type TranslateSettingsValues } from "../shared/translate";
+import { GOOGLE_NMT_URL, validGoogleModel, googleLanguagePair, type LanguagePair, type TranslateSettingsValues } from "../shared/translate";
 import {
   EndpointUnavailable, httpError, InvalidCompletionError, LlmRequestCanceledError, readBoundedResponseText,
 } from "./llm-client";
@@ -54,7 +54,7 @@ function plan(texts: readonly string[], batch: boolean, maxChars: number) {
       return (answers: string[]) => {
         const seen = new Set<number>();
         const answer = answers[index]?.trim();
-        if (!answer) throw invalid();
+        if (!answer || /[\r\n]/.test(answer)) throw invalid();
         const restored = answer.replace(token, (_, raw: string) => {
           const n = Number(raw);
           if (String(n) !== raw || n >= originals.length || seen.has(n)) throw invalid();
@@ -92,14 +92,13 @@ function invalid() {
 export async function translateGoogle(input: TranslationSource,
   { apiKey, model }: { apiKey: string; model: string }, deadline: number,
   signal: AbortSignal | undefined, fetchFn: typeof fetch = fetch): Promise<(string | Error)[]> {
-  const source = nmtLanguage(input.pair.source);
-  const target = nmtLanguage(input.pair.target);
-  if (!source || !target || source === target || !apiKey || !validGoogleModel(model)) throw new InvalidCompletionError("Invalid Google Cloud Translation settings");
+  const pair = googleLanguagePair(input.pair);
+  if (!pair || !apiKey || !validGoogleModel(model)) throw new InvalidCompletionError("Invalid Google Cloud Translation settings");
   if (signal?.aborted) throw new LlmRequestCanceledError();
   // Apply the conservative Translation LLM character limit alongside v2 byte limits.
   const maxChars = model === "nmt" ? Infinity : 30_000;
   const { queries, restore } = plan(input.texts, !!input.batch, maxChars);
-  const base = { source, target, model, format: "text" };
+  const base = { ...pair, model, format: "text" };
   const chunks: string[][] = [];
   let bytes = 0;
   let chars = 0;
@@ -143,7 +142,7 @@ export async function translateGoogle(input: TranslationSource,
       for (const row of rows) {
         // v2 can shorten the full resource name to "translation-llm".
         const text = row?.translatedText;
-        answers.push(typeof text === "string" && !/[\r\n]/.test(text) ? text : "");
+        answers.push(typeof text === "string" ? text : "");
       }
     } catch (error) {
       if (signal?.aborted) throw new LlmRequestCanceledError();

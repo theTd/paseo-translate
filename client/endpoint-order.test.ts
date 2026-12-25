@@ -42,6 +42,8 @@ it("ignores stale key writes when changing destination, protocol or deleting and
 it("locates a hidden invalid endpoint after moving it or changing language", () => {
   const draft = { endpointBaseUrl: a.baseUrl, endpointModel: a.model, userLanguage: "fr", agentLanguage: "en" };
   const rows = loadOrder({ fallbackEndpoints: [a, b] });
+  expect(endpointError(rows[2], draft)).toBeNull();
+  draft.agentLanguage = "FR";
   expect(rows.map(row => endpointError(row, draft))).toEqual([null, null, "invalidNmt"]);
   expect(moveRow(rows, 2, 0).map(row => endpointError(row, draft))).toEqual(["invalidNmt", null, null]);
   expect(endpointError(null, { ...draft, endpointBaseUrl: "" })).toBe("invalidEndpoint");
@@ -67,4 +69,17 @@ it("keeps the Google key across model changes but ignores stale project edits", 
   expect(editRow(reopened, restored, { model: translationLlmModel("old-project") })).toEqual(reopened);
   expect(saveOrder([null, nmt]).fallbackEndpoints).toEqual([b]);
   expect(editRow(restored, restored, { protocol: "chat-completions" }).apiKey).toBe("");
+});
+
+it("keeps an optional display name with its service and restores automatic labels when cleared", () => {
+  const rows = loadOrder({ fallbackEndpoints: [a, b] });
+  const row = rows[2]!;
+  rows[2] = editRow(row, row, { name: "  Docs  " });
+  const saved = saveOrder(moveRow(rows, 2, 0));
+  expect(saved.fallbackEndpoints[0]).toEqual({ ...b, name: "Docs" });
+  const first = loadOrder(translateSettings.schema.parse(saved))[0]!;
+  expect(endpointLabel(first, "", "Endpoint")).toBe("Docs");
+  const cleared = editRow(first, first, { name: " " });
+  expect(endpointLabel(cleared, "", "Endpoint")).toBe("Google NMT");
+  expect(saveOrder([null, cleared]).fallbackEndpoints).toEqual([b]);
 });

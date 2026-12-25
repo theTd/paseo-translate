@@ -3,6 +3,7 @@ import { createTranslationClient } from "./translation-fallback";
 import type { RpcInput } from "@getpaseo/plugin";
 import {
   completeStreamFirst,
+  requestBaseUrl,
   isTranslationCanceled,
   type ChatMessage,
   type LlmClient,
@@ -347,11 +348,27 @@ export function createTranslator(deps: TranslatorDeps): Translator {
   }
 
   const claudePrefix = (id?: string) => deps.originalNamespace ?? (deps.providerFor?.(id) === TRANSLATE_CLAUDE_PROVIDER_ID ? "claude:" : "");
+  // Read pre-upgrade entries for the exact saved URLs on a miss. Promote
+  // them so revisiting a transcript does not bill the same translation again.
+  function readCached(key: string, values: TranslateSettingsValues, endpoint?: CacheEndpoint) {
+    const prefix = endpoint ? backupPrefix(endpoint) : "";
+    const hit = cache.get(prefix + key);
+    if (hit !== undefined) return hit;
+    const base = values.endpointBaseUrl;
+    if (!base.endsWith("/") && !endpoint?.baseUrl.endsWith("/")) return undefined;
+    const oldKey = base.endsWith("/")
+      ? key.replace(`"baseUrl":"${digest(requestBaseUrl(base))}"`, `"baseUrl":"${digest(base)}"`)
+      : key;
+    const old = cache.get((endpoint ? rawBackupPrefix(endpoint) : "") + oldKey);
+    if (old !== undefined) cache.set(prefix + key, old);
+    return old;
+  }
+
   function lookupTranslation(key: string, values: TranslateSettingsValues) {
-    const primary = cache.get(key);
+    const primary = readCached(key, values);
     if (primary !== undefined) return primary;
     for (const endpoint of values.fallbackEndpoints ?? []) {
-      const backup = cache.get(backupPrefix(endpoint) + key);
+      const backup = readCached(key, values, endpoint);
       if (backup !== undefined) return backup;
     }
     return undefined;
@@ -428,7 +445,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
           source: pair.source,
           target: pair.target,
           systemPrompt,
-          endpoint: values.endpointBaseUrl,
+          endpoint: requestBaseUrl(values.endpointBaseUrl),
           model: values.endpointModel,
           protocol: values.endpointProtocol,
           effort: values.translationReasoningEffort,
@@ -914,10 +931,10 @@ export function createTranslator(deps: TranslatorDeps): Translator {
           if (!part || fragment.original === fragment.translated) continue;
           const rawKey = promptDisplayKey(values, part.body, scope).slice(PROMPT_DISPLAY_KEY_PREFIX.length);
           const result = fragment.translated.slice(part.prefix.length);
-          if (cache.get(rawKey) === result) continue;
+          if (readCached(rawKey, values) === result) continue;
           for (const endpoint of values.fallbackEndpoints ?? []) {
             const prefix = backupPrefix(endpoint);
-            if (cache.get(prefix + rawKey) === result) providers.add(prefix);
+            if (readCached(rawKey, values, endpoint) === result) providers.add(prefix);
           }
         }
         const namespace = deps.providerFor?.(options?.contextKey) === TRANSLATE_CLAUDE_PROVIDER_ID ? "claude:" : "";
@@ -944,14 +961,25 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       const values = scopedSettings(await deps.loadConfig(), options?.contextKey);
       const scope = promptDisplayScope(values, options?.contextKey);
       const read = (key: string): string | undefined => {
-        const saved = cache.get(claudePrefix(options?.contextKey) + key) ?? cache.get(key);
+        const saved = readCached(claudePrefix(options?.contextKey) + key, values) ?? readCached(key, values);
         if (saved !== undefined || !values.fallbackEndpoints?.length) return saved;
-        const raw = cache.get("routed:" + key);
+        const raw = readCached("routed:" + key, values);
         if (!raw) return undefined;
         try {
           const { providers, display } = JSON.parse(raw);
-          const enabled = values.fallbackEndpoints.map(backupPrefix);
-          if (typeof display === "string" && Array.isArray(providers) && providers.every(p => enabled.includes(p))) return display;
+          if (typeof display !== "string" || !Array.isArray(providers)) return undefined;
+          // Old routed displays embed the original backup URL hash in their value.
+          const enabled = new Map<string, string>();
+          for (const endpoint of values.fallbackEndpoints) {
+            const prefix = backupPrefix(endpoint);
+            enabled.set(prefix, prefix);
+            enabled.set(rawBackupPrefix(endpoint), prefix);
+          }
+          if (!providers.every(p => enabled.has(p))) return undefined;
+          if (providers.some(p => enabled.get(p) !== p)) {
+            cache.set("routed:" + key, JSON.stringify({ providers: providers.map(p => enabled.get(p)), display }));
+          }
+          return display;
         } catch { /* Damaged cache entries are misses. */ }
         return undefined;
       };
@@ -1556,7 +1584,7 @@ function cacheKey(input: CacheKeyInput): string {
     direction: input.direction,
     source: input.pair.source,
     target: input.pair.target,
-    baseUrl: digest(input.endpointBaseUrl),
+    baseUrl: digest(requestBaseUrl(input.endpointBaseUrl)),
     model: digest(input.endpointModel),
     protocol: input.endpointProtocol,
     effort: input.reasoningEffort,
@@ -1567,7 +1595,12 @@ function cacheKey(input: CacheKeyInput): string {
 }
 
 /** No credentials or list positions in persisted keys. */
-function backupPrefix(endpoint: { baseUrl: string; model: string; protocol: string }): string {
+type CacheEndpoint = Pick<NonNullable<TranslateSettingsValues["fallbackEndpoints"]>[number], "baseUrl" | "model" | "protocol">;
+function backupPrefix(endpoint: CacheEndpoint): string {
+  return rawBackupPrefix({ ...endpoint, baseUrl: requestBaseUrl(endpoint.baseUrl) });
+}
+
+function rawBackupPrefix(endpoint: CacheEndpoint): string {
   return "claude:backup:" + digest(JSON.stringify([endpoint.baseUrl, endpoint.model, endpoint.protocol])) + ":";
 }
 
