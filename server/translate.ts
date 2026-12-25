@@ -3,6 +3,7 @@ import type { RpcInput } from "@getpaseo/plugin";
 import {
   completeStreamFirst,
   isTranslationCanceled,
+  LlmRequestCanceledError,
   createLlmClient,
   type ChatMessage,
   type LlmClient,
@@ -643,6 +644,13 @@ export function createTranslator(deps: TranslatorDeps): Translator {
   ): (context: Pick<InflightProducerContext, "signal">) => Promise<string> {
     const { priority, promptBackend, recoveryDeadline } = route;
     return async ({ signal }) => {
+      // The SDK's global declarations omit Node's static AbortSignal helpers.
+      const nodeSignal = AbortSignal as typeof AbortSignal & {
+        any(signals: AbortSignal[]): AbortSignal;
+      };
+      const signals = [signal];
+      if (promptBackend && route.ownerSignal) signals.push(route.ownerSignal);
+      if (promptBackend?.closedSignal) signals.push(promptBackend.closedSignal);
       const done = step.start("endpoint.complete", `chars=${prepared.requestContent.length}`);
       const translated = await runInTranslationSession(
         prepared,
@@ -656,7 +664,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
             };
             if (prepared.recordContext && promptBackend) {
               return completeWithHiddenBackend(promptBackend, request, prepared.timeoutMs,
-                recoveryDeadline ?? Date.now() + prepared.timeoutMs, recoveryDeadline !== undefined);
+                recoveryDeadline ?? Date.now() + prepared.timeoutMs, recoveryDeadline !== undefined, signal);
             }
             const backend = await backendFor(prepared.recordContext?.scopeKey);
             if (backend === undefined || backend.kind === "http") return request.client.complete([...request.messages], { signal: request.signal });
@@ -669,11 +677,15 @@ export function createTranslator(deps: TranslatorDeps): Translator {
           { signal: sessionSignal, priority },
         ),
         // A display waiter can keep shared HTTP alive, but cannot own Claude quota.
-        // SDK global types omit Node's AbortSignal.any.
-        promptBackend && route.ownerSignal
-          ? (AbortSignal as typeof AbortSignal & { any(signals: AbortSignal[]): AbortSignal }).any([signal, route.ownerSignal])
-          : signal,
-      ).finally(done);
+        signals.length > 1 ? nodeSignal.any(signals) : signal,
+      ).catch(error => {
+        // Distinguish a departed owner from SDK cancellation across plugin bundles.
+        if (promptBackend && (route.ownerSignal?.aborted || promptBackend.closedSignal?.aborted) &&
+            isTranslationCanceled(error)) {
+          throw Object.assign(new LlmRequestCanceledError(), { hiddenOwnerCanceled: true });
+        }
+        throw error;
+      }).finally(done);
       commitTranslation(prepared, source, translated, direction);
       return translated;
     };
@@ -894,12 +906,18 @@ export function createTranslator(deps: TranslatorDeps): Translator {
             // Recovery spends the submitting session's Claude quota. Stop or
             // close must still cancel it even if another display waiter remains.
             recover: options?.priority && promptBackend ? () => completeProducer(prepared, text, direction, {
-              priority: true, promptBackend, recoveryDeadline: deadline,
+              priority: true, promptBackend, recoveryDeadline: deadline, ownerSignal: options?.signal,
             })({ signal }) : undefined,
           }),
           prepared.timeoutMs,
           options?.signal,
-        );
+        ).catch(error => {
+          // A reopened session may have joined the previous owner's hidden job.
+          // Start once under the live owner after the canceled entry is gone.
+          if (promptBackend && !promptBackend.closedSignal?.aborted && !options?.signal?.aborted &&
+              error?.hiddenOwnerCanceled === true) return undefined;
+          throw error;
+        });
         if (joined !== undefined) return joined;
       }
       const produce = completeProducer(prepared, text, direction, {

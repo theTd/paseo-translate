@@ -865,3 +865,11 @@ describe("stream diagnostics", () => {
     }
   });
 });
+
+it.each(["missing-scheme", "https://", "file:///tmp/model", "https://user:pass@example.com"])(
+  "rejects invalid configuration before transport or recovery: %s", async baseUrl => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const client = createLlmClient({ baseUrl, apiKey: "", model: "mt", timeoutMs: 1000, protocol: "responses" }, { fetchFn });
+    await expect(client.complete([])).rejects.toThrow("Invalid translation endpoint URL");
+    expect(fetchFn).not.toHaveBeenCalled();
+  });

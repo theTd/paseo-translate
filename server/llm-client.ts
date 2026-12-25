@@ -114,6 +114,13 @@ export function createLlmClient(
     signal: AbortSignal | undefined,
   ): Promise<{ response: Response; url: string; release: () => void; touch: () => void; abort: () => void }> {
     if (signal?.aborted) throw new LlmRequestCanceledError();
+    // Reject configuration errors before they can be classified as transport failures.
+    try {
+      const base = new URL(config.baseUrl);
+      if (!/^https?:\/\//i.test(config.baseUrl) || base.username || base.password) throw new Error();
+    } catch {
+      throw new Error("Invalid translation endpoint URL");
+    }
     const path = config.protocol === "responses" ? "/responses" : "/chat/completions";
     const url = `${config.baseUrl.replace(/\/+$/, "")}${path}`;
     const headers: Record<string, string> = { "content-type": "application/json" };

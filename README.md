@@ -38,9 +38,11 @@ and **Session translation context** enabled, turn on **Use Claude to translate C
 and answers to questions. A query can use your Claude quota. If Paseo
 already started translating the same prompt for display, the plugin shares
 that request instead of starting a second one. Tools, MCP, skills and
-hooks are disabled. If account settings cannot be isolated or the query fails,
-translation uses HTTP. Claude gets at most half the configured timeout within
-the overall budget. System prompts and reply display still use HTTP.
+hooks are disabled. The hidden query uses the same Claude executable as
+the main session. If managed hooks, credential helpers or host authentication
+prevent isolation, the plugin uses HTTP instead. Stopping the prompt cancels
+its Claude query. A shared HTTP fallback can finish for an open display.
+Claude gets at most half the configured timeout within the overall budget. System prompts and reply display still use HTTP.
 
 Slash-command frames keep their command word verbatim; only the free-text
 remainder is translated. Non-text content blocks (images) pass through

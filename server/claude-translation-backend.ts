@@ -9,11 +9,11 @@ import type { TranslationBackend, TranslationBackendRequest } from "./translatio
 
 // Do not forward the daemon's environment (including unrelated provider keys).
 const launchKeys = new Set([
-  "HOME", "USERPROFILE", "PATH", "Path", "SystemRoot", "TMPDIR", "TEMP", "TMP", "LANG",
+  "HOME", "USER", "USERPROFILE", "PATH", "Path", "SystemRoot", "TMPDIR", "TEMP", "TMP", "LANG",
   "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
-  "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "CLAUDE_CONFIG_DIR",
+  "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR",
   "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
-  "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
   "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "ANTHROPIC_CUSTOM_HEADERS",
   "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
 ]);
@@ -39,18 +39,24 @@ export async function resolveHiddenOptions(
   const resolved = await withTimeout(resolveSettings({
     cwd, settingSources: custom ? ["project", "local"] : ["user", "project", "local"],
   }), 2000, "Claude account resolution timed out");
+  // Managed policy still applies with settingSources: [] and can override
+  // disableAllHooks. The CLI can also execute per-platform policyHelpers.
+  if (resolved.sources.some(({ source, settings }) => source === "managed" &&
+      (settings.disableAllHooks === false || (settings.hooks && settings.disableAllHooks !== true) ||
+       settings.policyHelper || settings.policyHelpers))) throw unsupported();
   // Never promote untrusted project settings to privileged CLI launch flags.
   if (resolved.sources.some(({ source, settings }) =>
     (source === "project" || source === "local") && (settings.env || settings.apiKeyHelper || settings.model)
   )) throw unsupported();
   const effective = { ...resolved.effective, ...settings };
   if (effective.apiKeyHelper || effective.proxyAuthHelper || effective.awsCredentialExport ||
-      effective.awsAuthRefresh || effective.gcpAuthRefresh || effective.policyHelper) throw unsupported();
+      effective.awsAuthRefresh || effective.gcpAuthRefresh || effective.policyHelper || effective.policyHelpers) throw unsupported();
   const inline = { ...resolved.effective.env, ...(settings.env as Record<string, string> | undefined) };
   function select(input: NodeJS.ProcessEnv): Record<string, string> {
     const selected: Record<string, string> = {};
     for (const [key, value] of Object.entries(input)) {
       if (value === undefined) continue;
+      if (key === "CLAUDE_CODE_HOST_CREDS_FILE" || key === "CLAUDE_CODE_HOST_AUTH_ENV_VAR") throw unsupported();
       if (launchKeys.has(key)) selected[key] = value;
       else if (/^(CLAUDE_CODE_USE_|ANTHROPIC_.*(BASE_URL|AUTH|TOKEN$|API_KEY)|CLAUDE_CODE_OAUTH_)/.test(key)) {
         throw unsupported();

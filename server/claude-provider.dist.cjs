@@ -33388,6 +33388,12 @@ function createLlmClient(config2, options = {}) {
   const fetchFn = options.fetchFn ?? fetch;
   async function postCompletions(messages, stream, signal) {
     if (signal?.aborted) throw new LlmRequestCanceledError();
+    try {
+      const base = new URL(config2.baseUrl);
+      if (!/^https?:\/\//i.test(config2.baseUrl) || base.username || base.password) throw new Error();
+    } catch {
+      throw new Error("Invalid translation endpoint URL");
+    }
     const path4 = config2.protocol === "responses" ? "/responses" : "/chat/completions";
     const url2 = `${config2.baseUrl.replace(/\/+$/, "")}${path4}`;
     const headers = { "content-type": "application/json" };
@@ -48871,14 +48877,14 @@ async function withTimeout(promise2, timeoutMs, message) {
 }
 
 // server/translation-backend.ts
-async function completeWithHiddenBackend(backend, request, timeoutMs, deadline = Date.now() + timeoutMs, recovery = false) {
-  async function attempt(ms2, run) {
-    if (request.signal.aborted || backend?.closedSignal?.aborted) throw new LlmRequestCanceledError();
+async function completeWithHiddenBackend(backend, request, timeoutMs, deadline = Date.now() + timeoutMs, recovery = false, httpSignal = request.signal) {
+  async function attempt(ms2, run, signal, closed) {
+    if (signal.aborted || closed?.aborted) throw new LlmRequestCanceledError();
     if (ms2 <= 0) throw new Error("Translation timed out");
     const controller = new AbortController();
     const abort = () => controller.abort();
-    request.signal.addEventListener("abort", abort, { once: true });
-    backend?.closedSignal?.addEventListener("abort", abort, { once: true });
+    signal.addEventListener("abort", abort, { once: true });
+    closed?.addEventListener("abort", abort, { once: true });
     try {
       const work = run(controller.signal);
       const canceled = new Promise((_3, reject) => {
@@ -48887,20 +48893,20 @@ async function completeWithHiddenBackend(backend, request, timeoutMs, deadline =
       });
       return await withTimeout(Promise.race([work, canceled]), ms2, "Translation timed out");
     } finally {
-      request.signal.removeEventListener("abort", abort);
-      backend?.closedSignal?.removeEventListener("abort", abort);
+      signal.removeEventListener("abort", abort);
+      closed?.removeEventListener("abort", abort);
       controller.abort();
     }
   }
   if (backend) {
     const budget = Math.min(deadline - Date.now(), Math.ceil(timeoutMs / 2));
     try {
-      return await attempt(budget, (signal) => backend.complete({ ...request, signal }));
+      return await attempt(budget, (signal) => backend.complete({ ...request, signal }), request.signal, backend.closedSignal);
     } catch (error51) {
       if (recovery || request.signal.aborted || isTranslationCanceled(error51)) throw error51;
     }
   }
-  return attempt(deadline - Date.now(), (signal) => request.client.complete(request.messages, { signal }));
+  return attempt(deadline - Date.now(), (signal) => request.client.complete(request.messages, { signal }), httpSignal);
 }
 
 // server/prompt-text.ts
@@ -49256,6 +49262,10 @@ ${snapshot.memory}` : prepared.systemPrompt;
   function completeProducer(prepared, source, direction, route) {
     const { priority, promptBackend, recoveryDeadline } = route;
     return async ({ signal }) => {
+      const nodeSignal = AbortSignal;
+      const signals = [signal];
+      if (promptBackend && route.ownerSignal) signals.push(route.ownerSignal);
+      if (promptBackend?.closedSignal) signals.push(promptBackend.closedSignal);
       const done = step4.start("endpoint.complete", `chars=${prepared.requestContent.length}`);
       const translated = await runInTranslationSession(
         prepared,
@@ -49273,7 +49283,8 @@ ${snapshot.memory}` : prepared.systemPrompt;
                 request,
                 prepared.timeoutMs,
                 recoveryDeadline ?? Date.now() + prepared.timeoutMs,
-                recoveryDeadline !== void 0
+                recoveryDeadline !== void 0,
+                signal
               );
             }
             const backend = await backendFor(prepared.recordContext?.scopeKey);
@@ -49287,9 +49298,13 @@ ${snapshot.memory}` : prepared.systemPrompt;
           { signal: sessionSignal, priority }
         ),
         // A display waiter can keep shared HTTP alive, but cannot own Claude quota.
-        // SDK global types omit Node's AbortSignal.any.
-        promptBackend && route.ownerSignal ? AbortSignal.any([signal, route.ownerSignal]) : signal
-      ).finally(done);
+        signals.length > 1 ? nodeSignal.any(signals) : signal
+      ).catch((error51) => {
+        if (promptBackend && (route.ownerSignal?.aborted || promptBackend.closedSignal?.aborted) && isTranslationCanceled(error51)) {
+          throw Object.assign(new LlmRequestCanceledError(), { hiddenOwnerCanceled: true });
+        }
+        throw error51;
+      }).finally(done);
       commitTranslation(prepared, source, translated, direction);
       return translated;
     };
@@ -49433,12 +49448,16 @@ ${snapshot.memory}` : prepared.systemPrompt;
             recover: options?.priority && promptBackend ? () => completeProducer(prepared, text, direction, {
               priority: true,
               promptBackend,
-              recoveryDeadline: deadline
+              recoveryDeadline: deadline,
+              ownerSignal: options?.signal
             })({ signal }) : void 0
           }),
           prepared.timeoutMs,
           options?.signal
-        );
+        ).catch((error51) => {
+          if (promptBackend && !promptBackend.closedSignal?.aborted && !options?.signal?.aborted && error51?.hiddenOwnerCanceled === true) return void 0;
+          throw error51;
+        });
         if (joined !== void 0) return joined;
       }
       const produce = completeProducer(prepared, text, direction, {
@@ -52498,6 +52517,7 @@ var import_node_path8 = __toESM(require("node:path"));
 var import_promises18 = require("node:fs/promises");
 var launchKeys = /* @__PURE__ */ new Set([
   "HOME",
+  "USER",
   "USERPROFILE",
   "PATH",
   "Path",
@@ -52516,10 +52536,12 @@ var launchKeys = /* @__PURE__ */ new Set([
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
   "CLAUDE_CONFIG_DIR",
+  "CLAUDE_SECURESTORAGE_CONFIG_DIR",
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "ANTHROPIC_BASE_URL",
   "ANTHROPIC_MODEL",
+  "ANTHROPIC_DEFAULT_FABLE_MODEL",
   "ANTHROPIC_DEFAULT_HAIKU_MODEL",
   "ANTHROPIC_DEFAULT_OPUS_MODEL",
   "ANTHROPIC_DEFAULT_SONNET_MODEL",
@@ -52544,16 +52566,18 @@ async function resolveHiddenOptions(cwd, sessionEnv, settings, extraArgs, model,
     cwd,
     settingSources: custom2 ? ["project", "local"] : ["user", "project", "local"]
   }), 2e3, "Claude account resolution timed out");
+  if (resolved.sources.some(({ source, settings: settings2 }) => source === "managed" && (settings2.disableAllHooks === false || settings2.hooks && settings2.disableAllHooks !== true || settings2.policyHelper || settings2.policyHelpers))) throw unsupported();
   if (resolved.sources.some(
     ({ source, settings: settings2 }) => (source === "project" || source === "local") && (settings2.env || settings2.apiKeyHelper || settings2.model)
   )) throw unsupported();
   const effective = { ...resolved.effective, ...settings };
-  if (effective.apiKeyHelper || effective.proxyAuthHelper || effective.awsCredentialExport || effective.awsAuthRefresh || effective.gcpAuthRefresh || effective.policyHelper) throw unsupported();
+  if (effective.apiKeyHelper || effective.proxyAuthHelper || effective.awsCredentialExport || effective.awsAuthRefresh || effective.gcpAuthRefresh || effective.policyHelper || effective.policyHelpers) throw unsupported();
   const inline = { ...resolved.effective.env, ...settings.env };
   function select(input) {
     const selected = {};
     for (const [key, value] of Object.entries(input)) {
       if (value === void 0) continue;
+      if (key === "CLAUDE_CODE_HOST_CREDS_FILE" || key === "CLAUDE_CODE_HOST_AUTH_ENV_VAR") throw unsupported();
       if (launchKeys.has(key)) selected[key] = value;
       else if (/^(CLAUDE_CODE_USE_|ANTHROPIC_.*(BASE_URL|AUTH|TOKEN$|API_KEY)|CLAUDE_CODE_OAUTH_)/.test(key)) {
         throw unsupported();
@@ -53123,13 +53147,14 @@ async function openSession(input, context, capabilities, signal) {
       queryFactory: context.queryFactory,
       optionsFactory: () => {
         const { settings: settings2, spread: spread2 } = resolveProviderOptions(session.config);
+        const pending = session.active?.launchExecutable;
         return resolveHiddenOptions(
           session.config.cwd,
           session.config.env,
           settings2,
           spread2.extraArgs,
           session.desiredModel,
-          executable
+          pending === void 0 ? session.queryExecutable : pending
         );
       }
     }),
@@ -53142,6 +53167,7 @@ async function openSession(input, context, capabilities, signal) {
     messages: new ClaudeMessageStream(),
     toolStream: new ClaudeToolStream(),
     query: null,
+    queryExecutable: null,
     abort: new AbortController(),
     pump: null,
     claudeSessionId: storedSessionId,
@@ -53894,6 +53920,10 @@ async function loadTranslationOptions(session, context) {
   const signal = session.translationAbort.signal;
   const values = await context.loadValues();
   if (signal.aborted) throw new LlmRequestCanceledError();
+  const active = session.active;
+  if (values.translatePrompts && values.translationContextEnabled && values.claudePromptTranslationOptIn && active?.kind === "prompt" && !active.sent && (!session.query || session.queryRestartNeeded)) {
+    active.launchExecutable = values.claudeExecutablePath || resolvePathClaude();
+  }
   const options = {
     contextKey: session.contextKey,
     promptBackend: values.claudePromptTranslationOptIn === true ? session.translationBackend : void 0,
@@ -53958,10 +53988,9 @@ async function prepareClaudeQuery(session, context, preparing) {
   }
   if (session.closed) throw new Error("Claude session is closed");
   session.subagents?.resetProcessTasks();
-  const values = await context.loadValues();
+  const executable = preparing?.launchExecutable !== void 0 ? preparing.launchExecutable : (await context.loadValues()).claudeExecutablePath || resolvePathClaude();
   if (session.closed || preparing && session.active !== preparing) throw new Error("Claude prompt was canceled during startup");
   if (session.query !== null) return;
-  const executable = values.claudeExecutablePath.length > 0 ? values.claudeExecutablePath : resolvePathClaude();
   const permissionMode = session.desiredMode ?? "default";
   assertClaudeMode(permissionMode, { ...process.env, ...session.config.env });
   const providerOptions = resolveProviderOptions(session.config);
@@ -54049,6 +54078,7 @@ async function prepareClaudeQuery(session, context, preparing) {
   session.commandsPublished = false;
   const query = context.queryFactory({ prompt: session.sink.iterable, options });
   session.query = query;
+  session.queryExecutable = executable;
   session.pump = pumpQuery(session, query, context);
   session.refreshModelCapabilitiesAt = 0;
   await refreshClaudeModelCapabilities(session, query, context);
