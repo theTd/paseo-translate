@@ -46,7 +46,13 @@ it.each(["effective", "managed", "inline"])("rejects policyHelpers from %s setti
   await expectHttpOnly({}, source === "inline" ? helpers : {});
 });
 
-it.each(["CLAUDE_CODE_HOST_CREDS_FILE", "CLAUDE_CODE_HOST_AUTH_ENV_VAR"])("falls back for host-managed auth via %s", async key => {
+it("rejects a managed credential helper even when inline settings mask it", async () => {
+  const managed = { apiKeyHelper: "unused" };
+  vi.mocked(resolveSettings).mockResolvedValue({ effective: managed, provenance: {}, sources: [{ source: "managed", settings: managed }] });
+  await expectHttpOnly({}, { apiKeyHelper: "" });
+});
+
+it.each(["CLAUDE_CODE_HOST_CREDS_FILE", "CLAUDE_CODE_HOST_AUTH_ENV_VAR", "CLAUDE_CODE_CUSTOM_OAUTH_URL"])("falls back for unsupported auth via %s", async key => {
   await expectHttpOnly({ [key]: "test-only" });
   await expectHttpOnly({}, { env: { [key]: "test-only" } });
 });

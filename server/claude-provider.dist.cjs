@@ -52550,6 +52550,9 @@ var launchKeys = /* @__PURE__ */ new Set([
   "CLAUDE_CODE_OAUTH_TOKEN",
   "CLAUDE_CODE_OAUTH_REFRESH_TOKEN"
 ]);
+function hasHelper(settings) {
+  return Boolean(settings.apiKeyHelper || settings.proxyAuthHelper || settings.awsCredentialExport || settings.awsAuthRefresh || settings.gcpAuthRefresh || settings.policyHelper || settings.policyHelpers);
+}
 async function resolveHiddenOptions(cwd, sessionEnv, settings, extraArgs, model, executable) {
   const configDir = import_node_path8.default.resolve(cwd, sessionEnv.CLAUDE_CONFIG_DIR || resolveClaudeConfigDir());
   const custom2 = configDir !== import_node_path8.default.resolve(resolveClaudeConfigDir());
@@ -52561,23 +52564,23 @@ async function resolveHiddenOptions(cwd, sessionEnv, settings, extraArgs, model,
     });
     if (userSettings) throw unsupported();
   }
-  if (extraArgs && ("settings" in extraArgs || "setting-sources" in extraArgs)) throw unsupported();
+  if (extraArgs && ("settings" in extraArgs || "setting-sources" in extraArgs || "managed-settings" in extraArgs)) throw unsupported();
   const resolved = await withTimeout(OGt({
     cwd,
     settingSources: custom2 ? ["project", "local"] : ["user", "project", "local"]
   }), 2e3, "Claude account resolution timed out");
-  if (resolved.sources.some(({ source, settings: settings2 }) => source === "managed" && (settings2.disableAllHooks === false || settings2.hooks && settings2.disableAllHooks !== true || settings2.policyHelper || settings2.policyHelpers))) throw unsupported();
+  if (resolved.sources.some(({ source, settings: settings2 }) => source === "managed" && (settings2.disableAllHooks === false || settings2.hooks && settings2.disableAllHooks !== true || hasHelper(settings2)))) throw unsupported();
   if (resolved.sources.some(
     ({ source, settings: settings2 }) => (source === "project" || source === "local") && (settings2.env || settings2.apiKeyHelper || settings2.model)
   )) throw unsupported();
   const effective = { ...resolved.effective, ...settings };
-  if (effective.apiKeyHelper || effective.proxyAuthHelper || effective.awsCredentialExport || effective.awsAuthRefresh || effective.gcpAuthRefresh || effective.policyHelper || effective.policyHelpers) throw unsupported();
+  if (hasHelper(effective)) throw unsupported();
   const inline = { ...resolved.effective.env, ...settings.env };
   function select(input) {
     const selected = {};
     for (const [key, value] of Object.entries(input)) {
       if (value === void 0) continue;
-      if (key === "CLAUDE_CODE_HOST_CREDS_FILE" || key === "CLAUDE_CODE_HOST_AUTH_ENV_VAR") throw unsupported();
+      if (key === "CLAUDE_CODE_HOST_CREDS_FILE" || key === "CLAUDE_CODE_HOST_AUTH_ENV_VAR" || key === "CLAUDE_CODE_CUSTOM_OAUTH_URL") throw unsupported();
       if (launchKeys.has(key)) selected[key] = value;
       else if (/^(CLAUDE_CODE_USE_|ANTHROPIC_.*(BASE_URL|AUTH|TOKEN$|API_KEY)|CLAUDE_CODE_OAUTH_)/.test(key)) {
         throw unsupported();

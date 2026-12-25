@@ -18,6 +18,11 @@ const launchKeys = new Set([
   "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
 ]);
 
+function hasHelper(settings: Record<string, unknown>): boolean {
+  return Boolean(settings.apiKeyHelper || settings.proxyAuthHelper || settings.awsCredentialExport ||
+    settings.awsAuthRefresh || settings.gcpAuthRefresh || settings.policyHelper || settings.policyHelpers);
+}
+
 /** Keep the main account, without executing helpers or importing project instructions. */
 export async function resolveHiddenOptions(
   cwd: string, sessionEnv: Record<string, string>, settings: Record<string, unknown>,
@@ -35,7 +40,7 @@ export async function resolveHiddenOptions(
     });
     if (userSettings) throw unsupported();
   }
-  if (extraArgs && ("settings" in extraArgs || "setting-sources" in extraArgs)) throw unsupported();
+  if (extraArgs && ("settings" in extraArgs || "setting-sources" in extraArgs || "managed-settings" in extraArgs)) throw unsupported();
   const resolved = await withTimeout(resolveSettings({
     cwd, settingSources: custom ? ["project", "local"] : ["user", "project", "local"],
   }), 2000, "Claude account resolution timed out");
@@ -43,20 +48,20 @@ export async function resolveHiddenOptions(
   // disableAllHooks. The CLI can also execute per-platform policyHelpers.
   if (resolved.sources.some(({ source, settings }) => source === "managed" &&
       (settings.disableAllHooks === false || (settings.hooks && settings.disableAllHooks !== true) ||
-       settings.policyHelper || settings.policyHelpers))) throw unsupported();
+       hasHelper(settings)))) throw unsupported();
   // Never promote untrusted project settings to privileged CLI launch flags.
   if (resolved.sources.some(({ source, settings }) =>
     (source === "project" || source === "local") && (settings.env || settings.apiKeyHelper || settings.model)
   )) throw unsupported();
   const effective = { ...resolved.effective, ...settings };
-  if (effective.apiKeyHelper || effective.proxyAuthHelper || effective.awsCredentialExport ||
-      effective.awsAuthRefresh || effective.gcpAuthRefresh || effective.policyHelper || effective.policyHelpers) throw unsupported();
+  if (hasHelper(effective)) throw unsupported();
   const inline = { ...resolved.effective.env, ...(settings.env as Record<string, string> | undefined) };
   function select(input: NodeJS.ProcessEnv): Record<string, string> {
     const selected: Record<string, string> = {};
     for (const [key, value] of Object.entries(input)) {
       if (value === undefined) continue;
-      if (key === "CLAUDE_CODE_HOST_CREDS_FILE" || key === "CLAUDE_CODE_HOST_AUTH_ENV_VAR") throw unsupported();
+      if (key === "CLAUDE_CODE_HOST_CREDS_FILE" || key === "CLAUDE_CODE_HOST_AUTH_ENV_VAR" ||
+          key === "CLAUDE_CODE_CUSTOM_OAUTH_URL") throw unsupported();
       if (launchKeys.has(key)) selected[key] = value;
       else if (/^(CLAUDE_CODE_USE_|ANTHROPIC_.*(BASE_URL|AUTH|TOKEN$|API_KEY)|CLAUDE_CODE_OAUTH_)/.test(key)) {
         throw unsupported();
