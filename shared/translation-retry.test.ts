@@ -89,6 +89,7 @@ describe("classifyTranslationError", () => {
     expect(
       classifyTranslationError(new Error("Translate plugin settings are invalid: boom")),
     ).toBe("fatal");
+    expect(classifyTranslationError(new Error("Invalid translation endpoint URL"))).toBe("fatal");
     expect(classifyTranslationError(new Error("Translate plugin is not configured yet"))).toBe(
       "fatal",
     );

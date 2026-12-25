@@ -24,6 +24,10 @@ const step = createStepTracer();
  * the entry is dropped so a later request starts fresh.
  */
 export interface InflightWaitOptions {
+  /** A live prompt can rescue a display request that failed first. */
+  recover?: () => Promise<string>;
+  /** Only display producers accept a recovery from a later caller. */
+  display?: boolean;
   /** Full accumulated text so far: replayed on join, then on every update. */
   onProgress?: (text: string) => void;
   /** Leaves the wait early; see the registry doc for upstream abort rules. */
@@ -64,6 +68,7 @@ export type TranslationInflightStats = {
 };
 
 interface InflightEntry {
+  recoveries?: Set<() => Promise<string>>;
   partial: string;
   listeners: Set<(text: string) => void>;
   done: Promise<string>;
@@ -84,6 +89,7 @@ export function createTranslationInflightRegistry(): TranslationInflightRegistry
         reject(new LlmRequestCanceledError());
         return;
       }
+      if (options?.recover) entry.recoveries?.add(options.recover);
       if (signal === undefined) entry.pinned = true;
       entry.waiters += 1;
       if (onProgress !== undefined) {
@@ -95,6 +101,7 @@ export function createTranslationInflightRegistry(): TranslationInflightRegistry
         settled = true;
         if (onProgress !== undefined) entry.listeners.delete(onProgress);
         signal?.removeEventListener("abort", onAbort);
+        if (options?.recover) entry.recoveries?.delete(options.recover);
         entry.waiters -= 1;
       };
       const onAbort = () => {
@@ -140,6 +147,7 @@ export function createTranslationInflightRegistry(): TranslationInflightRegistry
       if (options?.signal?.aborted === true) return Promise.reject(new LlmRequestCanceledError());
       const controller = new AbortController();
       const entry: InflightEntry = {
+        recoveries: options?.display ? new Set() : undefined,
         partial: "",
         listeners: new Set(),
         done: Promise.resolve(""),
@@ -158,7 +166,14 @@ export function createTranslationInflightRegistry(): TranslationInflightRegistry
             for (const listener of entry.listeners) safeNotify(listener, text);
             done();
           },
-        }))().finally(() => {
+        }))().catch((error) => {
+        const recover = entry.recoveries?.values().next().value;
+        // Only a transient endpoint failure before visible output is safe
+        // to replace. The Claude bundle has its own copy of the error class.
+        if (!recover || controller.signal.aborted || entry.partial ||
+            !(error instanceof Error) || error.name !== "EndpointUnavailable") throw error;
+        return recover();
+      }).finally(() => {
         if (entries.get(key) === entry) entries.delete(key);
       });
       // Every waiter attaches its own handlers; this one only keeps a

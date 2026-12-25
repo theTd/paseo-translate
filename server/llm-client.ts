@@ -67,6 +67,20 @@ export function isTranslationCanceled(error: unknown): boolean {
   );
 }
 
+/** Only transport failures or transient HTTP statuses allow a joined prompt
+ * to recover through its own hidden Claude session. Never classify body text. */
+class EndpointUnavailable extends Error {
+  readonly name = "EndpointUnavailable";
+}
+
+class ResponseTooLarge extends Error {}
+
+function httpError(status: number, body: string): Error {
+  const message = `Translation endpoint returned HTTP ${status}: ${excerpt(body)}`;
+  return status === 408 || status === 429 || status >= 500
+    ? new EndpointUnavailable(message) : new Error(message);
+}
+
 export interface LlmClient {
   /** One non-streaming completion, bounded by `timeoutMs` end to end. */
   complete(messages: readonly ChatMessage[], options?: LlmRequestOptions): Promise<string>;
@@ -100,6 +114,14 @@ export function createLlmClient(
     signal: AbortSignal | undefined,
   ): Promise<{ response: Response; url: string; release: () => void; touch: () => void; abort: () => void }> {
     if (signal?.aborted) throw new LlmRequestCanceledError();
+    if (!/^[\x20-\x7e]*$/.test(config.apiKey)) throw new Error("Translate plugin settings are invalid: check the API key.");
+    // Reject configuration errors before they can be classified as transport failures.
+    try {
+      const base = new URL(config.baseUrl);
+      if (!/^https?:\/\//i.test(config.baseUrl) || base.username || base.password) throw new Error();
+    } catch {
+      throw new Error("Invalid translation endpoint URL");
+    }
     const path = config.protocol === "responses" ? "/responses" : "/chat/completions";
     const url = `${config.baseUrl.replace(/\/+$/, "")}${path}`;
     const headers: Record<string, string> = { "content-type": "application/json" };
@@ -142,7 +164,7 @@ export function createLlmClient(
     } catch (error) {
       release();
       if (signal?.aborted) throw new LlmRequestCanceledError();
-      throw new Error(
+      throw new EndpointUnavailable(
         `Translation endpoint request failed after ${config.timeoutMs}ms (${url}): ${describeError(error)}`,
         { cause: error },
       );
@@ -154,11 +176,8 @@ export function createLlmClient(
       const signal = requestOptions?.signal;
       const { response, url, release, abort } = await postCompletions(messages, false, signal);
       let body: string;
-      let status: number;
-      let ok: boolean;
+      const { status, ok } = response;
       try {
-        status = response.status;
-        ok = response.ok;
         const doneBody = step.start("http.body");
         body = await readBoundedResponseText(response).finally(doneBody);
         // The bounded raw body, parsed tree and extracted text coexist from
@@ -167,7 +186,9 @@ export function createLlmClient(
       } catch (error) {
         abort();
         if (signal?.aborted) throw new LlmRequestCanceledError();
-        throw new Error(
+        if (!ok) throw httpError(status, "");
+        if (error instanceof ResponseTooLarge) throw error;
+        throw new EndpointUnavailable(
           `Translation endpoint request failed after ${config.timeoutMs}ms (${url}): ${describeError(error)}`,
           { cause: error },
         );
@@ -179,9 +200,7 @@ export function createLlmClient(
           // Already closed or errored; the abort above owns failed teardown.
         }
       }
-      if (!ok) {
-        throw new Error(`Translation endpoint returned HTTP ${status}: ${excerpt(body)}`);
-      }
+      if (!ok) throw httpError(status, body);
       let content: unknown;
       try {
         const parsed: unknown = JSON.parse(body);
@@ -551,7 +570,7 @@ async function readBoundedResponseText(response: Response): Promise<string> {
       }
       receivedBytes += value.byteLength;
       if (receivedBytes > ENDPOINT_MAX_BYTES) {
-        throw new Error(`Translation endpoint response exceeded ${ENDPOINT_MAX_BYTES} bytes`);
+        throw new ResponseTooLarge(`Translation endpoint response exceeded ${ENDPOINT_MAX_BYTES} bytes`);
       }
       chunks.push(decoder.decode(value, { stream: true }));
       await yieldToEventLoop();
