@@ -152,8 +152,8 @@ turns committed so far, then the memory), so the plugin sends a stable
 `prompt_cache_key` per session and endpoint prompt caches can actually hit.
 The derived key is a hash of the session scope: deterministic across daemon
 restarts, distinct between sessions. Standalone translations (no replayable
-prefix) send no key. Gateways that reject the parameter are unaffected because
-it is absent unless a session key exists.
+prefix) send no key. The Google AI Studio Chat Completions endpoint rejects
+this field, so the plugin omits it there even when pinned.
 
 Each agent's composer row gets a **⛁** pill to override that key by hand:
 
@@ -200,15 +200,28 @@ Then open the plugin's **Translate** settings screen in the app and configure:
   gain access to the additional services. The separate hidden Claude prompt
   setting is still opt-in and Claude-only.
 
-  For English and Simplified Chinese, choose **Google NMT**
-  and supply a Cloud Translation Basic API key. This sends plain text to Google's
+  For English ↔ Simplified Chinese, add **Google Cloud Translation** and
+  enter a Cloud Translation Basic API key. Choose **NMT** (the default, including
+  existing Google NMT entries) or **Translation LLM**. For the latter, enter the
+  Google Cloud project ID or project number, e.g. `sample-project`. The plugin
+  builds the [Translation LLM resource name](https://docs.cloud.google.com/translate/docs/translation-llm)
+  using `us-central1`. Switching models keeps your key. Before downgrading to an
+  NMT-only version, switch back to NMT and save.
+
+  Both models send plain text to Google's
   fixed v2 endpoint, without the conversation, glossary or translation prompt.
   It preserves line breaks and protects common Markdown and code spans. It is
   not a full Markdown parser. A missing or duplicated placeholder fails the
-  translation. NMT does not summarize context or add turns to translation history.
-  Other backups need their own base URL, model, protocol and credentials. For example,
-  choose Chat Completions for Gemini's OpenAI-compatible base URL
-  `https://generativelanguage.googleapis.com/v1beta/openai`. Use HTTPS except on
+  translation. Translation LLM batches are capped at 30,000 Unicode code points
+  per request. A longer single line fails validation and can fall back to the
+  next service. Neither model summarizes context or adds turns to translation history.
+
+  For [Google AI Studio](https://ai.google.dev/gemini-api/docs/openai), select
+  **Chat Completions**, set the base URL to
+  `https://generativelanguage.googleapis.com/v1beta/openai/`, enter a model
+  such as `gemini-3.8-flash`, and paste the Gemini API key without a `Bearer`
+  prefix. The plugin appends `/chat/completions`. Leave Fast off and reasoning
+  at Default when those controls are available. Use HTTPS except on
   loopback. Keys are stored in the host's plugin settings like the primary key.
   Enabling this can send the text, translation instructions and context to
   another service and may incur charges.
@@ -563,6 +576,5 @@ approval before running it while sessions are in use.
 - The inner agent command is split on spaces; quoted arguments are not
   supported in the settings UI.
 - `prompt_cache_key` is only a hint: gateways that ignore it still serve every
-  request, just without the shared prefix cache. A pinned key is sent verbatim,
-  so a gateway rejecting it fails the request until the key is reset to
-  automatic.
+  request, just without the shared prefix cache. Other gateways that reject
+  this field may fail even with an automatically derived key.

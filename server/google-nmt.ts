@@ -1,4 +1,4 @@
-import { GOOGLE_NMT_URL, nmtLanguage, type LanguagePair, type TranslateSettingsValues } from "../shared/translate";
+import { GOOGLE_NMT_URL, validGoogleModel, nmtLanguage, type LanguagePair, type TranslateSettingsValues } from "../shared/translate";
 import {
   EndpointUnavailable, httpError, InvalidCompletionError, LlmRequestCanceledError, readBoundedResponseText,
 } from "./llm-client";
@@ -17,7 +17,7 @@ export interface TranslationSource {
 // can move an identifier to a different place in the translated sentence.
 const literal = /\x60+[^\x60\r\n]*\x60+|https?:\/\/[^\s)\]]+|!?\[[^\[\]]*\]\([^()]*\)|(?:\b[\w.-]{1,256})?\/[\w.\/-]+|--[\w-]+|\b[a-zA-Z0-9]+(?:[_.][a-zA-Z0-9]+)+\b|\b[a-z]+[A-Z]\w*\b|\*\*|~~|__|\|/g;
 
-function plan(texts: readonly string[], batch: boolean) {
+function plan(texts: readonly string[], batch: boolean, maxChars: number) {
   const queries: string[] = [];
   const used = new Set(texts.flatMap(text => text.match(/__PT[0-9]+_/g) ?? []));
   let id = 0;
@@ -44,8 +44,9 @@ function plan(texts: readonly string[], batch: boolean) {
       const originals: string[] = [];
       const masked = body.replace(literal, part => prefix + (originals.push(part) - 1) + "__");
       if (!/[\p{L}]/u.test(masked.replace(token, ""))) return () => line;
-      if (Buffer.byteLength(JSON.stringify(masked)) >= 94_000) {
-        const error = new InvalidCompletionError("Line exceeds the Google NMT request limit");
+      if (Buffer.byteLength(JSON.stringify(masked)) >= 94_000 ||
+          (masked.length > maxChars && Array.from(masked).length > maxChars)) {
+        const error = new InvalidCompletionError("Line exceeds the Google Cloud Translation request limit");
         if (!batch) throw error;
         return () => { throw error; };
       }
@@ -84,35 +85,43 @@ function isGoogleQuota(body: string): boolean {
 }
 
 function invalid() {
-  return new InvalidCompletionError("Google NMT did not preserve the translation structure");
+  return new InvalidCompletionError("Google Cloud Translation did not preserve the translation structure");
 }
 
 /** Google Basic v2 is unary. Keep every chunk private until the complete result validates. */
-export async function translateNmt(input: TranslationSource, apiKey: string, deadline: number,
+export async function translateGoogle(input: TranslationSource,
+  { apiKey, model }: { apiKey: string; model: string }, deadline: number,
   signal: AbortSignal | undefined, fetchFn: typeof fetch = fetch): Promise<(string | Error)[]> {
   const source = nmtLanguage(input.pair.source);
   const target = nmtLanguage(input.pair.target);
-  if (!source || !target || source === target || !apiKey) throw new InvalidCompletionError("Invalid Google NMT settings");
+  if (!source || !target || source === target || !apiKey || !validGoogleModel(model)) throw new InvalidCompletionError("Invalid Google Cloud Translation settings");
   if (signal?.aborted) throw new LlmRequestCanceledError();
-  const { queries, restore } = plan(input.texts, !!input.batch);
-  const base = { source, target, model: "nmt", format: "text" };
+  // Apply the conservative Translation LLM character limit alongside v2 byte limits.
+  const maxChars = model === "nmt" ? Infinity : 30_000;
+  const { queries, restore } = plan(input.texts, !!input.batch, maxChars);
+  const base = { source, target, model, format: "text" };
   const chunks: string[][] = [];
   let bytes = 0;
+  let chars = 0;
   for (const text of queries) {
     const size = Buffer.byteLength(JSON.stringify(text)) + 1;
-    if (!chunks.length || chunks[chunks.length - 1].length === 128 || bytes + size > 94_000) {
+    const count = model === "nmt" ? 0 : Array.from(text).length;
+    if (!chunks.length || chunks[chunks.length - 1].length === 128 ||
+        bytes + size > 94_000 || chars + count > maxChars) {
       chunks.push([]);
       bytes = 0;
+      chars = 0;
     }
     chunks[chunks.length - 1].push(text);
     bytes += size;
+    chars += count;
   }
   const answers: string[] = [];
   let failure: Error | undefined;
   for (const q of chunks) {
     if (signal?.aborted) throw new LlmRequestCanceledError();
     const ms = deadline - Date.now();
-    if (ms <= 0) { failure = new EndpointUnavailable("Google NMT timed out", "timeout", "transport"); break; }
+    if (ms <= 0) { failure = new EndpointUnavailable("Google Cloud Translation timed out", "timeout", "transport"); break; }
     const controller = new AbortController();
     const stop = () => controller.abort();
     const timer = setTimeout(stop, ms);
@@ -125,13 +134,14 @@ export async function translateNmt(input: TranslationSource, apiKey: string, dea
       });
       const body = await readBoundedResponseText(response);
       if (response.status === 403 && isGoogleQuota(body)) {
-        throw new EndpointUnavailable("Google NMT quota exceeded", "quota", "quota");
+        throw new EndpointUnavailable("Google Cloud Translation quota exceeded", "quota", "quota");
       }
       if (!response.ok) throw httpError(response.status, body);
       let rows: unknown;
       try { rows = JSON.parse(body)?.data?.translations; } catch { throw invalid(); }
       if (!Array.isArray(rows) || rows.length !== q.length) throw invalid();
       for (const row of rows) {
+        // v2 can shorten the full resource name to "translation-llm".
         const text = row?.translatedText;
         answers.push(typeof text === "string" && !/[\r\n]/.test(text) ? text : "");
       }
@@ -139,7 +149,7 @@ export async function translateNmt(input: TranslationSource, apiKey: string, dea
       if (signal?.aborted) throw new LlmRequestCanceledError();
       failure = error instanceof EndpointUnavailable || error instanceof InvalidCompletionError ||
         (error instanceof Error && /^Translation endpoint returned HTTP \d+$/.test(error.message)) ? error :
-        new EndpointUnavailable("Google NMT request failed", controller.signal.aborted ? "timeout" : "network", "transport");
+        new EndpointUnavailable("Google Cloud Translation request failed", controller.signal.aborted ? "timeout" : "network", "transport");
       break;
     } finally {
       clearTimeout(timer);

@@ -33627,7 +33627,8 @@ function buildChatBody(config2, messages, stream) {
     // the determinism nudge beats failing the turn.
     stream,
     ...config2.reasoningEffort !== void 0 && config2.reasoningEffort.length > 0 && config2.reasoningEffort !== "default" ? { reasoning_effort: config2.reasoningEffort } : {},
-    ...config2.promptCacheKey !== void 0 && config2.promptCacheKey.length > 0 ? { prompt_cache_key: config2.promptCacheKey } : {}
+    // The Gemini Chat Completions endpoint rejects this optional field with HTTP 400.
+    ...config2.promptCacheKey && new URL(config2.baseUrl).hostname !== "generativelanguage.googleapis.com" ? { prompt_cache_key: config2.promptCacheKey } : {}
   };
 }
 function buildResponsesBody(config2, messages, stream) {
@@ -48474,6 +48475,19 @@ var TRANSLATION_CACHE_CHAR_CAPACITY = 4e7;
 var translateDirectionSchema = external_exports.enum(["user-to-agent", "agent-to-user"]);
 var MAX_FALLBACK_ENDPOINTS = 4;
 var GOOGLE_NMT_URL = "https://translation.googleapis.com/language/translate/v2";
+var llmPrefix = "projects/";
+var llmSuffix = "/locations/us-central1/models/general/translation-llm";
+function translationLlmModel(project) {
+  return llmPrefix + project.trim() + llmSuffix;
+}
+function translationLlmProject(model) {
+  return model.slice(llmPrefix.length, -llmSuffix.length);
+}
+function validGoogleModel(model) {
+  if (model === "nmt") return true;
+  const project = translationLlmProject(model);
+  return /^(?:[a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]{1,20})$/.test(project) && model === translationLlmModel(project);
+}
 function nmtLanguage(input) {
   const name = input.trim().toLowerCase().replace(/_/g, "-");
   if (/^(en|en-us|en-gb|english|英文|英语)$/.test(name)) return "en";
@@ -48493,7 +48507,7 @@ var fallbackEndpoint = external_exports.object({
   apiKey: external_exports.string().trim(),
   model: external_exports.string().trim().min(1),
   protocol: external_exports.enum(["responses", "chat-completions", "google-nmt"])
-}).refine((e) => e.protocol !== "google-nmt" || e.model === "nmt" && e.baseUrl === GOOGLE_NMT_URL && !!e.apiKey);
+}).refine((e) => e.protocol !== "google-nmt" || validGoogleModel(e.model) && e.baseUrl === GOOGLE_NMT_URL && !!e.apiKey);
 var translateSettings = (0, import_plugin.defineSettings)({
   id: "translate",
   scope: "host",
@@ -48757,7 +48771,7 @@ function resolveTranslationBatchSystemPrompt(settings, pair) {
 
 // server/google-nmt.ts
 var literal2 = /\x60+[^\x60\r\n]*\x60+|https?:\/\/[^\s)\]]+|!?\[[^\[\]]*\]\([^()]*\)|(?:\b[\w.-]{1,256})?\/[\w.\/-]+|--[\w-]+|\b[a-zA-Z0-9]+(?:[_.][a-zA-Z0-9]+)+\b|\b[a-z]+[A-Z]\w*\b|\*\*|~~|__|\|/g;
-function plan(texts, batch) {
+function plan(texts, batch, maxChars) {
   const queries = [];
   const used = new Set(texts.flatMap((text) => text.match(/__PT[0-9]+_/g) ?? []));
   let id2 = 0;
@@ -48784,8 +48798,8 @@ function plan(texts, batch) {
       const originals = [];
       const masked = body.replace(literal2, (part) => prefix + (originals.push(part) - 1) + "__");
       if (!/[\p{L}]/u.test(masked.replace(token, ""))) return () => line;
-      if (Buffer.byteLength(JSON.stringify(masked)) >= 94e3) {
-        const error51 = new InvalidCompletionError("Line exceeds the Google NMT request limit");
+      if (Buffer.byteLength(JSON.stringify(masked)) >= 94e3 || masked.length > maxChars && Array.from(masked).length > maxChars) {
+        const error51 = new InvalidCompletionError("Line exceeds the Google Cloud Translation request limit");
         if (!batch) throw error51;
         return () => {
           throw error51;
@@ -48824,25 +48838,30 @@ function isGoogleQuota(body) {
   }
 }
 function invalid() {
-  return new InvalidCompletionError("Google NMT did not preserve the translation structure");
+  return new InvalidCompletionError("Google Cloud Translation did not preserve the translation structure");
 }
-async function translateNmt(input, apiKey, deadline, signal, fetchFn = fetch) {
+async function translateGoogle(input, { apiKey, model }, deadline, signal, fetchFn = fetch) {
   const source = nmtLanguage(input.pair.source);
   const target = nmtLanguage(input.pair.target);
-  if (!source || !target || source === target || !apiKey) throw new InvalidCompletionError("Invalid Google NMT settings");
+  if (!source || !target || source === target || !apiKey || !validGoogleModel(model)) throw new InvalidCompletionError("Invalid Google Cloud Translation settings");
   if (signal?.aborted) throw new LlmRequestCanceledError();
-  const { queries, restore } = plan(input.texts, !!input.batch);
-  const base = { source, target, model: "nmt", format: "text" };
+  const maxChars = model === "nmt" ? Infinity : 3e4;
+  const { queries, restore } = plan(input.texts, !!input.batch, maxChars);
+  const base = { source, target, model, format: "text" };
   const chunks = [];
   let bytes = 0;
+  let chars = 0;
   for (const text of queries) {
     const size = Buffer.byteLength(JSON.stringify(text)) + 1;
-    if (!chunks.length || chunks[chunks.length - 1].length === 128 || bytes + size > 94e3) {
+    const count = model === "nmt" ? 0 : Array.from(text).length;
+    if (!chunks.length || chunks[chunks.length - 1].length === 128 || bytes + size > 94e3 || chars + count > maxChars) {
       chunks.push([]);
       bytes = 0;
+      chars = 0;
     }
     chunks[chunks.length - 1].push(text);
     bytes += size;
+    chars += count;
   }
   const answers = [];
   let failure;
@@ -48850,7 +48869,7 @@ async function translateNmt(input, apiKey, deadline, signal, fetchFn = fetch) {
     if (signal?.aborted) throw new LlmRequestCanceledError();
     const ms2 = deadline - Date.now();
     if (ms2 <= 0) {
-      failure = new EndpointUnavailable("Google NMT timed out", "timeout", "transport");
+      failure = new EndpointUnavailable("Google Cloud Translation timed out", "timeout", "transport");
       break;
     }
     const controller = new AbortController();
@@ -48867,7 +48886,7 @@ async function translateNmt(input, apiKey, deadline, signal, fetchFn = fetch) {
       });
       const body = await readBoundedResponseText(response);
       if (response.status === 403 && isGoogleQuota(body)) {
-        throw new EndpointUnavailable("Google NMT quota exceeded", "quota", "quota");
+        throw new EndpointUnavailable("Google Cloud Translation quota exceeded", "quota", "quota");
       }
       if (!response.ok) throw httpError(response.status, body);
       let rows;
@@ -48883,7 +48902,7 @@ async function translateNmt(input, apiKey, deadline, signal, fetchFn = fetch) {
       }
     } catch (error51) {
       if (signal?.aborted) throw new LlmRequestCanceledError();
-      failure = error51 instanceof EndpointUnavailable || error51 instanceof InvalidCompletionError || error51 instanceof Error && /^Translation endpoint returned HTTP \d+$/.test(error51.message) ? error51 : new EndpointUnavailable("Google NMT request failed", controller.signal.aborted ? "timeout" : "network", "transport");
+      failure = error51 instanceof EndpointUnavailable || error51 instanceof InvalidCompletionError || error51 instanceof Error && /^Translation endpoint returned HTTP \d+$/.test(error51.message) ? error51 : new EndpointUnavailable("Google Cloud Translation request failed", controller.signal.aborted ? "timeout" : "network", "transport");
       break;
     } finally {
       clearTimeout(timer);
@@ -48942,7 +48961,7 @@ function createTranslationClient(primary, backups, options) {
         if (endpoint.protocol === "google-nmt") {
           const source = request?.translationSource ?? options.source;
           if (!source) continue;
-          const rows = await translateNmt(source, endpoint.apiKey, attempt.deadline, request?.signal, options.fetchFn);
+          const rows = await translateGoogle(source, endpoint, attempt.deadline, request?.signal, options.fetchFn);
           if (source.batch) {
             const producers = rows.map(() => endpoint);
             if (rows.every((row) => row instanceof Error)) throw rows[0];

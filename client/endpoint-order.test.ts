@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { editRow, endpointError, endpointLabel, loadOrder, moveRow, saveOrder } from "./endpoint-order";
-import { GOOGLE_NMT_URL, translateSettings } from "../shared/translate";
+import { GOOGLE_NMT_URL, translationLlmModel, translationLlmProject, translateSettings } from "../shared/translate";
 
 const a = { baseUrl: "https://a.example", model: "m", protocol: "responses" as const, apiKey: "key-a" };
 const b = { baseUrl: GOOGLE_NMT_URL, model: "nmt", protocol: "google-nmt" as const, apiKey: "key-b" };
@@ -45,4 +45,26 @@ it("locates a hidden invalid endpoint after moving it or changing language", () 
   expect(rows.map(row => endpointError(row, draft))).toEqual([null, null, "invalidNmt"]);
   expect(moveRow(rows, 2, 0).map(row => endpointError(row, draft))).toEqual(["invalidNmt", null, null]);
   expect(endpointError(null, { ...draft, endpointBaseUrl: "" })).toBe("invalidEndpoint");
+});
+
+it("keeps the Google key across model changes but ignores stale project edits", () => {
+  const original = loadOrder({ fallbackEndpoints: [b] })[1]!;
+  const draft = { endpointBaseUrl: a.baseUrl, endpointModel: a.model, userLanguage: "中文", agentLanguage: "en" };
+  const pending = editRow(original, original, { model: translationLlmModel("") });
+  expect(endpointError(pending, draft)).toBe("invalidProject");
+  const invalid = editRow(pending, pending, { model: translationLlmModel("bad/path") });
+  expect(endpointError(invalid, draft)).toBe("invalidProject");
+  expect(translationLlmProject(invalid.model)).toBe("bad/path");
+  const llm = editRow(pending, pending, { model: translationLlmModel("demo-project") });
+  const saved = translateSettings.schema.parse(saveOrder([llm, null]));
+  const restored = loadOrder(saved)[0]!;
+  expect(restored.apiKey).toBe(b.apiKey);
+  expect(endpointLabel(restored, "", "")).toBe("Google Translation LLM");
+  const nmt = editRow(restored, restored, { model: "nmt" });
+  expect(editRow(nmt, restored, { model: llm.model })).toEqual(nmt);
+  expect(nmt.lastLlmModel).toBe(llm.model);
+  const reopened = editRow(nmt, nmt, { model: nmt.lastLlmModel! });
+  expect(editRow(reopened, restored, { model: translationLlmModel("old-project") })).toEqual(reopened);
+  expect(saveOrder([null, nmt]).fallbackEndpoints).toEqual([b]);
+  expect(editRow(restored, restored, { protocol: "chat-completions" }).apiKey).toBe("");
 });

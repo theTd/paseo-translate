@@ -408,7 +408,8 @@ function buildChatBody(
     config.reasoningEffort !== "default"
       ? { reasoning_effort: config.reasoningEffort }
       : {}),
-    ...(config.promptCacheKey !== undefined && config.promptCacheKey.length > 0
+    // The Gemini Chat Completions endpoint rejects this optional field with HTTP 400.
+    ...(config.promptCacheKey && new URL(config.baseUrl).hostname !== "generativelanguage.googleapis.com"
       ? { prompt_cache_key: config.promptCacheKey }
       : {}),
   };

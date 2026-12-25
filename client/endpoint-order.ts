@@ -1,7 +1,7 @@
-import { GOOGLE_NMT_URL, isNmtPair, translateSettings, type TranslateSettingsValues } from "../shared/translate";
+import { GOOGLE_NMT_URL, isNmtPair, validGoogleModel, translateSettings, type TranslateSettingsValues } from "../shared/translate";
 
 export type FallbackEndpoint = NonNullable<TranslateSettingsValues["fallbackEndpoints"]>[number];
-export type FallbackDraft = FallbackEndpoint & { rowId: number; keyVersion: number };
+export type FallbackDraft = FallbackEndpoint & { rowId: number; keyVersion: number; lastLlmModel?: string };
 type Order = (FallbackDraft | null)[];
 
 // null represents the existing endpoint. Never copy its credentials to another row.
@@ -21,13 +21,13 @@ export function moveRow(rows: Order, from: number, to: number): Order {
 export function saveOrder(rows: Order) {
   return {
     primaryPosition: rows.indexOf(null),
-    fallbackEndpoints: rows.filter(row => row !== null).map(({ rowId, keyVersion, ...endpoint }) => endpoint),
+    fallbackEndpoints: rows.filter(row => row !== null).map(({ rowId, keyVersion, lastLlmModel, ...endpoint }) => endpoint),
   };
 }
 
 // Only display the service hostname. Paths, query strings and userinfo can contain secrets.
 export function endpointLabel(row: FallbackDraft | null, originalUrl: string, placeholder: string): string {
-  if (row?.protocol === "google-nmt") return "Google NMT";
+  if (row?.protocol === "google-nmt") return row.model === "nmt" ? "Google NMT" : "Google Translation LLM";
   try {
     const url = new URL(row?.baseUrl ?? originalUrl);
     if (url.protocol !== "https:" && url.protocol !== "http:") return placeholder;
@@ -42,12 +42,21 @@ export function endpointLabel(row: FallbackDraft | null, originalUrl: string, pl
 export function editRow(entry: FallbackDraft, rendered: FallbackDraft, changes: Partial<FallbackEndpoint>): FallbackDraft {
   // Late events from an unmounted field must never restore a previous destination's credentials.
   if (entry.rowId !== rendered.rowId || entry.protocol !== rendered.protocol) return entry;
+  // Ignore a late project edit after the user switched back to NMT.
+  if (entry.protocol === "google-nmt" && changes.model !== undefined &&
+      entry.keyVersion !== rendered.keyVersion) return entry;
   if (changes.apiKey !== undefined &&
       (entry.keyVersion !== rendered.keyVersion || entry.baseUrl !== rendered.baseUrl)) return entry;
   const next = { ...entry, ...changes };
   const isNmt = next.protocol === "google-nmt";
   const changedService = (entry.protocol === "google-nmt") !== isNmt;
+  if (isNmt && !changedService && (entry.model === "nmt") !== (next.model === "nmt")) {
+    // Invalidate events from the previous editor even on LLM → NMT → LLM.
+    next.keyVersion++;
+    if (next.model === "nmt") next.lastLlmModel = entry.model;
+  }
   if (changedService) {
+    delete next.lastLlmModel;
     next.baseUrl = isNmt ? GOOGLE_NMT_URL : "";
     next.model = isNmt ? "nmt" : "";
   }
@@ -62,6 +71,7 @@ export function endpointError(row: FallbackDraft | null, draft: {
   endpointBaseUrl: string; endpointModel: string; userLanguage: string; agentLanguage: string;
 }) {
   if (!row) return draft.endpointBaseUrl.trim() && draft.endpointModel.trim() ? null : "invalidEndpoint";
+  if (row.protocol === "google-nmt" && !validGoogleModel(row.model)) return "invalidProject";
   if (row.protocol === "google-nmt" && (!row.apiKey.trim() || !isNmtPair(draft.userLanguage, draft.agentLanguage))) {
     return "invalidNmt";
   }

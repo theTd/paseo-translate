@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { GOOGLE_NMT_URL, isNmtPair, translateSettings } from "../shared/translate";
-import { translateNmt } from "./google-nmt";
+import { translateGoogle } from "./google-nmt";
 import { createTranslator } from "./translate";
 import { createTranslationContextManager } from "./translation-context";
 import { createMemoryTranslationCacheStore } from "./translation-cache-store";
@@ -9,7 +9,7 @@ const pair = { source: "en", target: "zh-CN" };
 const backup = { baseUrl: GOOGLE_NMT_URL, protocol: "google-nmt" as const, model: "nmt", apiKey: "google" };
 const answer = (texts: string[]) => Response.json({ data: { translations: texts.map(translatedText => ({ translatedText })) } });
 const run = (texts: string[], fetchFn: typeof fetch) =>
-  translateNmt({ texts, pair }, backup.apiKey, Date.now() + 3000, undefined, fetchFn);
+  translateGoogle({ texts, pair }, backup, Date.now() + 3000, undefined, fetchFn);
 
 it("protects local literals, whitespace and fenced code, accepting reordered identifiers", async () => {
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(answer(["在 __PT0_1__ 中运行 __PT0_0__"]));
@@ -111,8 +111,8 @@ it("sends a new uncached prompt to the first chosen service, not the original UR
 
 it("translates nested prose outside code blocks", async () => {
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(answer(["Fix login","Keep API"]));
-  const result = await translateNmt({texts:["1. 修复登录\n    - 保留接口\n    const a = 42;"],pair:{source:"zh-CN",target:"en"}},
-    "test",Date.now()+2000,undefined,fetchFn);
+  const result = await translateGoogle({texts:["1. 修复登录\n    - 保留接口\n    const a = 42;"],pair:{source:"zh-CN",target:"en"}},
+    backup,Date.now()+2000,undefined,fetchFn);
   expect(result).toEqual(["1. Fix login\n    - Keep API\n    const a = 42;"]);
 });
 
@@ -166,4 +166,61 @@ it("keeps a sibling translation when an oversized item cannot be sent", async ()
   await expect(tr.translateMany(["好的","文".repeat(32000)],"user-to-agent")).rejects.toThrow();
   expect(await tr.getCachedTranslation("好的","user-to-agent")).toBe("OK");
   expect(JSON.parse(String(fetchFn.mock.calls[1][1]?.body)).q).toEqual(["好的"]);
+});
+
+const resource = "projects/demo-project/locations/us-central1/models/general/translation-llm";
+
+it("limits Google resources to the configured service, region and model", () => {
+  const accepts = (model: string) => translateSettings.schema.safeParse({
+    fallbackEndpoints: [{ ...backup, model }],
+  }).success;
+  expect(accepts(resource)).toBe(true);
+  expect(accepts(resource.replace("demo-project", "123456789012"))).toBe(true);
+  for (const model of ["translation-llm", resource + "?key=bad", resource.replace("us-central1", "global"),
+    resource.replace("demo-project", ""), resource.replace("demo-project", "x/y"), resource.replace("general", "custom")]) {
+    expect(accepts(model)).toBe(false);
+  }
+});
+
+it("routes a quota failure to Translation LLM, accepts a short name and separates cached models", async () => {
+  const settings = translateSettings.schema.parse({
+    userLanguage: "zh-CN", agentLanguage: "en", translationContextEnabled: false,
+    endpointBaseUrl: "https://primary.example", endpointModel: "primary", primaryPosition: 2,
+    fallbackEndpoints: [backup, { ...backup, model: resource }],
+  });
+  const fetchFn = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response("", { status: 429 }))
+    .mockResolvedValueOnce(Response.json({ data: { translations: [
+      { translatedText: "检查 __PT0_0__", model: "translation-llm" },
+    ] } }))
+    .mockResolvedValueOnce(answer(["查看 __PT0_0__"]));
+  const tr = createTranslator({ loadConfig: async () => settings, fetchFn,
+    cacheStore: createMemoryTranslationCacheStore(), providerFor: () => "translate-codex" });
+  const input = "Check `README`";
+  const translate = () => tr.translate(input, "agent-to-user", { contextKey: "agent" });
+  expect(await translate()).toBe("检查 `README`");
+  expect(await translate()).toBe("检查 `README`");
+  settings.fallbackEndpoints!.pop();
+  settings.primaryPosition = 1;
+  expect(await translate()).toBe("查看 `README`");
+  expect(fetchFn.mock.calls.map(([url, init]) => {
+    expect(url).toBe(GOOGLE_NMT_URL);
+    expect(init?.headers).toMatchObject({ "x-goog-api-key": "google" });
+    const body = JSON.parse(String(init?.body));
+    expect(body).toEqual({ ...pair, model: body.model, q: ["Check __PT0_0__"], format: "text" });
+    return body.model;
+  })).toEqual(["nmt", resource, "nmt"]);
+});
+
+it("counts Unicode code points across a Translation LLM chunk without reducing NMT capacity", async () => {
+  const fetchFn = vi.fn<typeof fetch>(async (_, init) => answer(JSON.parse(String(init?.body)).q));
+  const llm = { ...backup, model: resource };
+  const edge = "a".repeat(29_999) + "😀";
+  const request = (texts: string[]) => translateGoogle({ texts, pair }, llm, Date.now() + 5000, undefined, fetchFn);
+  await expect(request([edge + "x"])).rejects.toThrow("limit");
+  expect(fetchFn).not.toHaveBeenCalled();
+  await expect(request([edge, "next"])).resolves.toEqual([edge, "next"]);
+  expect(fetchFn).toHaveBeenCalledTimes(2);
+  await expect(run([edge + "x"], fetchFn)).resolves.toEqual([edge + "x"]);
+  expect(fetchFn).toHaveBeenCalledTimes(3);
 });

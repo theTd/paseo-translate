@@ -4,7 +4,7 @@ import {
   type ChatMessage, type LlmClient, type LlmEndpointConfig, type LlmRequestOptions,
 } from "./llm-client";
 
-import { translateNmt, type TranslationSource } from "./google-nmt";
+import { translateGoogle, type TranslationSource } from "./google-nmt";
 
 import type { TranslateSettingsValues } from "../shared/translate";
 
@@ -75,7 +75,7 @@ export function createTranslationClient(
         if (endpoint.protocol === "google-nmt") {
           const source = request?.translationSource ?? options.source;
           if (!source) continue;
-          const rows = await translateNmt(source, endpoint.apiKey, attempt.deadline, request?.signal, options.fetchFn);
+          const rows = await translateGoogle(source, endpoint, attempt.deadline, request?.signal, options.fetchFn);
           if (source.batch) {
             // Google returns an ordered array, so never parse model-generated
             // delimiters. Only unfinished items can advance beyond this service.

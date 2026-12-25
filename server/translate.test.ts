@@ -1045,6 +1045,27 @@ describe("session translation context", () => {
     expect(calls[1].body?.messages).toHaveLength(2);
   });
 
+  it("omits the session cache hint only for the official AI Studio chat host", async () => {
+    const config = { ...values, endpointBaseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/",
+      endpointModel: "gemini-3.8-flash", translationContextEnabled: true };
+    const loadConfig = async () => config;
+    const calls: Record<string, unknown>[] = [];
+    const translator = createTranslator({
+      loadConfig, context: createTranslationContextManager({ loadConfig, sweepIntervalMs: 0 }),
+      promptCacheKeys: createPromptCacheKeyManager(createMemoryTranslationCacheStore()),
+      fetchFn: async (_, init) => {
+        calls.push(JSON.parse(String(init?.body)));
+        return Response.json({ choices: [{ message: { content: "Hallo" } }] });
+      },
+    });
+    await translator.translate("Hello", "user-to-agent", { contextKey: "agent-a" });
+    expect(calls[0]).toMatchObject({ model: "gemini-3.8-flash" });
+    expect(calls[0]).not.toHaveProperty("prompt_cache_key");
+    config.endpointBaseUrl = "https://generativelanguage.googleapis.com.example/v1";
+    await translator.translate("Hi there", "user-to-agent", { contextKey: "agent-b" });
+    expect(calls[1]?.prompt_cache_key).toBe(derivePromptCacheKey("agent-b"));
+  });
+
   it("sends one prompt_cache_key per session and follows a manual override", async () => {
     const bodies: Array<Record<string, unknown>> = [];
     const fetchFn = (async (_input: string | URL | Request, init?: RequestInit) => {
