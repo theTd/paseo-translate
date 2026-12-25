@@ -4,6 +4,18 @@ import {
 
 export type EndpointDraft = TranslationEndpoint & { rowId: number; keyVersion: number; lastLlmModel?: string };
 
+export const AI_STUDIO_URL = "https://generativelanguage.googleapis.com/v1beta/openai/";
+
+// A key hint must describe the selected destination, even while editing a draft.
+export function isAiStudioEndpoint(row: Pick<TranslationEndpoint, "protocol" | "baseUrl">): boolean {
+  if (row.protocol !== "chat-completions") return false;
+  try {
+    return new URL(row.baseUrl).href.replace(/\/+$/, "") + "/" === AI_STUDIO_URL;
+  } catch {
+    return false;
+  }
+}
+
 export function newEndpoint(rowId: number): EndpointDraft {
   return { rowId, keyVersion: 0, baseUrl: "", apiKey: "", model: "", protocol: "responses" };
 }

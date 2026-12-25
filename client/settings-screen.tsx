@@ -33,9 +33,11 @@ import {
   type UiLanguageSetting,
 } from "./i18n";
 import {
+  AI_STUDIO_URL,
   editRow,
   endpointError,
   endpointLabel,
+  isAiStudioEndpoint,
   loadOrder,
   moveRow,
   saveOrder,
@@ -464,6 +466,8 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
   const same = sameLanguage(active.userLanguage, active.agentLanguage);
   const selectedError = errors[index];
   const isChat = row.protocol === "chat-completions";
+  const isAiStudio = isAiStudioEndpoint(row);
+  const showAiStudioExample = isAiStudio || (isChat && AI_STUDIO_URL.startsWith(row.baseUrl.trim()));
   const hasOrder = rows.length > 1;
   const errorTarget = isGoogle
     ? (selectedError === "invalidProject" ? "project" : "key")
@@ -617,6 +621,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
           {isGoogle && (
             <SettingsSelect
               label={t("model")}
+              hint={t(row.model === "nmt" ? "googleNmtHint" : "googleLlmHint")}
               value={row.model === "nmt" ? "nmt" : "translation-llm"}
               options={[
                 { label: "NMT", value: "nmt" },
@@ -634,7 +639,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
               key="google-project"
               ref={errorTarget === "project" ? invalidField : undefined}
               label={t("googleProject")}
-              hint="Google Cloud · us-central1"
+              hint="demo-project-123 · us-central1"
               initialValue={translationLlmProject(row.model)}
               onChangeText={project => editEndpoint(row, { model: translationLlmModel(project) })}
               disabled={settings.saving}
@@ -644,8 +649,8 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
             <SettingsInput
               ref={errorTarget === "url" ? invalidField : undefined}
               label={t("endpointUrl")}
-              hint={isChat
-                ? `${t("endpointUrlHint")}\nGoogle AI Studio · https://generativelanguage.googleapis.com/v1beta/openai/`
+              hint={showAiStudioExample
+                ? `${t("endpointUrlHint")}\nGoogle AI Studio · ${AI_STUDIO_URL}`
                 : t("endpointUrlHint")}
               initialValue={row.baseUrl}
               onChangeText={baseUrl => editEndpoint(row, { baseUrl })}
@@ -656,7 +661,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
             <SettingsInput
               ref={errorTarget === "model" ? invalidField : undefined}
               label={t("model")}
-              hint={isChat ? "Google AI Studio · gemini-3.8-flash" : undefined}
+              hint={showAiStudioExample ? "Google AI Studio · gemini-helium" : undefined}
               initialValue={row.model}
               onChangeText={model => editEndpoint(row, { model })}
               disabled={settings.saving}
@@ -666,7 +671,8 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
             key={`key-${row.keyVersion}`}
             ref={errorTarget === "key" ? invalidField : undefined}
             label={t("apiKey")}
-            hint={isGoogle ? undefined : t("apiKeyHint")}
+            hint={isGoogle ? t("googleApiKeyHint")
+              : isAiStudio ? "Google AI Studio · Gemini API Key" : t("apiKeyHint")}
             initialValue={row.apiKey}
             onChangeText={apiKey => editEndpoint(row, { apiKey })}
             disabled={settings.saving}

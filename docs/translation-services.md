@@ -51,7 +51,7 @@ Enter the Gemini key without a `Bearer` prefix. A Cloud Translation key
 may lack access to Gemini.
 
 - **Endpoint base URL** — `https://generativelanguage.googleapis.com/v1beta/openai/`
-- **Model** — a Gemini model available to your key, for example `gemini-3.8-flash`
+- **Model** — a Gemini model available to your key, for example `gemini-helium`
 
 The plugin appends `/chat/completions`, omits `prompt_cache_key` and hides
 Fast on this host. Leave reasoning at Default unless the model supports it.

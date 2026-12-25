@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { editRow, endpointError, endpointLabel, loadOrder, moveRow, newEndpoint, saveOrder } from "./endpoint-order";
+import { isAiStudioEndpoint, editRow, endpointError, endpointLabel, loadOrder, moveRow, newEndpoint, saveOrder } from "./endpoint-order";
 import {
   GOOGLE_NMT_URL, endpointCapabilities, translationLlmModel, translationLlmProject, translateSettings,
 } from "../shared/translate";
@@ -106,4 +106,18 @@ it("uses the protocol and exact service origin for controls, ignoring aliases an
   expect(endpointCapabilities(google)).toEqual({ fast: false, reasoning: false, custom: false });
   expect(endpointCapabilities(openai)).toEqual({ fast: true, reasoning: true, custom: false });
   expect(endpointCapabilities(gemini)).toEqual({ fast: false, reasoning: true, custom: false });
+});
+
+it("suggests a Gemini key only for AI Studio Chat Completions", () => {
+  const url = "https://generativelanguage.googleapis.com/v1beta/openai";
+  const chat = (baseUrl: string) => isAiStudioEndpoint({ protocol: "chat-completions", baseUrl });
+  for (const base of [url, url + "/", url.replace("googleapis", "GOOGLEAPIS")]) {
+    expect(chat(base), base).toBe(true);
+  }
+  for (const base of ["", "http://localhost:11434/v1", a.baseUrl, url + ".example", url + "?key=x",
+    url.replace(".com", ".com.example"), url.replace("https:", "http:")]) {
+    expect(chat(base), base).toBe(false);
+  }
+  expect(isAiStudioEndpoint({ ...a, baseUrl: url })).toBe(false);
+  expect(isAiStudioEndpoint(b)).toBe(false);
 });
