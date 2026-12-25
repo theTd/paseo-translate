@@ -27,7 +27,7 @@ non-sensitive sentence. Opening the panel sends nothing.
 - **Stop** cancels the active request and skips the rest. Completed results
   remain visible. A provider may still bill a request it already received.
 
-![Testing four demo services, then moving the quickest one to first place](translation-test.gif)
+![Comparing OpenAI, Google Cloud and Local Mode, then moving Local Mode to first place](translation-test.gif)
 
 *Recorded in Paseo with local demo services and simulated response times.*
 
