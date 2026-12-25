@@ -126,7 +126,7 @@ export function validGoogleModel(model: string): boolean {
 }
 
 // Keep legacy aliases and let Google decide which other codes each model accepts.
-function googleLanguage(input: string): string {
+export function googleLanguage(input: string): string {
   const code = input.trim().replace(/_/g, "-");
   const name = code.toLowerCase();
   if (/^(en|en-us|en-gb|english|英文|英语)$/.test(name)) return "en";
@@ -140,7 +140,7 @@ export function googleLanguagePair(pair: LanguagePair): LanguagePair | undefined
   return source && target && source.toLowerCase() !== target.toLowerCase() ? { source, target } : undefined;
 }
 
-const fallbackEndpoint = z.object({
+export const fallbackEndpoint = z.object({
   name: z.string().trim().optional(),
   baseUrl: z.string().trim().url().refine((raw) => {
     try {

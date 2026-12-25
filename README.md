@@ -189,8 +189,10 @@ Open **Translate → Agent translation order** in Paseo.
    gateways without a Responses route.
 2. Select **Add endpoint** to add up to four more services. Give each a name
    or leave it blank to show the service or hostname.
-3. Select a tab to edit it. Click a number under **Move to** to change its
-   priority, then save. In the example below, click **1** to try Google Cloud first.
+3. Open **⚡ Test** to [check one draft or compare services](docs/translation-services.md#test-a-translation).
+   Sending a sample may incur charges.
+4. Select a tab and click a number under **Move to**, then save.
+   In the example below, click **1** to try Google Cloud first.
 
 ![Google Cloud selected at position 4, with the Move to buttons on the right](docs/agent-translation-order.png)
 

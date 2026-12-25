@@ -3,6 +3,29 @@
 [Set the service order](../README.md#agent-translation-order) in Paseo. Added
 endpoints require HTTPS except on loopback. Each has its own credentials.
 
+## Test a translation
+
+Open **⚡ Test** and check the sample and language direction. Use a short,
+non-sensitive sentence. Opening the panel sends nothing.
+
+- **Test current** checks the selected service, including unsaved changes.
+- **Test all** sends the same sentence once to each valid service in order.
+  The count excludes incomplete entries. Each request may incur charges.
+- **Stop** cancels the active request and skips the rest. Completed results
+  remain visible. A provider may still bill a request it already received.
+
+![Testing four demo services, then moving the quickest one to first place](translation-test.gif)
+
+*Recorded in Paseo with local demo services and simulated response times.*
+
+Times cover one non-streaming translation from the daemon to the complete
+reply. Green marks the shortest time in this run. A cold start can affect
+the result. Tests use the built-in prompt, bypass history, retries, fallback
+and the plugin cache, and never save settings or change priority. Each test
+uses the shorter of the configured timeout and 20 seconds.
+
+For an original HTTP endpoint outside loopback, save its URL before testing.
+
 ## Local model
 
 For a local OpenAI-compatible server, select **Chat Completions** and enter

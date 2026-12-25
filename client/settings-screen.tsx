@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
+import { useEndpointTest } from "./endpoint-test";
 import { useRpc, useSettings, type PluginSurfaceProps, type SettingsState } from "@getpaseo/plugin/client";
 import {
   SettingsAction,
@@ -41,7 +42,7 @@ import {
 
 type ReadySettings = Extract<SettingsState<typeof translateSettings.schema>, { status: "ready" }>;
 
-interface Draft {
+export interface Draft {
   revision: string;
   endpointBaseUrl: string;
   endpointApiKey: string;
@@ -187,6 +188,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
   // Latest snapshot for starting a draft on the first edit after a reload.
   const readyRef = useRef<ReadySettings | null>(null);
   readyRef.current = ready;
+  const test = useEndpointTest(draft, ready?.revision, theme, t);
   const active = draft ?? (ready === null ? null : draftFrom(ready));
   const errors = useMemo(
     () => active?.endpointOrder.map(row => endpointError(row, active)) ?? [],
@@ -562,6 +564,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
 
       <SettingsSection
         title={t("endpointOrder")}
+        trailing={test.trigger}
         info={<Text style={mutedStyle}>{t("endpointOrderHint")}</Text>}
       >
         {hasOrder && (
@@ -579,7 +582,9 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
             />
           </SettingsCard>
         )}
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+        {test.menu(active, index, ready.values.endpointBaseUrl)}
+        <View onLayout={event => test.setWide(event.nativeEvent.layout.width >= 600)}
+          style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
           <View accessibilityRole="tablist" style={{ maxWidth: "100%", flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
             {rows.map((entry, rank) => {
               const selected = rank === index;
@@ -646,6 +651,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
             </View>
           )}
         </View>
+        {test.strip}
         <SettingsCard key={`endpoint-${formKey}-${active.revision}-${row?.rowId ?? "original"}`}>
           {row && (
             <SettingsInput
