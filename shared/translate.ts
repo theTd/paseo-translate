@@ -105,7 +105,7 @@ export const TRANSLATION_CACHE_CHAR_CAPACITY = 40_000_000;
 export const translateDirectionSchema = z.enum(["user-to-agent", "agent-to-user"]);
 export type TranslateDirection = z.output<typeof translateDirectionSchema>;
 
-export const MAX_FALLBACK_ENDPOINTS = 4;
+export const MAX_ENDPOINTS = 5;
 
 export const GOOGLE_NMT_URL = "https://translation.googleapis.com/language/translate/v2";
 
@@ -144,59 +144,112 @@ export function googleLanguagePair(pair: LanguagePair): LanguagePair | undefined
   return source && target && source.toLowerCase() !== target.toLowerCase() ? { source, target } : undefined;
 }
 
-export const fallbackEndpoint = z.object({
+/** Keep regional variants distinct when a user explicitly requests localization. */
+export function sameLanguage(source: string, target: string): boolean {
+  const normalize = (value: string) => {
+    const tag = value.trim().replace(/_/g, "-").toLowerCase();
+    return tag === "en-us" || tag === "en-gb" ? tag : googleLanguage(tag).toLowerCase();
+  };
+  return !!source.trim() && normalize(source) === normalize(target);
+}
+
+export function isSecureEndpointUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || (url.protocol === "http:" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname));
+  } catch { return false; }
+}
+
+const service = z.object({
   name: z.string().trim().optional(),
-  baseUrl: z.string().trim().url().refine((raw) => {
+  baseUrl: z.string().trim().url().refine(raw => {
     try {
       const url = new URL(raw);
-      const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-      return !url.username && !url.password && !/[?#]/.test(raw) &&
-        (url.protocol === "https:" || (local && url.protocol === "http:"));
-    } catch {
-      return false;
-    }
+      return /^https?:\/\//i.test(raw) && !url.username && !url.password && !/[?#\\]/.test(raw);
+    } catch { return false; }
   }),
   apiKey: z.string().trim(),
   model: z.string().trim().min(1),
   protocol: z.enum(["responses", "chat-completions", "google-nmt"]),
-}).refine(e => e.protocol !== "google-nmt" ||
-  (validGoogleModel(e.model) && e.baseUrl === GOOGLE_NMT_URL && !!e.apiKey));
+  fastMode: z.boolean().optional(),
+  reasoningEffort: z.enum(["default", "none", "minimal", "low", "medium", "high"]).optional(),
+});
 
-/**
- * Settings live on the host and survive plugin reloads. Every field has a
- * default so a fresh install parses as `ready` and the settings form opens;
- * `assertConfigured` enforces the fail-closed contract at use time instead
- * (an unset endpoint or inner agent command fails the provider connect with a
- * clear error rather than forwarding untranslated text).
- */
+export type TranslationEndpoint = z.output<typeof service>;
+
+// Protocol-level controls, not a claim about any particular model or subscription.
+export function endpointCapabilities(endpoint: Pick<TranslationEndpoint, "protocol" | "baseUrl">) {
+  const llm = endpoint.protocol !== "google-nmt";
+  let host = "";
+  try { host = new URL(endpoint.baseUrl).origin; } catch { /* Incomplete draft. */ }
+  const gemini = host === "https://generativelanguage.googleapis.com";
+  return { fast: llm && !gemini, reasoning: llm, custom: llm && !gemini && host !== "https://api.openai.com" };
+}
+
+export const endpointSchema = service.refine(e => {
+  if (e.protocol === "google-nmt" && (!validGoogleModel(e.model) || e.baseUrl !== GOOGLE_NMT_URL || !e.apiKey)) return false;
+  const caps = endpointCapabilities(e);
+  return (!e.fastMode || caps.fast) && (!e.reasoningEffort || e.reasoningEffort === "default" || caps.reasoning);
+});
+
+// A partially filled v1 form must stay editable without becoming a live service.
+// Never infer a destination or send its credential to a guessed address.
+export function incompleteEndpoint(e: TranslationEndpoint): boolean {
+  return e.protocol !== "google-nmt" && (!e.model || !/^https?:\/\//i.test(e.baseUrl));
+}
+const savedEndpoint = endpointSchema.or(service.extend({
+  // Only a blank or bare host/path may bypass full URL parsing. A missing
+  // model must never make credentials or a malformed scheme acceptable.
+  baseUrl: service.shape.baseUrl.or(z.string().trim().regex(/^([a-z0-9._-]+(:[0-9]+)?(\/[a-z0-9._~/-]*)?)?$/i)),
+  model: z.string().trim(),
+  protocol: z.enum(["responses", "chat-completions"]),
+}).refine(incompleteEndpoint));
+
+export function visibleEndpoints(values: TranslateSettingsValues, provider?: string): TranslationEndpoint[] {
+  const visible = isTranslateProvider(provider) ? values.endpoints : values.endpoints.slice(0, 1);
+  return visible.filter(e => !incompleteEndpoint(e));
+}
+
+/** Paseo runs this once before persisting v2. All live code uses one ordered list. */
+export function migrateSettings(values: unknown, fromVersion: number) {
+  if (fromVersion !== 1) throw new Error("Unsupported translation settings version");
+  const { endpointBaseUrl, endpointModel, endpointApiKey, endpointProtocol, endpointFastMode,
+    translationReasoningEffort, fallbackEndpoints, primaryPosition, ...rest } = z.object({
+    endpointBaseUrl: z.string().trim().default(""),
+    endpointModel: z.string().trim().default(""),
+    endpointApiKey: z.string().default(""),
+    endpointProtocol: z.enum(["responses", "chat-completions"]).default("responses"),
+    endpointFastMode: z.boolean().optional(),
+    translationReasoningEffort: service.shape.reasoningEffort,
+    fallbackEndpoints: z.array(endpointSchema.refine(e => isSecureEndpointUrl(e.baseUrl))).max(MAX_ENDPOINTS - 1).default([]),
+    primaryPosition: z.number().int().min(0).max(MAX_ENDPOINTS - 1).default(0),
+  }).passthrough().parse(values);
+  const endpoints = [...fallbackEndpoints];
+  const hasOriginal = !!(endpointBaseUrl || endpointModel || endpointApiKey);
+  if (hasOriginal) {
+    const original: TranslationEndpoint = { protocol: endpointProtocol, baseUrl: endpointBaseUrl,
+      model: endpointModel, apiKey: endpointApiKey };
+    if (endpointFastMode && endpointCapabilities(original).fast) original.fastMode = true;
+    if (translationReasoningEffort) original.reasoningEffort = translationReasoningEffort;
+    if (!savedEndpoint.safeParse(original).success) {
+      throw new Error("Repair endpointBaseUrl in plugin-settings/translate/translate.json on the daemon host. Use an HTTP or HTTPS base URL without credentials, query or fragment, then reload. Reset deletes all plugin settings.");
+    }
+    endpoints.splice(primaryPosition, 0, original);
+  }
+  // Never silently redirect opted-in native timelines to a different host.
+  if (fallbackEndpoints.length && (!hasOriginal || primaryPosition > 0) && rest.translateAllTimelines) rest.translateAllTimelines = false;
+  return { ...rest, endpoints };
+}
+
 export const translateSettings = defineSettings({
   id: "translate",
   scope: "host",
-  version: 1,
+  version: 2,
+  migrate: migrateSettings,
   schema: z.object({
-    endpointBaseUrl: z.string().trim().default(""),
-    endpointApiKey: z.string().default(""),
-    endpointModel: z.string().trim().default(""),
-    /**
-     * Wire protocol spoken to the endpoint. "responses" (default) posts to
-     * /responses — the current OpenAI API, required by some newer models and
-     * gateways. "chat-completions" is the classic /chat/completions shape,
-     * the lowest common denominator for compatible gateways; switch to it
-     * when the endpoint has no /responses route.
-     */
-    endpointProtocol: z.enum(["responses", "chat-completions"]).default("responses"),
-    /** Opt in to Fast processing. Unset leaves the endpoint's default tier intact. */
-    endpointFastMode: z.boolean().optional(),
-    primaryPosition: z.number().int().min(0).max(MAX_FALLBACK_ENDPOINTS).optional(),
-    fallbackEndpoints: z.array(fallbackEndpoint).max(MAX_FALLBACK_ENDPOINTS).optional(),
-    /**
-     * Reasoning effort sent with each translation request (OpenAI-compatible).
-     * "default" omits the parameter; "none" sends reasoning_effort "none" to
-     * turn thinking off where the endpoint supports it.
-     */
-    translationReasoningEffort: z
-      .enum(["default", "none", "minimal", "low", "medium", "high"])
-      .default("default"),
+    // Empty is the initial state before the user configures any service.
+    endpoints: z.array(savedEndpoint).max(MAX_ENDPOINTS).default([]),
     /**
      * Custom system prompt for the translation model, replacing the built-in
      * one; empty string uses the built-in default (which then keeps
@@ -286,13 +339,8 @@ export type TranslateSettingsValues = z.output<typeof translateSettings.schema>;
 
 /** Throws a user-actionable error when required settings have not been filled in. */
 export function assertConfigured(values: TranslateSettingsValues): void {
-  const missing: string[] = [];
-  if (values.endpointBaseUrl.length === 0) missing.push("endpoint base URL");
-  if (values.endpointModel.length === 0) missing.push("endpoint model");
-  if (missing.length > 0) {
-    throw new Error(
-      `Translate plugin is not configured yet (missing ${missing.join(", ")}). Open the Translate settings screen before creating agents.`,
-    );
+  if (!values.endpoints.some(e => !incompleteEndpoint(e)) && !sameLanguage(values.userLanguage, values.agentLanguage)) {
+    throw new Error("Translate plugin is not configured yet. Add a translation service in Translate settings.");
   }
 }
 
@@ -601,7 +649,7 @@ export function isUserPromptTranslationEligible(input: {
     input.isRootAgent &&
     input.userLanguage !== null &&
     input.agentLanguage !== null &&
-    input.userLanguage !== input.agentLanguage &&
+    !sameLanguage(input.userLanguage, input.agentLanguage) &&
     !isDataUriImageOnlyText(input.text) &&
     !isProviderImageMarkdown(input.text) &&
     promptTranslationParts(input.text) !== null

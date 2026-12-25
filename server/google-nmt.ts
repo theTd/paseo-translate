@@ -1,4 +1,4 @@
-import { GOOGLE_NMT_URL, validGoogleModel, googleLanguagePair, type LanguagePair, type TranslateSettingsValues } from "../shared/translate";
+import { GOOGLE_NMT_URL, validGoogleModel, googleLanguagePair, type LanguagePair, type TranslationEndpoint } from "../shared/translate";
 import {
   EndpointUnavailable, httpError, InvalidCompletionError, LlmRequestCanceledError, readBoundedResponseText,
 } from "./llm-client";
@@ -9,7 +9,7 @@ export interface TranslationSource {
   /** Only display batches have a positional consumer. */
   batch?: {
     messages(index: number): import("./llm-client").ChatMessage[];
-    accept(rows: (string | Error)[], producers: (NonNullable<TranslateSettingsValues["fallbackEndpoints"]>[number] | undefined)[]): void;
+    accept(rows: (string | Error)[], producers: TranslationEndpoint[]): void;
   };
 }
 
@@ -91,7 +91,8 @@ function invalid() {
 /** Google Basic v2 is unary. Keep every chunk private until the complete result validates. */
 export async function translateGoogle(input: TranslationSource,
   { apiKey, model }: { apiKey: string; model: string }, deadline: number,
-  signal: AbortSignal | undefined, fetchFn: typeof fetch = fetch): Promise<(string | Error)[]> {
+  signal: AbortSignal | undefined, fetchFn: typeof fetch = fetch,
+  stillEnabled?: () => Promise<boolean>): Promise<(string | Error)[]> {
   const pair = googleLanguagePair(input.pair);
   if (!pair || !apiKey || !validGoogleModel(model)) throw new InvalidCompletionError("Invalid Google Cloud Translation settings");
   if (signal?.aborted) throw new LlmRequestCanceledError();
@@ -118,6 +119,11 @@ export async function translateGoogle(input: TranslationSource,
   const answers: string[] = [];
   let failure: Error | undefined;
   for (const q of chunks) {
+    // The router checked the first chunk. A settings edit can revoke later chunks.
+    if (answers.length && stillEnabled && !(await stillEnabled())) {
+      failure = new EndpointUnavailable("Translation settings changed", "settings changed", "service");
+      break;
+    }
     if (signal?.aborted) throw new LlmRequestCanceledError();
     const ms = deadline - Date.now();
     if (ms <= 0) { failure = new EndpointUnavailable("Google Cloud Translation timed out", "timeout", "transport"); break; }

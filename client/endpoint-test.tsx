@@ -2,9 +2,9 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { cancelTestRpc, endpointTestRpc } from "../shared/endpoint-test";
-import { googleLanguage } from "../shared/translate";
+import { googleLanguage, sameLanguage, type TranslationEndpoint } from "../shared/translate";
 import { runEndpointTests, type EndpointResult } from "./run-endpoint-tests";
-import { endpointLabel } from "./endpoint-order";
+import { endpointError, endpointLabel } from "./endpoint-order";
 import type { Draft } from "./settings-screen";
 import type { useTranslate } from "./i18n";
 
@@ -35,9 +35,7 @@ export function useEndpointTest(draft: Draft | null, revision: string | undefine
     setOpen(false);
     setSample(undefined);
     return () => run.current?.abort();
-  }, [revision, draft?.endpointOrder, draft?.endpointBaseUrl, draft?.endpointApiKey, draft?.endpointModel,
-    draft?.endpointProtocol, draft?.endpointFastMode, draft?.reasoningEffort, draft?.userLanguage,
-    draft?.agentLanguage, draft?.timeoutText]);
+  }, [revision, draft?.endpointOrder, draft?.userLanguage, draft?.agentLanguage, draft?.timeoutText]);
 
   const { colors } = theme;
   const muted = { color: colors.foregroundMuted, fontSize: 13 };
@@ -64,23 +62,21 @@ export function useEndpointTest(draft: Draft | null, revision: string | undefine
     </View>
   );
 
-  function menu(active: Draft, index: number, savedUrl: string) {
+  function menu(active: Draft, index: number, saved: TranslationEndpoint[]) {
     if (!open) return null;
     const pair = { source: active.userLanguage.trim(), target: active.agentLanguage.trim() };
+    if (sameLanguage(pair.source, pair.target)) return <Text style={muted}>{t("sameLanguageHint")}</Text>;
     const lang = googleLanguage(pair.source).toLowerCase().split(/[-_]/)[0];
     const text = sample ?? (Object.hasOwn(samples, lang) ? samples[lang] : "");
     const timeout = Number(active.timeoutText);
     const jobs = active.endpointOrder.map((row, rank) => {
-      const label = endpointLabel(row, active.endpointBaseUrl, t("newEndpoint"));
-      const endpoint = row ?? { baseUrl: active.endpointBaseUrl, model: active.endpointModel,
-        apiKey: active.endpointApiKey, protocol: active.endpointProtocol };
+      const label = endpointLabel(row, t("newEndpoint"));
       const parsed = endpointTestRpc.input.safeParse({
         id: String(rank), // A unique run prefix is added only on dispatch.
-        original: !row && endpoint.baseUrl.trim() === savedUrl,
-        endpoint, pair, sample: text, timeoutMs: timeout,
-        fastMode: !row && active.endpointFastMode, reasoningEffort: row ? "default" : active.reasoningEffort,
+        endpoint: row, pair, sample: text, timeoutMs: timeout,
       });
-      return { label, rank, input: parsed.success ? parsed.data : null };
+      const allowed = !endpointError(row, saved);
+      return { label, rank, input: allowed && parsed.success ? parsed.data : null };
     });
     const valid = jobs.filter(job => job.input).length;
 

@@ -257,7 +257,7 @@ export default function contribute(server: PluginServerContext) {
   handleTraced(server, step, translateStreamCancelRpc, createTranslateStreamCancelHandler(streamManager));
   const tests = createEndpointTests(async () => {
     const saved = await settingsReader.read();
-    return saved.status === "ready" ? saved.values.endpointBaseUrl : undefined;
+    return saved.status === "ready" ? saved.values.endpoints.map(e => e.baseUrl) : [];
   });
   handleTraced(server, step, endpointTestRpc, tests.start);
   handleTraced(server, step, cancelTestRpc, ({ id }) => tests.stop(id));

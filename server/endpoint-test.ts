@@ -1,10 +1,10 @@
 import type { TestInput, TestResult } from "../shared/endpoint-test";
-import { fallbackEndpoint, translationRequestMessage, translationSystemPrompt, wrapTranslationInput } from "../shared/translate";
+import { isSecureEndpointUrl, translationRequestMessage, translationSystemPrompt, wrapTranslationInput } from "../shared/translate";
 import { translateGoogle } from "./google-nmt";
 import { createLlmClient, EndpointUnavailable } from "./llm-client";
 
 // Only cancellation handles live here. Credentials and samples are never retained.
-export function createEndpointTests(savedUrl: () => Promise<string | undefined>, send = fetch) {
+export function createEndpointTests(savedUrls: () => Promise<readonly string[]>, send = fetch) {
   const running = new Map<string, AbortController>();
   return {
     dispose() {
@@ -20,8 +20,8 @@ export function createEndpointTests(savedUrl: () => Promise<string | undefined>,
       const controller = new AbortController();
       running.set(input.id, controller);
       try {
-        if (!fallbackEndpoint.safeParse(input.endpoint).success &&
-            (!input.original || input.endpoint.baseUrl !== await savedUrl())) return { error: "request" };
+        if (!isSecureEndpointUrl(input.endpoint.baseUrl) &&
+            !(await savedUrls()).includes(input.endpoint.baseUrl)) return { error: "request" };
         if (controller.signal.aborted) return { error: "stopped" };
         return await testEndpoint(input, send, controller);
       } finally {
@@ -34,7 +34,7 @@ export function createEndpointTests(savedUrl: () => Promise<string | undefined>,
 // One non-streaming request. Measure on the daemon, outside the session,
 // translation cache, hidden providers and fallback chain.
 export async function testEndpoint(input: TestInput, fetchFn: typeof fetch = fetch, controller = new AbortController()): Promise<TestResult> {
-  const { endpoint, pair, sample, fastMode, reasoningEffort } = input;
+  const { endpoint, pair, sample } = input;
   const timeoutMs = Math.min(input.timeoutMs, 20_000);
   let status: number | undefined;
   const { signal } = controller;
@@ -49,7 +49,7 @@ export async function testEndpoint(input: TestInput, fetchFn: typeof fetch = fet
   try {
     const text = endpoint.protocol === "google-nmt"
       ? (await translateGoogle({ pair, texts: [sample] }, endpoint, Date.now() + timeoutMs, signal, send))[0]
-      : await createLlmClient({ ...endpoint, protocol: endpoint.protocol, timeoutMs, fastMode, reasoningEffort },
+      : await createLlmClient({ ...endpoint, protocol: endpoint.protocol, timeoutMs },
         { fetchFn: send }).complete([
           { role: "system", content: translationSystemPrompt(pair) },
           { role: "user", content: translationRequestMessage(wrapTranslationInput(sample), pair) },

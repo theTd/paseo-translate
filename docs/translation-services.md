@@ -1,7 +1,20 @@
 # Translation services
 
-[Set the service order](../README.md#agent-translation-order) in Paseo. Added
-endpoints require HTTPS except on loopback. Each has its own credentials.
+[Set the service order](../README.md#agent-translation-order) in Paseo. Each
+tab has its own credentials and model options. Select any service to edit,
+move or remove it. Keep at least one when translation is needed.
+
+Paseo converts existing settings to one ordered list on first use. Back up
+the private settings before upgrading if you may need to downgrade.
+If the first service changes during migration, the plugin turns off native
+timeline translation. Review the new destination before re-enabling it.
+
+Incomplete entries stay editable and are skipped. Changing an address clears
+its key. If an old URL has an invalid scheme, credentials, a query or a fragment,
+migration stops and leaves the file intact. Correct the URL on the daemon
+host in `$PASEO_HOME/plugin-settings/translate/translate.json`, then reload
+the plugin. Re-enter the key after editing the address.
+**Reset** removes all plugin settings.
 
 ## Test a translation
 
@@ -24,7 +37,8 @@ the result. Tests use the built-in prompt, bypass history, retries, fallback
 and the plugin cache, and never save settings or change priority. Each test
 uses the shorter of the configured timeout and 20 seconds.
 
-For an original HTTP endpoint outside loopback, save its URL before testing.
+New addresses require HTTPS except on loopback. Existing LAN HTTP addresses
+can still be tested at their saved URLs.
 
 ## Local model
 
@@ -43,10 +57,9 @@ the machine running the Paseo daemon.
 
 **Cloud Translation.** Set **Your language** and **Agent language** to
 [codes supported by your model](https://docs.cloud.google.com/translate/docs/languages),
-such as `ja` and `fr`. Switching models keeps the key. Switch back to NMT
-and save before downgrading to an NMT-only release.
+such as `ja` and `fr`. Switching Google models keeps the key.
 
-![Translation LLM selected with the Project ID field and fixed region](translation-llm.png)
+![Translation LLM configured as the only service](translation-llm.png)
 
 Both models receive plain text without the glossary, prompt or conversation
 history. The plugin preserves line breaks and protects common Markdown and
@@ -57,8 +70,8 @@ another service. Neither model records translation history or summarizes it.
 **AI Studio.** Enter `https://generativelanguage.googleapis.com/v1beta/openai/`
 as the base URL and a model such as `gemini-3.8-flash`. Paste the key without
 a `Bearer` prefix. The plugin adds `/chat/completions` and omits
-`prompt_cache_key` on the official Gemini host. Leave Fast off and reasoning
-at Default where available.
+`prompt_cache_key` on the official Gemini host. Fast is hidden there. Leave
+reasoning at Default unless the chosen model supports it.
 
 ## Fallback and timeouts
 

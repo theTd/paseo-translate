@@ -74,12 +74,12 @@ function heldFetch(calls: HeldCall[], gate: Promise<void>, map: (text: string) =
   }) as typeof fetch;
 }
 
+const firstEndpoint = { baseUrl: "https://llm.example/v1", model: "mt", apiKey: "", protocol: "chat-completions" as const };
+
 function settingsValues(overrides: Partial<TranslateSettingsValues> = {}): TranslateSettingsValues {
   return {
     ...translateSettings.schema.parse({
-      endpointBaseUrl: "https://llm.example/v1",
-      endpointModel: "mt",
-      endpointProtocol: "chat-completions",
+      endpoints: [firstEndpoint],
       userLanguage: "de",
       agentLanguage: "en",
     }),
@@ -317,11 +317,10 @@ describe("a live prompt joining interrupted display output", () => {
       });
     }).mockResolvedValueOnce(Response.json({ choices: [{ message: { content: "fresh answer" } }] }));
     const deps = sharedDeps(fetchFn, settingsValues({
-      fallbackEndpoints: withBackup
-        ? [{ baseUrl: "https://backup.example", model: "b", apiKey: "", protocol: "chat-completions" }]
-        : [],
+      endpoints: withBackup
+        ? [firstEndpoint, { ...firstEndpoint, baseUrl: "https://backup.example", model: "b" }]
+        : [firstEndpoint],
     }));
-    // A Codex-like caller has no Claude route predicate at all.
     if (withBackup) deps.providerFor = () => "translate-claude";
     const join = vi.spyOn(deps.inflight!, "join");
     const translator = createTranslator(deps);
@@ -454,7 +453,7 @@ describe("display and prompt recovery lifetimes", () => {
       await gate.promise;
       return new Response("", { status: 429 });
     });
-    const deps = sharedDeps(fetchFn, settingsValues({ fallbackEndpoints: [backup], translationContextEnabled: true }));
+    const deps = sharedDeps(fetchFn, settingsValues({ endpoints: [firstEndpoint, backup], translationContextEnabled: true }));
     deps.providerFor = () => "translate-claude";
     deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
     const lifetime = new AbortController();

@@ -31,8 +31,8 @@ user-language rendering of replies exists only in the app's plugin view.
 | Reasoning (agent thinking → you) | A separate client timeline transformer + renderer (`translated-reasoning`) with the same streaming job machinery, rendering muted so thoughts never look like replies | Opt-in via the **Translate thinking** setting (default off — thinking blocks are often long, so translating them doubles endpoint spend on auxiliary text) and additionally requires **Translate replies** (the server display path shares that gate). Same display-only failure policy as replies, plus a Show original / Show translation toggle |
 | Session titles (agent → you) | History-list titles render in your language: the direct providers translate Claude transcript titles and Codex thread names/previews, and the ACP proxy translates `session/list` result titles inbound. Exact prompt-time originals always restore from cache first (no endpoint call, even with display translation off or matching languages); anything else goes through display translation, sequentially, with over-long titles and ACP entries past 100 per frame left verbatim | Display only; per-title fail soft (a failed title keeps its original text, the listing never fails for this) |
 
-**Translate (Claude Code)** uses HTTP by default. With session translation
-context enabled, turn on **Use Claude to translate Claude Code prompts**
+**Translate (Claude Code)** uses HTTP by default. With **Translate prompts**
+and **Session translation context** enabled, turn on **Use Claude to translate Claude Code prompts**
 (`claudePromptTranslationOptIn`) to try an isolated query for uncached prompts
 and answers to questions. It uses your Claude quota. Tools, MCP, skills and
 hooks are disabled. If account settings cannot be isolated or the query fails,
@@ -43,12 +43,10 @@ Slash-command frames keep their command word verbatim; only the free-text
 remainder is translated. Non-text content blocks (images) pass through
 untouched.
 
-Text that is already in the agent's language is never sent to the endpoint:
-when **Your language** is Chinese, Japanese or Korean and **Agent language**
-is English, prompt text without a single CJK character (English
-instructions, paths, code, Paseo's own English system prompt) is forwarded
-verbatim. This also keeps long prompts the inner agent could take as-is
-from failing the translation length cap.
+Matching language settings pass text through unchanged, without a translation
+request or a duplicate notification preview. For Chinese, Japanese or Korean
+input going to English, the plugin also skips prompts without CJK characters.
+This shortcut checks characters, so CJK punctuation alone can trigger a request.
 
 Display jobs that start within 80ms for the same session share one tagged
 endpoint call (up to 40 items / 80k source chars). A lone live reply still
@@ -184,21 +182,21 @@ paseo plugin install E:\misc\paseo-translate-plugin
 
 Open **Translate → Agent translation order** in Paseo.
 
-1. Configure the original OpenAI-compatible endpoint with its base URL, API key
-   and model. Use **Responses API** by default or **Chat Completions** for
-   gateways without a Responses route.
-2. Select **Add endpoint** to add up to four more services. Give each a name
-   or leave it blank to show the service or hostname.
+1. Choose an endpoint protocol. For OpenAI-compatible services, enter the
+   base URL, key and model. For **Google Cloud Translation**, select NMT
+   or Translation LLM. Either can be your only service.
+2. Give the service a name or leave it blank for an automatic label.
+   Use **Add endpoint** to configure up to five services in total.
 3. Open **⚡ Test** to [check one draft or compare services](docs/translation-services.md#test-a-translation).
    Sending a sample may incur charges.
-4. Select a tab and click a number under **Move to**, then save.
+4. Select a tab to edit it. Click a number under **Move to** to reorder, then save.
    In the example below, click **1** to try Google Cloud first.
 
 ![Google Cloud selected at position 4, with the Move to buttons on the right](docs/agent-translation-order.png)
 
 Translate (Claude Code), Translate (Codex) and Translate (ACP) share one
-order. Native agents never use the additional services. Hidden Claude
-prompt translation remains opt-in.
+order. If you enable display translation for native agents, only the first
+service is used. Hidden Claude prompt translation remains opt-in.
 
 If a service runs out of quota or becomes unavailable, the plugin tries the next
 one. Each service may receive your text and incur charges. LLMs may also receive
@@ -206,12 +204,11 @@ instructions and conversation context. See [Google setup and fallback rules](doc
 
 ### Other settings
 
-- **API Fast** is off by default. On the original endpoint, it requests faster
-  translation at a higher price. Enable it only if the service supports
-  `service_tier: "fast"`.
-- **Reasoning effort** controls how much the translation model thinks.
-  Default omits the parameter. Low or minimal can reduce prompt latency.
-- **Your language** and **Agent language** — e.g. `en` and `de`
+- **API Fast** and **Reasoning effort** are saved per service. Fast is off by
+  default and can cost more. For custom gateways, expand **Endpoint options**
+  and enable only parameters supported by that model. Default reasoning
+  omits the parameter. Google Cloud Translation uses neither setting.
+- **Your language** and **Agent language** set both directions, e.g. `en` and `de`.
 - **Inner agent command** — the ACP-speaking command to wrap for **Translate (ACP)**. The settings screen lists the daemon's providers and fills the command automatically where an ACP mode is verified: custom `extends: "acp"` providers use the command configured on the daemon, and CLIs shipping an ACP subcommand (`copilot --acp`, `cursor-agent acp`, `omp acp`, `opencode acp`) use their configured override or the built-in default. Claude Code and Codex still appear as ACP adapter presets (`cmd /c npx …` on Windows) for the ACP wrapper; prefer the direct **Translate (Claude Code)** / **Translate (Codex)** providers when you want native protocol support. Providers marked unknown may still ship an ACP mode the picker cannot detect — if the CLI has one, enter it manually (arguments are split on spaces; on Windows avoid `.cmd` shims or prefix them with `cmd /c`).
 - **Translation timeout** — per-request bound, prompts fail closed past it;
   streaming calls treat it as an idle bound that restarts on every chunk
@@ -224,9 +221,8 @@ instructions and conversation context. See [Google setup and fallback rules](doc
   `{context}` placeholders; without `{context}` the domain context is appended).
   A custom template stops following built-in prompt updates, so prefer
   Additional rules; **Revert** returns to the built-in prompt
-- **Session translation context / Compaction idle time / History compaction
-  threshold** — per-session translation transcripts for consistent
-  terminology, with automatic idle compaction (see below)
+- **Session translation context** keeps terminology consistent. Expand
+  **Compaction settings** to adjust the idle time and size threshold.
 
 Create agents against **Translate (ACP)**, **Translate (Claude Code)**, or
 **Translate (Codex)**. Provider-list icons retain Claude's and Codex's native

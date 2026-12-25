@@ -39,9 +39,7 @@ async function harness(
   } = {},
 ) {
   let values = translateSettings.schema.parse({
-    endpointBaseUrl: "https://translation.example/v1",
-    endpointModel: "translator",
-    endpointProtocol: "chat-completions",
+    endpoints: [{ baseUrl: "https://translation.example/v1", model: "translator", apiKey: "", protocol: "chat-completions" }],
     userLanguage: options.language ?? "zh-CN",
     agentLanguage: "en",
     translateNotifications: options.enabled ?? true,
@@ -205,11 +203,12 @@ describe("notification provider", () => {
     const calls: string[] = [];
     h.deps.providerFor = () => provider;
     h.deps.loadConfig = async () => ({
-      ...values, primaryPosition: 1,
-      fallbackEndpoints: [{ baseUrl: endpoint, protocol: "chat-completions", model: "other", apiKey: "test" }],
+      ...values,
+      endpoints: [{ baseUrl: endpoint, protocol: "chat-completions", model: "other", apiKey: "test" }, ...values.endpoints],
     });
     h.deps.fetchFn = async url => {
       calls.push(String(url));
+      if (String(url).startsWith(endpoint)) return new Response("", { status: 402 });
       return Response.json({ choices: [{ message: { content: "任务完成" } }] });
     };
     try {
@@ -219,7 +218,7 @@ describe("notification provider", () => {
       h.turn("completed");
       await h.flush();
       expect(completionBody(h.events)).toBe("任务完成");
-      expect(calls).toEqual([endpoint + "/chat/completions"]);
+      expect(calls).toEqual([endpoint + "/chat/completions", values.endpoints[0].baseUrl + "/chat/completions"]);
     } finally { await h.connection.close(); }
   });
 
@@ -362,6 +361,19 @@ describe("notification provider", () => {
     await h.flush();
     expect(h.requests).toEqual(["## Done\n\n**Tests** passed."]);
     expect(completionBody(h.events)).toBe(notificationFallback("zh", "finished"));
+    await h.connection.close();
+  });
+
+  it("does not add a duplicate assistant preview for equivalent languages", async () => {
+    const h = await harness({ language: "English", pluginTimeline: false });
+    await h.open();
+    h.turn("started");
+    h.text("Done");
+    h.turn("completed");
+    await h.flush();
+    expect(h.requests).toEqual([]);
+    expect(h.previews()).toEqual([]);
+    expect(completionBody(h.events)).toBe("Done");
     await h.connection.close();
   });
 

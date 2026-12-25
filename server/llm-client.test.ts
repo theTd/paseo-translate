@@ -990,9 +990,9 @@ describe("compatible stream framing", () => {
 
   it("rejects an unterminated visible stream on a configured route, even if legacy EOF was requested", async () => {
     const calls: CapturedCall[] = [];
-    const client = createTranslationClient({ ...config, allowLegacyEof: true },
-      [{ ...config, baseUrl: "https://backup.example/v1" }],
-      { fetchFn: capturingFetch(calls, () => sseResponse([partial])) });
+    const legacy = { ...config, allowLegacyEof: true };
+    const client = createTranslationClient([legacy, { ...config, baseUrl: "https://backup.example/v1" }],
+      { timeoutMs: config.timeoutMs, fetchFn: capturingFetch(calls, () => sseResponse([partial])) });
     await expect(completeStreamFirst(client, [], vi.fn())).rejects.toMatchObject({ name: "TranslationStreamInterrupted" });
     expect(calls).toHaveLength(1);
   });

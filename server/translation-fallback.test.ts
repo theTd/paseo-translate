@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { translateSettings } from "../shared/translate";
+import { isSecureEndpointUrl, translateSettings } from "../shared/translate";
 import { classifyTranslationError, routeExhausted } from "../shared/translation-retry";
 import { completeStreamFirst, isTranslationCanceled } from "./llm-client";
 import { createTranslationClient } from "./translation-fallback";
@@ -9,8 +9,8 @@ import { createTranslationContextManager } from "./translation-context";
 
 const primary = {
   baseUrl: "https://primary.example/v1", apiKey: "first", model: "model-a",
-  protocol: "responses" as const, timeoutMs: 3000, fastMode: true,
-  reasoningEffort: "none", promptCacheKey: "session",
+  protocol: "responses" as const, fastMode: true,
+  reasoningEffort: "none" as const,
 };
 const backup = {
   baseUrl: "https://backup.example/v1beta/openai", apiKey: "second", model: "model-b",
@@ -23,7 +23,7 @@ it.each([402, 408, 429, 500, 503, 504, 400])("routes HTTP %i once with independe
   const fetchFn = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(Response.json({ error: { code: "insufficient_quota" } }, { status }))
     .mockResolvedValueOnce(ok());
-  const client = createTranslationClient(primary, [backup], { fetchFn });
+  const client = createTranslationClient([primary, backup], { timeoutMs: 3000, promptCacheKey: "session", fetchFn });
   expect(await client.complete(messages)).toBe("translated");
   expect(fetchFn).toHaveBeenCalledTimes(2);
   const [url, init] = fetchFn.mock.calls[1]!;
@@ -34,14 +34,14 @@ it.each([402, 408, 429, 500, 503, 504, 400])("routes HTTP %i once with independe
 
 it.each([400, 401, 403, 404, 413])("does not forward a permanent HTTP %i error", async status => {
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(new Response("", { status }));
-  await expect(createTranslationClient(primary, [backup], { fetchFn }).complete(messages)).rejects.toThrow("HTTP");
+  await expect(createTranslationClient([primary, backup], { timeoutMs: 3000, fetchFn }).complete(messages)).rejects.toThrow("HTTP");
   expect(fetchFn).toHaveBeenCalledTimes(1);
 });
 
 it("respects priority through network failures and stops at the first success", async () => {
   const fetchFn = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError("fetch failed"))
     .mockResolvedValueOnce(new Response("", { status: 503 })).mockResolvedValueOnce(ok());
-  const client = createTranslationClient(primary, [backup, { ...backup, baseUrl: "https://third.example" }, backup], { fetchFn });
+  const client = createTranslationClient([primary, backup, { ...backup, baseUrl: "https://third.example" }, backup], { timeoutMs: 3000, fetchFn });
   expect(await completeStreamFirst(client, messages)).toBe("translated");
   expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([
     primary.baseUrl + "/responses", backup.baseUrl + "/chat/completions", "https://third.example/chat/completions",
@@ -52,7 +52,7 @@ it("reserves time for a backup if the primary hangs", async () => {
   const fetchFn = vi.fn<typeof fetch>().mockImplementationOnce(async (_, init) =>
     new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("timeout")))))
     .mockResolvedValueOnce(ok());
-  expect(await createTranslationClient({ ...primary, timeoutMs: 200 }, [backup], { fetchFn }).complete(messages))
+  expect(await createTranslationClient([primary, backup], { timeoutMs: 200, fetchFn }).complete(messages))
     .toBe("translated");
 });
 
@@ -62,7 +62,7 @@ it("never retries a canceled call", async () => {
     controller.abort();
     throw new Error("canceled");
   });
-  const client = createTranslationClient(primary, [backup], { fetchFn });
+  const client = createTranslationClient([primary, backup], { timeoutMs: 3000, fetchFn });
   expect(await completeStreamFirst(client, messages, undefined, { signal: controller.signal }).catch(isTranslationCanceled)).toBe(true);
   expect(fetchFn).toHaveBeenCalledTimes(1);
 });
@@ -72,7 +72,7 @@ it("does not replay an interrupted stream after delivering output", async () => 
     'data: {"type":"response.output_text.delta","delta":"hello"}\n\n',
     { headers: { "content-type": "text/event-stream" } },
   ));
-  const client = createTranslationClient(primary, [backup], { fetchFn });
+  const client = createTranslationClient([primary, backup], { timeoutMs: 3000, fetchFn });
   const delta = vi.fn(() => { throw new Error("consumer failed"); });
   await expect(completeStreamFirst(client, messages, delta)).rejects.toThrow("stream interrupted");
   expect(delta).toHaveBeenCalledWith("hello");
@@ -81,7 +81,7 @@ it("does not replay an interrupted stream after delivering output", async () => 
 
 it("does not repeat an exhausted HTTP chain through the session backend or the renderer", async () => {
   const loadConfig = async () => translateSettings.schema.parse({
-    endpointBaseUrl: primary.baseUrl, endpointModel: primary.model, fallbackEndpoints: [backup],
+    endpoints: [primary, backup],
     userLanguage: "zh-CN", agentLanguage: "en", translationContextEnabled: true,
   });
   const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () => new Response("secret", { status: 503 }));
@@ -101,9 +101,14 @@ it("does not repeat an exhausted HTTP chain through the session backend or the r
   expect(fetchFn).toHaveBeenCalledTimes(1);
 });
 
-it.each(["http://remote.example", "https://user:pass@host", "https://host?key=value", "https://host/#secret"])(
-  "rejects unsafe backup URLs: %s", baseUrl => {
-    expect(translateSettings.schema.safeParse({ fallbackEndpoints: [{ ...backup, baseUrl }] }).success).toBe(false);
+it("distinguishes saved LAN URLs from new secure endpoint destinations", () => {
+  expect(isSecureEndpointUrl("http://remote.example")).toBe(false);
+  expect(isSecureEndpointUrl("http://127.0.0.1:8080")).toBe(true);
+});
+
+it.each(["https://user:pass@host", "https://host?key=value", "https://host/#secret"])(
+  "rejects unsafe service URLs: %s", baseUrl => {
+    expect(translateSettings.schema.safeParse({ endpoints: [{ ...backup, baseUrl }] }).success).toBe(false);
   },
 );
 
@@ -132,14 +137,14 @@ it.each(["disconnect", "stall"])("keeps a backup available before the first tran
       },
     }) as unknown as ConstructorParameters<typeof Response>[0], { headers: { "content-type": "text/event-stream" } },
   )).mockResolvedValueOnce(ok());
-  const client = createTranslationClient({ ...primary, timeoutMs: 500 }, [backup], { fetchFn });
+  const client = createTranslationClient([primary, backup], { timeoutMs: 500, fetchFn });
   expect(await completeStreamFirst(client, messages)).toBe("translated");
   expect(fetchFn.mock.calls[1]?.[0]).toBe(backup.baseUrl + "/chat/completions");
 });
 
 it("compacts Claude context through the backup when primary quota runs out", async () => {
-  const settings = translateSettings.schema.parse({ endpointBaseUrl: primary.baseUrl, endpointModel: primary.model,
-    translationContextEnabled: true, fallbackEndpoints: [backup] });
+  const settings = translateSettings.schema.parse({ endpoints: [primary, backup],
+    translationContextEnabled: true });
   let now = 1000;
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response("", { status: 429 })).mockResolvedValueOnce(ok());
   const context = createTranslationContextManager({
@@ -156,7 +161,7 @@ it("compacts Claude context through the backup when primary quota runs out", asy
 it("preserves completed translations and the prompt cache epoch after adding or moving backups", async () => {
   const { createTranslationSessionManager } = await import("./translation-session");
   const sessionManager = createTranslationSessionManager();
-  const settings = translateSettings.schema.parse({ endpointBaseUrl: primary.baseUrl, endpointModel: primary.model,
+  const settings = translateSettings.schema.parse({ endpoints: [primary],
     translationContextEnabled: true, agentLanguage: "en", userLanguage: "zh-CN" });
   const loadConfig = async () => settings;
   const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () =>
@@ -166,9 +171,9 @@ it("preserves completed translations and the prompt cache epoch after adding or 
   const request = () => translator.translate("review this", "agent-to-user", { contextKey: "agent" });
   expect(await request()).toBe("done");
   const epoch = sessionManager.getOrCreate("agent").cacheEpoch;
-  settings.fallbackEndpoints = [backup, { ...backup, model: "another" }];
+  settings.endpoints.push(backup, { ...backup, model: "another" });
   expect(await request()).toBe("done");
-  settings.fallbackEndpoints.reverse();
+  settings.endpoints.splice(1, 2, settings.endpoints[2], settings.endpoints[1]);
   expect(await request()).toBe("done");
   expect(fetchFn).toHaveBeenCalledTimes(1);
   expect(sessionManager.getOrCreate("agent").cacheEpoch).toBe(epoch);
@@ -189,14 +194,14 @@ it("switches after a buffered partial but never commits a failed stream", async 
     'data: {"type":"response.output_text.delta","delta":"partial"}\n\ndata: {"type":"response.failed","response":{"error":{"code":"insufficient_quota"}}}\n\n',
     { headers: { "content-type": "text/event-stream" } },
   )).mockResolvedValueOnce(ok());
-  const client = createTranslationClient(primary, [backup], { fetchFn });
+  const client = createTranslationClient([primary, backup], { timeoutMs: 3000, fetchFn });
   expect(await completeStreamFirst(client, messages, undefined, { buffered: true })).toBe("translated");
   expect(fetchFn).toHaveBeenCalledTimes(2);
 });
 
 it("does not replay malformed JSON through a second pass", async () => {
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(Response.json({}));
-  const error = await completeStreamFirst(createTranslationClient(primary, [backup], { fetchFn }), messages)
+  const error = await completeStreamFirst(createTranslationClient([primary, backup], { timeoutMs: 3000, fetchFn }), messages)
     .catch((err: Error) => err);
   expect(classifyTranslationError(error)).toBe("fatal");
   expect(fetchFn).toHaveBeenCalledTimes(1);
@@ -210,7 +215,7 @@ it("does not cut a healthy primary's timeout when four backups are configured", 
       setTimeout(() => resolve(Response.json({ output: [{ type: "message",
         content: [{ type: "output_text", text: "slow success" }] }] })), 2500);
     }));
-    const client = createTranslationClient(primary, Array(4).fill(backup), { fetchFn });
+    const client = createTranslationClient([primary, ...Array(4).fill(backup)], { timeoutMs: 3000, fetchFn });
     const result = client.complete(messages);
     await vi.advanceTimersByTimeAsync(2500);
     expect(await result).toBe("slow success");
@@ -222,7 +227,7 @@ it("never joins another provider's in-flight fallback route when context is off"
   const { createTranslationInflightRegistry } = await import("./translation-inflight");
   const inflight = createTranslationInflightRegistry();
   const loadConfig = async () => translateSettings.schema.parse({
-    endpointBaseUrl: primary.baseUrl, endpointModel: primary.model, fallbackEndpoints: [backup],
+    endpoints: [primary, backup],
     userLanguage: "zh-CN", agentLanguage: "en", translationContextEnabled: false,
   });
   const fetchFn = vi.fn<typeof fetch>().mockImplementation(async url =>
@@ -236,19 +241,82 @@ it("never joins another provider's in-flight fallback route when context is off"
 });
 
 it("reuses cached fallback translations after renaming or changing only trailing slashes", async () => {
-  const settings = translateSettings.schema.parse({ endpointBaseUrl: primary.baseUrl + "/",
-    endpointModel: primary.model, fallbackEndpoints: [backup], primaryPosition: 1,
+  const settings = translateSettings.schema.parse({ endpoints: [backup, { ...primary, baseUrl: primary.baseUrl + "/" }],
     translationContextEnabled: false, userLanguage: "zh-CN", agentLanguage: "en" });
   const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () => ok());
   const tr = createTranslator({ loadConfig: async () => settings, fetchFn, providerFor: () => "translate-claude" });
   const request = () => tr.translate("Read this", "agent-to-user", { contextKey: "agent" });
   await request();
-  settings.endpointBaseUrl = primary.baseUrl;
-  settings.fallbackEndpoints = [{ ...backup, name: "Docs", baseUrl: backup.baseUrl + "///" }];
+  settings.endpoints[1].baseUrl = primary.baseUrl;
+  settings.endpoints[0] = { ...backup, name: "Docs", baseUrl: backup.baseUrl + "///" };
   expect(await request()).toBe("translated");
   expect(fetchFn).toHaveBeenCalledTimes(1);
-  settings.fallbackEndpoints[0].baseUrl = backup.baseUrl + "/other";
+  settings.endpoints[0].baseUrl = backup.baseUrl + "/other";
   await request();
   expect(fetchFn).toHaveBeenCalledTimes(2);
   expect(fetchFn.mock.calls[1][0]).toBe(backup.baseUrl + "/other/chat/completions");
+});
+
+it("uses every service's own options and only sends the session hint to the first", async () => {
+  const selected = { ...backup, fastMode: true, reasoningEffort: "low" as const };
+  const services = [{ ...primary, fastMode: false }, selected];
+  const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response("", { status: 503 })).mockResolvedValueOnce(ok());
+  const onSuccess = vi.fn();
+  const client = createTranslationClient(services, { timeoutMs: 2000, promptCacheKey: "private", fetchFn, onSuccess });
+  expect(await client.complete(messages)).toBe("translated");
+  expect(onSuccess).toHaveBeenCalledExactlyOnceWith(selected);
+  const [a, b] = fetchFn.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+  expect(a).toMatchObject({ prompt_cache_key: "private", reasoning: { effort: "none" } });
+  expect(a).not.toHaveProperty("service_tier");
+  expect(b).toEqual({ model: selected.model, messages, stream: false, reasoning_effort: "low", service_tier: "fast" });
+});
+
+it.each([{ fastMode: false }, { reasoningEffort: "high" as const }, { apiKey: "replacement" }])(
+  "rechecks first service settings before retrying a refused stream after %j", async patch => {
+    const current = translateSettings.schema.parse({ endpoints: [primary, backup] });
+    const fetchFn = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
+      Object.assign(current.endpoints[0], patch);
+      return new Response("stream not supported", { status: 400 });
+    }).mockResolvedValueOnce(ok());
+    const client = createTranslationClient(current.endpoints, {
+      timeoutMs: 2000, fetchFn, currentSettings: async () => current,
+    });
+    expect(await completeStreamFirst(client, messages)).toBe("translated");
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([
+      primary.baseUrl + "/responses", backup.baseUrl + "/chat/completions",
+    ]);
+  });
+
+it("does not broaden the authentication policy after skipping a revoked first service", async () => {
+  const other = { ...backup, baseUrl: "https://third.example" };
+  const current = translateSettings.schema.parse({ endpoints: [backup, other] });
+  const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(new Response("", { status: 401 }));
+  const client = createTranslationClient([primary, backup, other], {
+    timeoutMs: 2000, fetchFn, currentSettings: async () => current,
+  });
+  await expect(client.complete(messages)).rejects.toThrow("HTTP 401");
+  expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([backup.baseUrl + "/chat/completions"]);
+});
+
+it("records the single LLM producer in both completion paths and accepts clean EOF", async () => {
+  const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(ok()).mockResolvedValueOnce(new Response(
+    'data: {"choices":[{"delta":{"content":"streamed"}}]}\n\n',
+    { headers: { "content-type": "text/event-stream" } },
+  ));
+  const onSuccess = vi.fn();
+  const client = createTranslationClient([backup], { timeoutMs: 1000, fetchFn, onSuccess });
+  expect(await client.complete(messages)).toBe("translated");
+  expect(await client.stream(messages, vi.fn())).toBe("streamed");
+  expect(onSuccess.mock.calls).toEqual([[backup], [backup]]);
+});
+
+it("does not contact a sole service revoked before a queued call starts", async () => {
+  const current = translateSettings.schema.parse({ endpoints: [backup] });
+  const fetchFn = vi.fn<typeof fetch>();
+  const client = createTranslationClient(current.endpoints, {
+    timeoutMs: 1000, fetchFn, currentSettings: async () => current,
+  });
+  current.endpoints[0].apiKey = "replacement";
+  await expect(client.complete(messages)).rejects.toThrow("settings changed");
+  expect(fetchFn).not.toHaveBeenCalled();
 });

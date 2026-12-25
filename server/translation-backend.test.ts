@@ -106,9 +106,9 @@ describe("prompt deadlines", () => {
           init?.signal?.addEventListener("abort", () => reject(new Error("timeout")));
         }))
         .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: "finished" } }] }));
-      const primary = { baseUrl: "https://a.example", model: "a", apiKey: "", protocol: "responses" as const, timeoutMs: 3000 };
+      const primary = { baseUrl: "https://a.example", model: "a", apiKey: "", protocol: "responses" as const };
       const backup = { baseUrl: "https://b.example", model: "b", apiKey: "", protocol: "chat-completions" as const };
-      const client = createTranslationClient(primary, [backup], { fetchFn });
+      const client = createTranslationClient([primary, backup], { timeoutMs: 3000, fetchFn });
       const result = completeWithHiddenBackend(backend, {
         messages: [], signal: new AbortController().signal, client,
       }, 3000, Date.now() + 6000);

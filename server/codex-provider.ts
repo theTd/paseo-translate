@@ -2197,7 +2197,7 @@ async function buildReplayRestore(
     if (values.translatePrompts) {
       remember = async (shown, received) => {
         try {
-          await context.translator.rememberPromptDisplay([{ original: shown, translated: received }], { contextKey });
+          await context.translator.rememberPromptDisplay([{ original: shown, translated: received }], { contextKey, fromTranscript: true });
         } catch {
           // Display registration is an optimization; replay never fails on it.
         }

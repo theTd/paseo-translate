@@ -10,7 +10,8 @@ const step = createStepTracer();
 import type { TranslationCacheStore } from "./translation-cache-store";
 import type { PromptCacheKeyManager } from "./prompt-cache-key";
 import {
-  isTranslateProvider,
+  visibleEndpoints,
+  sameLanguage,
   resolveLanguagePair,
   unwrapTranslationInput,
   wrapTranslationInput,
@@ -194,35 +195,26 @@ export function createTranslationContextManager(deps: TranslationContextManagerD
   }
 
   async function compact(scopeKey: string, state: ScopeState, values: TranslateSettingsValues) {
+    // Restrict visibility before filtering: a Google-only scope may never
+    // send a transcript to a different service just to compact its memory.
+    const eligible = (settings: TranslateSettingsValues) => {
+      return visibleEndpoints(settings, state.provider).filter(e => e.protocol !== "google-nmt");
+    };
+    const endpoints = eligible(values);
+    if (!endpoints.length) return;
     state.compacting = true;
     try {
-      // NMT translates source text only. Never send it compaction instructions.
-      const backups = isTranslateProvider(state.provider) ? values.fallbackEndpoints?.filter(e => e.protocol !== "google-nmt") : undefined;
-      const client = createTranslationClient(
-        {
-          allowLegacyEof: !backups?.length,
-          baseUrl: values.endpointBaseUrl,
-          apiKey: values.endpointApiKey,
-          model: values.endpointModel,
-          timeoutMs: values.translationTimeoutMs,
-          reasoningEffort: values.translationReasoningEffort,
-          protocol: values.endpointProtocol,
-          fastMode: values.endpointFastMode,
-          ...(deps.promptCacheKeys !== undefined
-            ? { promptCacheKey: deps.promptCacheKeys.resolve(scopeKey).key }
-            : {}),
+      const client = createTranslationClient(endpoints, {
+        timeoutMs: values.translationTimeoutMs,
+        fetchFn: deps.fetchFn,
+        promptCacheKey: values.endpoints[0] === endpoints[0] ? deps.promptCacheKeys?.resolve(scopeKey).key : undefined,
+        currentSettings: async () => {
+          const current = await deps.loadConfig();
+          if (!current.translationContextEnabled || current.userLanguage !== values.userLanguage ||
+              current.agentLanguage !== values.agentLanguage) return undefined;
+          return { ...current, endpoints: eligible(current) };
         },
-        backups,
-        {
-          fetchFn: deps.fetchFn,
-          currentSettings: async () => {
-            const current = await deps.loadConfig();
-            return isTranslateProvider(state.provider) ? current : undefined;
-          },
-          primaryPosition: values.fallbackEndpoints?.slice(0, values.primaryPosition ?? 0)
-            .filter(e => e.protocol !== "google-nmt").length,
-        },
-      );
+      });
       // Revision captured before the endpoint await: a record() landing
       // mid-compaction produced a turn the distilled memory never saw, so the
       // scope must stay dirty and re-arm the idle policy instead of going
@@ -249,7 +241,7 @@ export function createTranslationContextManager(deps: TranslationContextManagerD
 
   async function sweep(): Promise<void> {
     const values = await deps.loadConfig();
-    if (!values.translationContextEnabled) return;
+    if (!values.translationContextEnabled || sameLanguage(values.userLanguage, values.agentLanguage)) return;
     const idleMs = values.translationContextIdleMinutes * 60_000;
     const evictAfterMs = Math.max(idleMs, SCOPE_EVICT_MIN_IDLE_MS);
     const timestamp = now();

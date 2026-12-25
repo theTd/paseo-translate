@@ -34,8 +34,8 @@ it("measures the complete body, never returns provider text and never reuses a p
 });
 
 it("uses the exact Responses model, credential and processing options without sending the display label", async () => {
-  const config = endpointTestRpc.input.parse({ id: "test", pair, sample, fastMode: true, reasoningEffort: "low",
-    endpoint: { ...endpoint, protocol: "responses", apiKey: "fixture", name: "invisible label" } });
+  const config = endpointTestRpc.input.parse({ id: "test", pair, sample,
+    endpoint: { ...endpoint, fastMode: true, reasoningEffort: "low", protocol: "responses", apiKey: "fixture", name: "invisible label" } });
   const send = vi.fn<typeof fetch>(async () => Response.json({
     output: [{ type: "message", content: [{ type: "output_text", text: "Vérifiez les tests." }] }],
   }));
@@ -71,19 +71,19 @@ it.each([[401, "access"], [403, "access"], [429, "quota"], [404, "request"], [50
 
 it("rejects unsafe destinations, empty samples, excessive text and duplicate language pairs before dispatch", () => {
   for (const patch of [{ sample: "  " }, { sample: "x".repeat(161) }, { pair: { source: "en", target: "en" } },
-    { endpoint: { ...endpoint, baseUrl: "http://external.example" } },
+    { endpoint: { ...endpoint, baseUrl: "file:///external.example" } },
     { endpoint: { ...endpoint, baseUrl: "https://example.com?key=private" } },
     { endpoint: { ...endpoint, protocol: "google-nmt", apiKey: "fake", model: "nmt" } }]) {
     expect(endpointTestRpc.input.safeParse({ ...input, ...patch }).success).toBe(false);
   }
 });
 
-it("allows a LAN primary only at the exact saved URL, never as an added service", async () => {
+it("allows a LAN endpoint only at the exact saved URL", async () => {
   const lan = { ...endpoint, baseUrl: "http://192.168.1.20:8080/v1" };
   const send = vi.fn<typeof fetch>(async () => Response.json({ choices: [{ message: { content: "OK" } }] }));
-  const tests = createEndpointTests(async () => lan.baseUrl, send);
-  expect(endpointTestRpc.input.safeParse({ ...input, endpoint: lan }).success).toBe(false);
-  const saved = endpointTestRpc.input.parse({ ...input, original: true, endpoint: lan });
+  const tests = createEndpointTests(async () => [lan.baseUrl], send);
+  await expect(createEndpointTests(async () => [], send).start({ ...input, endpoint: lan })).resolves.toEqual({ error: "request" });
+  const saved = endpointTestRpc.input.parse({ ...input, endpoint: lan });
   await expect(tests.start({ ...saved, endpoint: { ...lan, baseUrl: lan.baseUrl + "/other" } })).resolves.toEqual({ error: "request" });
   expect(send).not.toHaveBeenCalled();
   expect(await tests.start(saved)).toHaveProperty("ms");
@@ -124,7 +124,7 @@ it("distinguishes a stalled 200 body from a broken connection and enforces the 2
 });
 
 it("Stop aborts the active request, guards duplicate IDs and releases the handle", async () => {
-  const tests = createEndpointTests(async () => undefined, stalled);
+  const tests = createEndpointTests(async () => [], stalled);
   const result = tests.start(input);
   await expect(tests.start(input)).resolves.toEqual({ error: "request" });
   expect(tests.stop(input.id)).toBe(true);
@@ -133,7 +133,7 @@ it("Stop aborts the active request, guards duplicate IDs and releases the handle
 });
 
 it("aborts unfinished calls on plugin unload", async () => {
-  const tests = createEndpointTests(async () => undefined, stalled);
+  const tests = createEndpointTests(async () => [], stalled);
   const results = [tests.start(input), tests.start({ ...input, id: "another" })];
   tests.dispose();
   expect(await Promise.all(results)).toEqual([{ error: "stopped" }, { error: "stopped" }]);

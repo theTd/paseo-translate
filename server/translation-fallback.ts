@@ -1,47 +1,50 @@
 import { TRANSLATION_ROUTE_FAILED } from "../shared/translation-retry";
 import {
   createLlmClient, isTransportFailure, isTranslationCanceled, LlmRequestCanceledError, EndpointUnavailable, StreamRefusedError,
-  type ChatMessage, type LlmClient, type LlmEndpointConfig, type LlmRequestOptions,
+  type ChatMessage, type LlmClient, type LlmRequestOptions,
 } from "./llm-client";
 
 import { translateGoogle, type TranslationSource } from "./google-nmt";
 
-import type { TranslateSettingsValues } from "../shared/translate";
-
-type Backup = NonNullable<TranslateSettingsValues["fallbackEndpoints"]>[number];
+import type { TranslationEndpoint, TranslateSettingsValues } from "../shared/translate";
 
 /** One pass over the configured endpoints. Never replay partial output or inherit credentials. */
 export function createTranslationClient(
-  primary: LlmEndpointConfig,
-  backups: readonly Backup[] | undefined,
+  configured: readonly TranslationEndpoint[],
   options: {
-    primaryPosition?: number;
+    timeoutMs: number;
+    promptCacheKey?: string;
     fetchFn?: typeof fetch;
     source?: TranslationSource;
-    onSuccess?: (backup?: Backup) => void;
+    onSuccess?: (endpoint: TranslationEndpoint) => void;
     currentSettings?: () => Promise<TranslateSettingsValues | undefined>;
   },
 ): LlmClient {
-  if (!backups?.length) return createLlmClient(primary, options);
+  // Hold the exact options chosen at launch. A later edit may revoke a hop
+  // but cannot silently substitute a destination or credential into this run.
+  const endpoints = configured.map(endpoint => ({ ...endpoint }));
+  const single = endpoints.length === 1;
+
   function exhausted(reason: string): Error {
     const error = new Error(TRANSLATION_ROUTE_FAILED + " (" + reason + ")");
     error.name = "TranslationRouteExhausted";
     return error;
   }
-  const endpoints: (Backup | LlmEndpointConfig)[] = [...backups];
-  endpoints.splice(Math.min(options.primaryPosition ?? 0, endpoints.length), 0, primary);
 
-  async function stillEnabled(endpoint: Backup): Promise<boolean> {
-    if (!options.currentSettings || endpoint === primary) return true;
+  async function stillEnabled(endpoint: TranslationEndpoint): Promise<boolean> {
+    if (!options.currentSettings) return true;
     const current = await options.currentSettings();
-    return !!current?.fallbackEndpoints?.some(e => e.protocol === endpoint.protocol &&
-      e.baseUrl === endpoint.baseUrl && e.model === endpoint.model && e.apiKey === endpoint.apiKey);
+    return !!current?.endpoints.some(e =>
+      e.protocol === endpoint.protocol && e.baseUrl === endpoint.baseUrl &&
+      e.model === endpoint.model && e.apiKey === endpoint.apiKey &&
+      (e.fastMode ?? false) === (endpoint.fastMode ?? false) &&
+      (e.reasoningEffort ?? "default") === (endpoint.reasoningEffort ?? "default"));
   }
 
-  function canAdvance(error: unknown, index: number): boolean {
+  function canAdvance(error: unknown, index: number, first: boolean): boolean {
     if (error instanceof EndpointUnavailable) return true;
     if (!(error instanceof Error)) return false;
-    if (index > 0 && /^Translation endpoint returned HTTP (400|401|403|404)$/.test(error.message)) return true;
+    if (!first && /^Translation endpoint returned HTTP (400|401|403|404)$/.test(error.message)) return true;
     return endpoints[index].protocol === "google-nmt" && error.name === "InvalidCompletionError";
   }
 
@@ -52,37 +55,41 @@ export function createTranslationClient(
     start = 0,
     onSuccess = options.onSuccess,
   ): Promise<string> {
-    const deadline = Math.min(request?.deadline ?? Infinity, Date.now() + 2 * primary.timeoutMs);
+    const deadline = Math.min(request?.deadline ?? Infinity, Date.now() + (single ? 1 : 2) * options.timeoutMs);
     let emitted = false;
+    let first = start === 0;
     for (let index = start; index < endpoints.length; index++) {
       const endpoint = endpoints[index];
       if (request?.signal?.aborted) throw new LlmRequestCanceledError();
       // A queued call or a later hop must respect a scope change or a removed key.
-      if (endpoint !== primary && !(await stillEnabled(endpoint))) {
+      if (options.currentSettings && !(await stillEnabled(endpoint))) {
         if (index === endpoints.length - 1) throw exhausted("settings changed");
         continue;
       }
-      // Preserve a healthy primary's normal timeout regardless of list length.
+      // Skipping a removed entry must not relax the first-request auth policy.
+      const firstAttempt = first;
+      first = false;
       if (deadline <= Date.now()) break;
-      const timeoutMs = index === 0 ? primary.timeoutMs
-        : Math.max(1, Math.min(primary.timeoutMs, Math.floor((deadline - Date.now()) / (endpoints.length - index))));
+      const timeoutMs = firstAttempt ? options.timeoutMs
+        : Math.max(1, Math.min(options.timeoutMs, Math.floor((deadline - Date.now()) / (endpoints.length - index))));
       const attempt = { ...request, deadline: Math.min(deadline, Date.now() + timeoutMs) };
       const success = (text: string) => {
-        onSuccess?.(endpoint === primary ? undefined : endpoint);
+        onSuccess?.(endpoint);
         return text;
       };
       try {
         if (endpoint.protocol === "google-nmt") {
           const source = request?.translationSource ?? options.source;
-          if (!source) continue;
-          const rows = await translateGoogle(source, endpoint, attempt.deadline, request?.signal, options.fetchFn);
+          if (!source) throw new Error("Missing source for Google Cloud Translation");
+          const rows = await translateGoogle(source, endpoint, attempt.deadline, request?.signal,
+            options.fetchFn, () => stillEnabled(endpoint));
           if (source.batch) {
             // Google returns an ordered array, so never parse model-generated
             // delimiters. Only unfinished items can advance beyond this service.
-            const producers: (Backup | undefined)[] = rows.map(() => endpoint);
+            const producers = rows.map(() => endpoint);
             if (rows.every(row => row instanceof Error)) throw rows[0];
             for (const [i, row] of rows.entries()) {
-              if (!(row instanceof Error) || !canAdvance(row, index) || index + 1 === endpoints.length) continue;
+              if (!(row instanceof Error) || !canAdvance(row, index, firstAttempt) || index + 1 === endpoints.length) continue;
               try {
                 rows[i] = await run(source.batch.messages(i), {
                   signal: request?.signal, deadline,
@@ -101,7 +108,10 @@ export function createTranslationClient(
           if (!request?.buffered) onDelta?.(result);
           return success(result);
         }
-        const client = createLlmClient({ ...endpoint, protocol: endpoint.protocol, timeoutMs, allowLegacyEof: false }, options);
+        const client = createLlmClient({
+          ...endpoint, protocol: endpoint.protocol, timeoutMs, allowLegacyEof: single,
+          promptCacheKey: index === 0 ? options.promptCacheKey : undefined,
+        }, options);
         if (!onDelta) return success(await client.complete(messages, attempt));
         try {
           return success(await client.stream(messages, (delta) => {
@@ -110,7 +120,7 @@ export function createTranslationClient(
           }, attempt));
         } catch (error) {
           if (!(error instanceof StreamRefusedError) || emitted) throw error;
-          if (endpoint !== primary && !(await stillEnabled(endpoint))) {
+          if (options.currentSettings && !(await stillEnabled(endpoint))) {
             if (index === endpoints.length - 1) throw exhausted("settings changed");
             continue;
           }
@@ -119,16 +129,16 @@ export function createTranslationClient(
         }
       } catch (error) {
         if (request?.signal?.aborted || isTranslationCanceled(error)) throw new LlmRequestCanceledError();
+        // A single service keeps its own error classification and recovery semantics.
+        if (single) throw error;
         if (emitted) {
           const failure = new Error(TRANSLATION_ROUTE_FAILED + " (stream interrupted)");
           if (isTransportFailure(error)) failure.name = "TranslationStreamInterrupted";
           throw failure;
         }
-        if (index + 1 < endpoints.length && canAdvance(error, index)) continue;
-        if (!(error instanceof EndpointUnavailable)) throw error;
-        if (index === endpoints.length - 1) {
-          throw exhausted(error.reason);
-        }
+        if (index + 1 < endpoints.length && canAdvance(error, index, firstAttempt)) continue;
+        if (error instanceof EndpointUnavailable) throw exhausted(error.reason);
+        throw error;
       }
     }
     throw exhausted("timeout");

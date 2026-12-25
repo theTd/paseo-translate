@@ -15,13 +15,16 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import {
   BUILT_IN_TRANSLATION_PROMPT_TEMPLATE,
-  MAX_FALLBACK_ENDPOINTS,
+  MAX_ENDPOINTS,
+  endpointCapabilities,
+  sameLanguage,
+  incompleteEndpoint,
+  type TranslationEndpoint,
   translationLlmModel,
   translationLlmProject,
   resolveTranslationSystemPrompt,
   translateProvidersRpc,
   translateSettings,
-  type TranslateSettingsValues,
 } from "../shared/translate";
 import {
   PLUGIN_LOCALES,
@@ -36,24 +39,16 @@ import {
   loadOrder,
   moveRow,
   saveOrder,
-  type FallbackDraft,
-  type FallbackEndpoint,
+  newEndpoint,
+  type EndpointDraft,
 } from "./endpoint-order";
 
 type ReadySettings = Extract<SettingsState<typeof translateSettings.schema>, { status: "ready" }>;
 
 export interface Draft {
   revision: string;
-  endpointBaseUrl: string;
-  endpointApiKey: string;
-  endpointKeyVersion: number;
-  endpointModel: string;
-  endpointProtocol: TranslateSettingsValues["endpointProtocol"];
-  endpointFastMode: boolean;
-  // A single null marks the original endpoint, which keeps its existing settings.
-  // Move whole rows so uncontrolled credential inputs follow their endpoint.
-  endpointOrder: (FallbackDraft | null)[];
-  reasoningEffort: TranslateSettingsValues["translationReasoningEffort"];
+  endpointOrder: EndpointDraft[];
+  commandArgs: string[];
   systemPrompt: string;
   domainContext: string;
   extraRules: string;
@@ -79,17 +74,11 @@ export interface Draft {
 
 function draftFrom(settings: ReadySettings): Draft {
   const values = settings.values;
-  const endpointOrder = loadOrder(values);
+  const endpointOrder = loadOrder(values.endpoints);
   return {
     revision: settings.revision,
-    endpointBaseUrl: values.endpointBaseUrl,
-    endpointApiKey: values.endpointApiKey,
-    endpointKeyVersion: 0,
-    endpointModel: values.endpointModel,
-    endpointProtocol: values.endpointProtocol,
-    endpointFastMode: values.endpointFastMode ?? false,
     endpointOrder,
-    reasoningEffort: values.translationReasoningEffort,
+    commandArgs: values.innerAgentCommand,
     systemPrompt: values.translationSystemPrompt,
     domainContext: values.translationDomainContext,
     extraRules: values.translationExtraRules,
@@ -156,8 +145,10 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
   useEffect(() => {
     if (focusRequest) invalidField.current?.focus();
   }, [focusRequest]);
-  // Loaded rows use IDs 0..3. Never recycle an ID after deleting a draft row.
-  const nextRowId = useRef(MAX_FALLBACK_ENDPOINTS);
+  // Never recycle an ID after deleting a draft row.
+  const nextRowId = useRef(MAX_ENDPOINTS);
+  const [advancedRow, setAdvancedRow] = useState<number | null>(null);
+  const [contextOpen, setContextOpen] = useState(false);
   const [draftError, setDraftError] = useState<string | null>(null);
   // Bumped only when the displayed form must reset (discard or save); editing
   // alone must not remount the inputs or the focused field loses focus.
@@ -189,8 +180,8 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
   const test = useEndpointTest(draft, ready?.revision, theme, t);
   const active = draft ?? (ready === null ? null : draftFrom(ready));
   const errors = useMemo(
-    () => active?.endpointOrder.map(row => endpointError(row, active)) ?? [],
-    [active],
+    () => active?.endpointOrder.map(row => endpointError(row, ready?.values.endpoints)) ?? [],
+    [active, ready?.values.endpoints],
   );
 
   const patch = useCallback((changes: Partial<Draft> | ((draft: Draft) => Partial<Draft>)) => {
@@ -202,19 +193,16 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
   }, []);
 
   function addEndpoint() {
-    if (!active || active.endpointOrder.length > MAX_FALLBACK_ENDPOINTS) return;
-    const row: FallbackDraft = {
-      rowId: nextRowId.current++, keyVersion: 0,
-      baseUrl: "", apiKey: "", model: "", protocol: "chat-completions",
-    };
+    if (!active || active.endpointOrder.length >= MAX_ENDPOINTS) return;
+    const row = newEndpoint(nextRowId.current++);
     patch(({ endpointOrder }) => ({ endpointOrder: [...endpointOrder, row] }));
     setSelectedIndex(active.endpointOrder.length);
   }
 
-  function editFallback(row: FallbackDraft, changes: Partial<FallbackEndpoint>) {
-    patch(({ endpointOrder }) => ({
-      endpointOrder: endpointOrder.map(entry => entry && editRow(entry, row, changes)),
-    }));
+  function editEndpoint(row: EndpointDraft, changes: Partial<TranslationEndpoint>) {
+    patch(({ endpointOrder, revision }) => revision !== active?.revision ? {} : {
+      endpointOrder: endpointOrder.map(entry => editRow(entry, row, changes)),
+    });
   }
 
   const pickProvider = useCallback(
@@ -223,7 +211,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
       const option = providersQuery.data?.providers.find((provider) => provider.id === id) ?? null;
       if (option === null) return;
       if (option.command !== null) {
-        patch({ commandText: option.command.join(" ") });
+        patch({ commandText: option.command.join(" "), commandArgs: option.command });
         setPickerFillCount((count) => count + 1);
         setPickerNote(
           option.acp === "adapter"
@@ -237,29 +225,6 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
     [providersQuery.data, patch, t],
   );
 
-  const changeBaseUrl = useCallback(
-    (endpointBaseUrl: string) => patch((current) => current.endpointBaseUrl === endpointBaseUrl
-      ? {} : { endpointBaseUrl, endpointApiKey: "", endpointKeyVersion: current.endpointKeyVersion + 1 }),
-    [patch],
-  );
-  const changeApiKey = useCallback(
-    (endpointApiKey: string) => patch((current) =>
-      current.endpointKeyVersion === active?.endpointKeyVersion ? { endpointApiKey } : {}),
-    [active?.endpointKeyVersion, patch],
-  );
-  const changeModel = useCallback((endpointModel: string) => patch({ endpointModel }), [patch]);
-  const changeEndpointProtocol = useCallback(
-    (endpointProtocol: Draft["endpointProtocol"]) => patch({ endpointProtocol }),
-    [patch],
-  );
-  const changeEndpointFastMode = useCallback(
-    (endpointFastMode: boolean) => patch({ endpointFastMode }),
-    [patch],
-  );
-  const changeReasoningEffort = useCallback(
-    (reasoningEffort: Draft["reasoningEffort"]) => patch({ reasoningEffort: reasoningEffort }),
-    [patch],
-  );
   const changeSystemPrompt = useCallback((systemPrompt: string) => patch({ systemPrompt }), [patch]);
   const changeDomainContext = useCallback(
     (domainContext: string) => patch({ domainContext }),
@@ -362,6 +327,8 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
     setDraft(null);
     setDraftError(null);
     setCustomPromptOpen(false);
+    setContextOpen(false);
+    setAdvancedRow(null);
     setPickedProvider("");
     setPickerNote(null);
     setFormResetCount((count) => count + 1);
@@ -369,47 +336,44 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
 
   const save = useCallback(async () => {
     if (ready === null || active === null) return;
-    const invalid = errors.findIndex(Boolean);
+    const invalid = errors.findIndex((error, i) => {
+      if (!error) return false;
+      // Preserve an untouched incomplete import when saving unrelated changes.
+      const row = active.endpointOrder[i];
+      const saved = ready.values.endpoints[row.rowId];
+      return !saved || !incompleteEndpoint(saved) || row.baseUrl !== saved.baseUrl ||
+        row.apiKey !== saved.apiKey || row.model !== saved.model || row.protocol !== saved.protocol;
+    });
     // Keep the first-run language preferences editable before setup.
-    const unconfigured = active.endpointOrder.length === 1 && !active.endpointBaseUrl.trim() && !active.endpointModel.trim();
+    const [first] = active.endpointOrder;
+    const unconfigured = !ready.values.endpoints.length && active.endpointOrder.length === 1 &&
+      !first.baseUrl.trim() && !first.model.trim() && !first.apiKey && !first.name?.trim();
     if (invalid >= 0 && !unconfigured) {
       setSelectedIndex(invalid);
       setFocusRequest(count => count + 1);
       setDraftError(t(errors[invalid]!));
       return;
     }
-    const timeoutMs = Number.parseInt(active.timeoutText.trim(), 10);
-    if (!Number.isFinite(timeoutMs)) {
+    const timeoutMs = Number(active.timeoutText);
+    if (!translateSettings.schema.shape.translationTimeoutMs.safeParse(timeoutMs).success) {
       setDraftError(t("timeoutNotANumber"));
       return;
     }
-    const contextIdleMinutes = Number.parseInt(active.contextIdleText.trim(), 10);
-    if (!Number.isFinite(contextIdleMinutes)) {
-      setDraftError(t("contextIdleNotANumber"));
+    const contextIdleMinutes = Number(active.contextIdleText);
+    const contextMaxChars = Number(active.contextMaxCharsText);
+    const { translationContextIdleMinutes, translationContextMaxChars } = translateSettings.schema.shape;
+    const validIdle = translationContextIdleMinutes.safeParse(contextIdleMinutes).success;
+    if (!validIdle || !translationContextMaxChars.safeParse(contextMaxChars).success) {
+      setContextOpen(true);
+      setDraftError(t(validIdle ? "contextMaxCharsNotANumber" : "contextIdleNotANumber"));
       return;
     }
-    const contextMaxChars = Number.parseInt(active.contextMaxCharsText.trim(), 10);
-    if (!Number.isFinite(contextMaxChars)) {
-      setDraftError(t("contextMaxCharsNotANumber"));
-      return;
-    }
-    // The inner agent command stays optional: the direct Claude provider does
-    // not use it, so only the translation endpoint is globally required.
-    const command = active.commandText
-      .trim()
-      .split(/\s+/)
-      .filter((part) => part.length > 0);
-    const { fallbackEndpoints, primaryPosition } = saveOrder(active.endpointOrder);
+    // The picker and stored argv can contain paths with spaces. Only split manually edited text.
+    const command = active.commandText === active.commandArgs.join(" ")
+      ? active.commandArgs : active.commandText.trim().split(/\s+/).filter(Boolean);
     const saved = await ready.save(
       {
-        endpointBaseUrl: active.endpointBaseUrl,
-        endpointApiKey: active.endpointApiKey,
-        endpointModel: active.endpointModel,
-        endpointProtocol: active.endpointProtocol,
-        endpointFastMode: active.endpointFastMode,
-        fallbackEndpoints,
-        primaryPosition,
-        translationReasoningEffort: active.reasoningEffort,
+        endpoints: unconfigured ? [] : saveOrder(active.endpointOrder),
         // An unedited copy of the seeded built-in template resolves to the
         // same prompt, but saved verbatim it would stop following built-in
         // prompt updates; store it as "use the built-in prompt" instead.
@@ -489,30 +453,30 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
   const protocolOptions = [
     { label: t("protocolResponses"), value: "responses" as const },
     { label: t("protocolChatCompletions"), value: "chat-completions" as const },
-  ];
-  const fallbackProtocols = [
-    ...protocolOptions,
     { label: "Google Cloud Translation", value: "google-nmt" as const },
   ];
   const rows = active.endpointOrder;
   const index = Math.min(selectedIndex, rows.length - 1);
   const row = rows[index];
-  const isGoogle = row?.protocol === "google-nmt";
+  const isGoogle = row.protocol === "google-nmt";
+  const caps = endpointCapabilities(row);
+  const showOptions = !caps.custom || (advancedRow === row.rowId && !!row.baseUrl.trim());
+  const same = sameLanguage(active.userLanguage, active.agentLanguage);
   const selectedError = errors[index];
-  const isChat = (row?.protocol ?? active.endpointProtocol) === "chat-completions";
+  const isChat = row.protocol === "chat-completions";
   const hasOrder = rows.length > 1;
   const errorTarget = isGoogle
-    ? (selectedError === "invalidProject" ? "project" : row.apiKey.trim() ? "language" : "key")
-    : ((row?.baseUrl ?? active.endpointBaseUrl).trim() && !(row?.model ?? active.endpointModel).trim() ? "model" : "url");
+    ? (selectedError === "invalidProject" ? "project" : "key")
+    : (row.baseUrl.trim() && !row.model.trim() ? "model" : "url");
   const move = (target: number) => {
     if (target === index) return;
     patch(({ endpointOrder }) => ({ endpointOrder: moveRow(endpointOrder, index, target) }));
     setSelectedIndex(target);
   };
   const remove = () => {
-    if (row === null) return;
+    if (!hasOrder) return;
     patch(({ endpointOrder }) => ({
-      endpointOrder: endpointOrder.filter(entry => entry?.rowId !== row.rowId),
+      endpointOrder: endpointOrder.filter(entry => entry.rowId !== row.rowId),
     }));
     setSelectedIndex(Math.min(index, rows.length - 2));
   };
@@ -534,7 +498,6 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
       <SettingsSection title={t("sectionLanguages")}>
         <SettingsCard key={`languages-${formKey}`}>
           <SettingsInput
-            ref={errorTarget === "language" ? invalidField : undefined}
             label={t("userLanguage")}
             hint={t("userLanguageHint")}
             initialValue={active.userLanguage}
@@ -543,7 +506,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
           />
           <SettingsInput
             label={t("agentLanguage")}
-            hint={t("agentLanguageHint")}
+            hint={same ? t("sameLanguageHint") : t("agentLanguageHint")}
             initialValue={active.agentLanguage}
             onChangeText={changeAgentLanguage}
             disabled={settings.saving}
@@ -564,16 +527,16 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
         trailing={test.trigger}
         info={<Text style={mutedStyle}>{t("endpointOrderHint")}</Text>}
       >
-        {test.menu(active, index, ready.values.endpointBaseUrl)}
+        {test.menu(active, index, ready.values.endpoints)}
         <View onLayout={event => test.setWide(event.nativeEvent.layout.width >= 600)}
           style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
           <View accessibilityRole="tablist" style={{ maxWidth: "100%", flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
             {rows.map((entry, rank) => {
               const selected = rank === index;
-              const label = endpointLabel(entry, active.endpointBaseUrl, t("newEndpoint"));
+              const label = endpointLabel(entry, t("newEndpoint"));
               return (
                 <Pressable
-                  key={entry?.rowId ?? "original"}
+                  key={entry.rowId}
                   accessibilityRole="tab"
                   accessibilityLabel={hasOrder ? [rank + 1, label, errors[rank] && t(errors[rank]!)].filter(Boolean).join(" ") : label}
                   aria-selected={selected}
@@ -597,7 +560,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
                 </Pressable>
               );
             })}
-            {rows.length <= MAX_FALLBACK_ENDPOINTS && (
+            {rows.length < MAX_ENDPOINTS && (
               <Pressable
                 accessibilityRole="button"
                 disabled={settings.saving}
@@ -634,27 +597,22 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
           )}
         </View>
         {test.strip}
-        <SettingsCard key={`endpoint-${formKey}-${active.revision}-${row?.rowId ?? "original"}`}>
-          {row && (
-            <SettingsInput
-              key="endpoint-name"
-              label={t("endpointName")}
-              placeholder={endpointLabel({ ...row, name: undefined }, "", t("newEndpoint"))}
-              initialValue={row.name ?? ""}
-              onChangeText={name => editFallback(row, { name })}
-              disabled={settings.saving}
-            />
-          )}
+        <SettingsCard key={`endpoint-${formKey}-${active.revision}-${row.rowId}`}>
+          <SettingsInput
+            key="endpoint-name"
+            label={t("endpointName")}
+            placeholder={endpointLabel({ ...row, name: undefined }, t("newEndpoint"))}
+            initialValue={row.name ?? ""}
+            onChangeText={name => editEndpoint(row, { name })}
+            disabled={settings.saving}
+          />
           <SettingsSelect
             label={t("endpointProtocol")}
-            hint={isGoogle ? t("nmtHint") : row === null ? t("endpointProtocolHint") : undefined}
-            value={row?.protocol ?? active.endpointProtocol}
-            options={row ? fallbackProtocols : protocolOptions}
+            hint={isGoogle ? t("nmtHint") : t("endpointProtocolHint")}
+            value={row.protocol}
+            options={protocolOptions}
             disabled={settings.saving}
-            onValueChange={(protocol) => {
-              if (row) editFallback(row, { protocol });
-              else if (protocol !== "google-nmt") changeEndpointProtocol(protocol);
-            }}
+            onValueChange={protocol => editEndpoint(row, { protocol })}
           />
           {isGoogle && (
             <SettingsSelect
@@ -666,8 +624,8 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
               ]}
               disabled={settings.saving}
               onValueChange={value => {
-                if (value === "nmt") editFallback(row, { model: "nmt" });
-                else if (row.model === "nmt") editFallback(row, { model: row.lastLlmModel ?? translationLlmModel("") });
+                if (value === "nmt") editEndpoint(row, { model: "nmt" });
+                else if (row.model === "nmt") editEndpoint(row, { model: row.lastLlmModel ?? translationLlmModel("") });
               }}
             />
           )}
@@ -678,7 +636,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
               label={t("googleProject")}
               hint="Google Cloud · us-central1"
               initialValue={translationLlmProject(row.model)}
-              onChangeText={project => editFallback(row, { model: translationLlmModel(project) })}
+              onChangeText={project => editEndpoint(row, { model: translationLlmModel(project) })}
               disabled={settings.saving}
             />
           )}
@@ -689,8 +647,8 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
               hint={isChat
                 ? `${t("endpointUrlHint")}\nGoogle AI Studio · https://generativelanguage.googleapis.com/v1beta/openai/`
                 : t("endpointUrlHint")}
-              initialValue={row?.baseUrl ?? active.endpointBaseUrl}
-              onChangeText={row ? baseUrl => editFallback(row, { baseUrl }) : changeBaseUrl}
+              initialValue={row.baseUrl}
+              onChangeText={baseUrl => editEndpoint(row, { baseUrl })}
               disabled={settings.saving}
             />
           )}
@@ -699,55 +657,64 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
               ref={errorTarget === "model" ? invalidField : undefined}
               label={t("model")}
               hint={isChat ? "Google AI Studio · gemini-3.8-flash" : undefined}
-              initialValue={row?.model ?? active.endpointModel}
-              onChangeText={row ? model => editFallback(row, { model }) : changeModel}
+              initialValue={row.model}
+              onChangeText={model => editEndpoint(row, { model })}
               disabled={settings.saving}
             />
           )}
           <SettingsInput
-            key={`key-${row?.keyVersion ?? active.endpointKeyVersion}`}
+            key={`key-${row.keyVersion}`}
             ref={errorTarget === "key" ? invalidField : undefined}
             label={t("apiKey")}
             hint={isGoogle ? undefined : t("apiKeyHint")}
-            initialValue={row?.apiKey ?? active.endpointApiKey}
-            onChangeText={row ? apiKey => editFallback(row, { apiKey }) : changeApiKey}
+            initialValue={row.apiKey}
+            onChangeText={apiKey => editEndpoint(row, { apiKey })}
             disabled={settings.saving}
             secureTextEntry
           />
-          {row === null ? (
-            <>
-              <SettingsSwitch
-                label={t(endpointLabel(null, active.endpointBaseUrl, "") === "OpenAI" ? "endpointFastRecommended" : "endpointFastMode")}
-                hint={t("endpointFastModeHint")}
-                value={active.endpointFastMode}
-                onValueChange={changeEndpointFastMode}
-                disabled={settings.saving}
-              />
-              <SettingsSelect
-                label={t("reasoningEffort")}
-                hint={t("reasoningEffortHint")}
-                value={active.reasoningEffort}
-                options={[
-                  { label: t("effortDefault"), value: "default" },
-                  { label: t("effortNone"), value: "none" },
-                  { label: t("effortMinimal"), value: "minimal" },
-                  { label: t("effortLow"), value: "low" },
-                  { label: t("effortMedium"), value: "medium" },
-                  { label: t("effortHigh"), value: "high" },
-                ]}
-                disabled={settings.saving}
-                onValueChange={changeReasoningEffort}
-              />
-            </>
-          ) : (
+          {caps.custom && row.baseUrl.trim() !== "" && (
             <SettingsAction
-              label={endpointLabel(row, "", t("newEndpoint"))}
+              label={t("endpointOptions")}
+              actionLabel={t(showOptions ? "hide" : "show")}
+              onPress={() => setAdvancedRow(showOptions ? null : row.rowId)}
+              disabled={settings.saving}
+            />
+          )}
+          {caps.fast && showOptions && (
+            <SettingsSwitch
+              label={t(caps.custom ? "endpointFastMode" : "endpointFastRecommended")}
+              hint={t("endpointFastModeHint")}
+              value={row.fastMode ?? false}
+              onValueChange={fastMode => editEndpoint(row, { fastMode })}
+              disabled={settings.saving}
+            />
+          )}
+          {caps.reasoning && showOptions && (
+            <SettingsSelect
+              label={t("reasoningEffort")}
+              hint={t("reasoningEffortHint")}
+              value={row.reasoningEffort ?? "default"}
+              options={[
+                { label: t("effortDefault"), value: "default" },
+                { label: t("effortNone"), value: "none" },
+                { label: t("effortMinimal"), value: "minimal" },
+                { label: t("effortLow"), value: "low" },
+                { label: t("effortMedium"), value: "medium" },
+                { label: t("effortHigh"), value: "high" },
+              ]}
+              disabled={settings.saving}
+              onValueChange={reasoningEffort => editEndpoint(row, { reasoningEffort })}
+            />
+          )}
+          {hasOrder && (
+            <SettingsAction
+              label={endpointLabel(row, t("newEndpoint"))}
               actionLabel={t("removeEndpoint")}
               onPress={remove}
               disabled={settings.saving}
             />
           )}
-          {selectedError && (hasOrder || draftError) && (
+          {selectedError && (hasOrder || draftError || ready.values.endpoints.length > 0) && (
             <Text accessibilityRole="alert" style={{ color: theme.colors.statusDanger }}>{t(selectedError)}</Text>
           )}
         </SettingsCard>
@@ -769,35 +736,42 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
             hint={t("translatePromptsHint")}
             value={active.translatePrompts}
             onValueChange={togglePrompts}
-            disabled={settings.saving}
+            disabled={settings.saving || same}
+          />
+          <SettingsSwitch
+            label={t("claudeHiddenTranslation")}
+            hint={t("claudeHiddenTranslationHint")}
+            value={active.claudePromptTranslationOptIn}
+            onValueChange={toggleClaudeHiddenTranslation}
+            disabled={settings.saving || same || !active.translatePrompts || !active.translationContextEnabled}
           />
           <SettingsSwitch
             label={t("translateResponses")}
             hint={t("translateResponsesHint")}
             value={active.translateResponses}
             onValueChange={toggleResponses}
-            disabled={settings.saving}
+            disabled={settings.saving || same}
           />
           <SettingsSwitch
             label={t("translateReasoning")}
             hint={t("translateReasoningHint")}
             value={active.translateReasoning}
             onValueChange={toggleReasoning}
-            disabled={settings.saving}
+            disabled={settings.saving || same || !active.translateResponses}
           />
           <SettingsSwitch
             label={t("translateNotifications")}
             hint={t("translateNotificationsHint")}
             value={active.translateNotifications}
             onValueChange={toggleNotifications}
-            disabled={settings.saving}
+            disabled={settings.saving || same}
           />
           <SettingsSwitch
             label={t("translateAllTimelines")}
             hint={t("translateAllTimelinesHint")}
             value={active.translateAllTimelines}
             onValueChange={toggleAllTimelines}
-            disabled={settings.saving}
+            disabled={settings.saving || same}
           />
         </SettingsCard>
       </SettingsSection>
@@ -882,15 +856,16 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
             onValueChange={toggleContext}
             disabled={settings.saving}
           />
-          {active.translationContextEnabled ? (
+          {active.translationContextEnabled && (
+            <SettingsAction
+              label={t("contextOptions")}
+              actionLabel={t(contextOpen ? "hide" : "show")}
+              onPress={() => setContextOpen(open => !open)}
+              disabled={settings.saving}
+            />
+          )}
+          {active.translationContextEnabled && contextOpen && (
             <>
-              <SettingsSwitch
-                label={t("claudeHiddenTranslation")}
-                hint={t("claudeHiddenTranslationHint")}
-                value={active.claudePromptTranslationOptIn}
-                onValueChange={toggleClaudeHiddenTranslation}
-                disabled={settings.saving || !active.translatePrompts}
-              />
               <SettingsInput
                 label={t("contextIdleMinutes")}
                 hint={t("contextIdleHint")}
@@ -906,7 +881,7 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
                 disabled={settings.saving}
               />
             </>
-          ) : null}
+          )}
         </SettingsCard>
       </SettingsSection>
 

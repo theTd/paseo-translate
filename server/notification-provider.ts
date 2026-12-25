@@ -9,6 +9,7 @@ import {
   isDataUriImageOnlyText,
   isProviderImageMarkdown,
   resolveTranslationContextKey,
+  sameLanguage,
   type TranslateSettingsValues,
 } from "../shared/translate";
 import { requiresHostRenderer } from "../shared/host-rendered-message";
@@ -108,7 +109,9 @@ export function withNotificationTranslation(
       };
       const loadValues = async (session: NotificationSession) => {
         try {
-          session.values = await deps.loadConfig();
+          const values = await deps.loadConfig();
+          // Same-language turns need no synthetic preview or permission rewrite.
+          session.values = sameLanguage(values.userLanguage, values.agentLanguage) ? null : values;
           return session.values;
         } catch {
           // A previously enabled session must not leak source text when settings become invalid.

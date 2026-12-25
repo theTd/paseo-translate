@@ -20,7 +20,7 @@ export interface ChatMessage {
   content: string;
 }
 
-/** Wire protocol spoken to the endpoint (see translateSettings.endpointProtocol). */
+/** Wire protocol spoken to the endpoint (see TranslationEndpoint.protocol). */
 export type LlmEndpointProtocol = "responses" | "chat-completions";
 
 export interface LlmEndpointConfig {

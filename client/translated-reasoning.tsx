@@ -8,6 +8,7 @@ import {
 } from "@getpaseo/plugin/client";
 import {
   isTranslateProvider,
+  sameLanguage,
   isReasoningTranslationEligible,
   translateSettings,
   type TranslatedReasoningData,
@@ -72,7 +73,7 @@ export function TranslatedReasoning(props: PluginTimelineItemProps<TranslatedRea
   }, [retry]);
 
   const languagePair =
-    settings.status === "ready"
+    settings.status === "ready" && !sameLanguage(settings.values.userLanguage, settings.values.agentLanguage)
       ? `${settings.values.agentLanguage}>${settings.values.userLanguage}`
       : null;
   const translateAllTimelines =

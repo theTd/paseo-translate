@@ -6,6 +6,7 @@ import { createTranslationContextManager } from "./translation-context";
 import { createMemoryTranslationCacheStore } from "./translation-cache-store";
 
 const pair = { source: "en", target: "zh-CN" };
+const llm = { baseUrl: "https://primary.example", apiKey: "primary", model: "m", protocol: "responses" as const };
 const backup = { baseUrl: GOOGLE_NMT_URL, protocol: "google-nmt" as const, model: "nmt", apiKey: "google" };
 const answer = (texts: string[]) => Response.json({ data: { translations: texts.map(translatedText => ({ translatedText })) } });
 const run = (texts: string[], fetchFn: typeof fetch) =>
@@ -58,13 +59,13 @@ it("keeps legacy aliases and accepts distinct language codes without a provider 
 
 it("restricts the Google model, URL and credentials", () => {
   for (const change of [{ baseUrl: "https://other.example" }, { model: "other" }, { apiKey: "" }]) {
-    expect(translateSettings.schema.safeParse({fallbackEndpoints:[{...backup,...change}]}).success).toBe(false);
+    expect(translateSettings.schema.safeParse({endpoints:[{...backup,...change}]}).success).toBe(false);
   }
 });
 
 it("isolates NMT results by producing endpoint, survives reordering and skips compaction history", async () => {
   const settings = translateSettings.schema.parse({userLanguage:"zh-CN",agentLanguage:"en",translationContextEnabled:true,
-    endpointBaseUrl:"https://primary.example",endpointModel:"m",endpointApiKey:"primary",fallbackEndpoints:[backup]});
+    endpoints:[llm, backup]});
   const loadConfig = async () => settings;
   const context = createTranslationContextManager({loadConfig, sweepIntervalMs:0});
   const cacheStore = createMemoryTranslationCacheStore();
@@ -80,37 +81,37 @@ it("isolates NMT results by producing endpoint, survives reordering and skips co
   expect(await make(false).restorePromptDisplay(input,opts)).toBeUndefined();
   expect(make(false).restoreOriginalFragment("Test it")).toBeUndefined();
   expect(tr.restoreOriginalFragment("Test it","agent")).toBe(input);
-  settings.fallbackEndpoints!.unshift({...backup,protocol:"chat-completions",baseUrl:"https://other.example"});
+  settings.endpoints.unshift({...llm,protocol:"chat-completions",baseUrl:"https://other.example"});
   expect(await tr.translate(input,"user-to-agent",opts)).toBe("Test it");
   expect(fetchFn).toHaveBeenCalledTimes(2);
   expect(await tr.restorePromptDisplay(input,opts)).toBe("Test it");
-  settings.fallbackEndpoints!.pop();
+  settings.endpoints.pop();
   expect(await tr.restorePromptDisplay(input,opts)).toBeUndefined();
   expect(await tr.getCachedTranslation(input,"user-to-agent",opts)).toBeUndefined();
 });
 
 it("sends raw batch items only and caches every item in the NMT namespace", async () => {
   const settings = translateSettings.schema.parse({userLanguage:"zh-CN",agentLanguage:"en",translationContextEnabled:false,
-    endpointBaseUrl:"https://primary.example",endpointModel:"m",fallbackEndpoints:[backup]});
+    endpoints:[llm, backup]});
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response("",{status:429})).mockResolvedValueOnce(answer(["一","二"]));
   const tr = createTranslator({loadConfig:async()=>settings,fetchFn,providerFor: () => "translate-claude"});
   expect(await tr.translateMany(["one","two"],"agent-to-user")).toEqual(["一","二"]);
   expect(JSON.parse(String(fetchFn.mock.calls[1]?.[1]?.body)).q).toEqual(["one","two"]);
-  settings.fallbackEndpoints = [];
+  settings.endpoints = [llm];
   for(const text of ["one","two"]) expect(await tr.getCachedTranslation(text,"agent-to-user")).toBeUndefined();
 });
 
-it("sends a new uncached prompt to the first chosen service, not the original URL", async () => {
+it("sends a new uncached prompt to the first service after reordering", async () => {
   const settings = translateSettings.schema.parse({userLanguage:"zh-CN",agentLanguage:"en",translationContextEnabled:false,
-    endpointBaseUrl:"https://primary.example",endpointModel:"m",fallbackEndpoints:[backup], primaryPosition:1});
+    endpoints:[backup, llm]});
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(answer(["Run the tests."]))
     .mockResolvedValueOnce(Response.json({output:[{type:"message",content:[{type:"output_text",text:"Fix it."}]}]}));
   const tr = createTranslator({loadConfig:async()=>settings,fetchFn,providerFor: () => "translate-claude"});
   expect(await tr.translate("请测试","user-to-agent")).toBe("Run the tests.");
-  settings.primaryPosition = 0;
+  settings.endpoints.reverse();
   expect(await tr.translate("请修复","user-to-agent")).toBe("Fix it.");
   expect(fetchFn.mock.calls.map(c=>c[0])).toEqual([GOOGLE_NMT_URL,"https://primary.example/responses"]);
-  settings.fallbackEndpoints = [];
+  settings.endpoints = [llm];
   expect(await tr.getCachedTranslation("请测试","user-to-agent")).toBeUndefined();
   expect(await tr.getCachedTranslation("请修复","user-to-agent")).toBe("Fix it.");
 });
@@ -124,7 +125,7 @@ it("translates nested prose outside code blocks", async () => {
 
 it("keeps a valid sibling on a damaged NMT batch without replaying paid calls", async () => {
   const settings = translateSettings.schema.parse({userLanguage:"zh-CN",agentLanguage:"en",translationContextEnabled:false,
-    endpointBaseUrl:"https://primary.example",endpointModel:"m",fallbackEndpoints:[backup]});
+    endpoints:[llm, backup]});
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response("",{status:402}))
     .mockResolvedValueOnce(answer(["一","损坏"]));
   const tr = createTranslator({loadConfig:async()=>settings,fetchFn,providerFor: () => "translate-claude"});
@@ -136,13 +137,13 @@ it("keeps a valid sibling on a damaged NMT batch without replaying paid calls", 
 
 it("sends only damaged items to the next configured service", async () => {
   const settings = translateSettings.schema.parse({userLanguage:"zh-CN",agentLanguage:"en",translationContextEnabled:false,
-    endpointBaseUrl:"https://primary.example",endpointModel:"m",fallbackEndpoints:[backup],primaryPosition:1});
+    endpoints:[backup, llm]});
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(answer(["一","损坏"]))
     .mockResolvedValueOnce(Response.json({output:[{type:"message",content:[{type:"output_text",text:"执行 `foo`"}]}]}));
   const tr = createTranslator({loadConfig:async()=>settings,fetchFn,providerFor: () => "translate-claude"});
   expect(await tr.translateMany(["one","run `foo`"],"agent-to-user")).toEqual(["一","执行 `foo`"]);
   expect(fetchFn).toHaveBeenCalledTimes(2);
-  settings.fallbackEndpoints = [];
+  settings.endpoints = [llm];
   expect(await tr.getCachedTranslation("run `foo`","agent-to-user")).toBe("执行 `foo`");
   expect(await tr.getCachedTranslation("one","agent-to-user")).toBeUndefined();
 });
@@ -154,7 +155,7 @@ it.each([
   [{ message: "Permission denied", status: "PERMISSION_DENIED" }, false],
 ] as const)("Google-first 403 distinguishes quota from access denial: %o", async (error, quota) => {
   const settings = translateSettings.schema.parse({userLanguage:"zh-CN",agentLanguage:"en",translationContextEnabled:false,
-    endpointBaseUrl:"https://primary.example",endpointModel:"m",fallbackEndpoints:[backup],primaryPosition:1});
+    endpoints:[backup, llm]});
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({error},{status:403}))
     .mockResolvedValueOnce(Response.json({output:[{type:"message",content:[{type:"output_text",text:"检查"}]}]}));
   const tr = createTranslator({loadConfig:async()=>settings,fetchFn,providerFor: () => "translate-claude"});
@@ -166,7 +167,7 @@ it.each([
 
 it("keeps a sibling translation when an oversized item cannot be sent", async () => {
   const settings = translateSettings.schema.parse({userLanguage:"zh-CN",agentLanguage:"en",translationContextEnabled:false,
-    endpointBaseUrl:"https://primary.example",endpointModel:"m",fallbackEndpoints:[backup]});
+    endpoints:[llm, backup]});
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response("",{status:402})).mockResolvedValueOnce(answer(["OK"]));
   const tr = createTranslator({loadConfig:async()=>settings,fetchFn,providerFor: () => "translate-claude"});
   await expect(tr.translateMany(["好的","文".repeat(32000)],"user-to-agent")).rejects.toThrow();
@@ -178,7 +179,7 @@ const resource = "projects/demo-project/locations/us-central1/models/general/tra
 
 it("limits Google resources to the configured service, region and model", () => {
   const accepts = (model: string) => translateSettings.schema.safeParse({
-    fallbackEndpoints: [{ ...backup, model }],
+    endpoints: [{ ...backup, model }],
   }).success;
   expect(accepts(resource)).toBe(true);
   expect(accepts(resource.replace("demo-project", "123456789012"))).toBe(true);
@@ -191,8 +192,7 @@ it("limits Google resources to the configured service, region and model", () => 
 it("routes a quota failure to Translation LLM, accepts a short name and separates cached models", async () => {
   const settings = translateSettings.schema.parse({
     userLanguage: "zh-CN", agentLanguage: "en", translationContextEnabled: false,
-    endpointBaseUrl: "https://primary.example", endpointModel: "primary", primaryPosition: 2,
-    fallbackEndpoints: [backup, { ...backup, model: resource }],
+    endpoints: [backup, { ...backup, model: resource }],
   });
   const fetchFn = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(new Response("", { status: 429 }))
@@ -206,8 +206,7 @@ it("routes a quota failure to Translation LLM, accepts a short name and separate
   const translate = () => tr.translate(input, "agent-to-user", { contextKey: "agent" });
   expect(await translate()).toBe("检查 `README`");
   expect(await translate()).toBe("检查 `README`");
-  settings.fallbackEndpoints!.pop();
-  settings.primaryPosition = 1;
+  settings.endpoints.pop();
   expect(await translate()).toBe("查看 `README`");
   expect(fetchFn.mock.calls.map(([url, init]) => {
     expect(url).toBe(GOOGLE_NMT_URL);
@@ -242,8 +241,7 @@ it("tolerates outer line breaks while preserving source line endings and rejecti
 it.each(["nmt", resource])("uses the configured languages in both directions with %s", async model => {
   const settings = translateSettings.schema.parse({
     userLanguage: "ja", agentLanguage: "fr", translationContextEnabled: false,
-    endpointBaseUrl: "https://primary.example", endpointModel: "primary", primaryPosition: 1,
-    fallbackEndpoints: [{ ...backup, model }],
+    endpoints: [{ ...backup, model }],
   });
   const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(answer(["Bonjour"]))
     .mockResolvedValueOnce(answer(["こんにちは"]));
@@ -254,4 +252,29 @@ it.each(["nmt", resource])("uses the configured languages in both directions wit
     { source: "ja", target: "fr", format: "text", model, q: ["こんにちは"] },
     { source: "fr", target: "ja", format: "text", model, q: ["Bonjour"] },
   ]);
+});
+
+it.each(["nmt", resource])("uses a sole Google %s service for uncached prompts and batched display", async model => {
+  const settings = translateSettings.schema.parse({
+    userLanguage: "fr", agentLanguage: "en", endpoints: [{ ...backup, model }],
+  });
+  const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(answer(["Hello"])).mockResolvedValueOnce(answer(["Un", "Deux"]));
+  const context = createTranslationContextManager({ loadConfig: async () => settings, fetchFn, sweepIntervalMs: 0 });
+  const tr = createTranslator({ loadConfig: async () => settings, fetchFn, context, providerFor: () => "translate-acp" });
+  const options = { contextKey: "agent" };
+  expect(await tr.translate("Bonjour", "user-to-agent", options)).toBe("Hello");
+  expect(await tr.translateMany(["One", "Two"], "agent-to-user", options)).toEqual(["Un", "Deux"]);
+  expect(await tr.getCachedTranslation("Two", "agent-to-user", options)).toBe("Deux");
+  expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([GOOGLE_NMT_URL, GOOGLE_NMT_URL]);
+  for (const direction of ["user-to-agent", "agent-to-user"] as const) {
+    expect(context.snapshot("agent", direction, { hardCapChars: 1000 }).turns).toEqual([]);
+  }
+});
+
+it("checks authorization again before sending another Google chunk", async () => {
+  const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (_, init) =>
+    answer(JSON.parse(String(init?.body)).q));
+  await expect(translateGoogle({ texts: Array(129).fill("text"), pair }, backup, Date.now() + 2000,
+    undefined, fetchFn, async () => false)).rejects.toThrow("settings changed");
+  expect(fetchFn).toHaveBeenCalledTimes(1);
 });

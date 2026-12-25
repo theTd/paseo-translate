@@ -1,85 +1,109 @@
 import { expect, it } from "vitest";
-import { editRow, endpointError, endpointLabel, loadOrder, moveRow, saveOrder } from "./endpoint-order";
-import { GOOGLE_NMT_URL, translationLlmModel, translationLlmProject, translateSettings } from "../shared/translate";
+import { editRow, endpointError, endpointLabel, loadOrder, moveRow, newEndpoint, saveOrder } from "./endpoint-order";
+import {
+  GOOGLE_NMT_URL, endpointCapabilities, translationLlmModel, translationLlmProject, translateSettings,
+} from "../shared/translate";
 
 const a = { baseUrl: "https://a.example", model: "m", protocol: "responses" as const, apiKey: "key-a" };
 const b = { baseUrl: GOOGLE_NMT_URL, model: "nmt", protocol: "google-nmt" as const, apiKey: "key-b" };
 
-it("moves directly to rank one, preserves keys on reopen and handles deletion above the required endpoint", () => {
-  const initial = loadOrder({ fallbackEndpoints: [a, b] });
-  const saved = saveOrder(moveRow(initial, 2, 0));
-  expect(saved).toEqual({ primaryPosition: 1, fallbackEndpoints: [b, a] });
-  const reopened = loadOrder(translateSettings.schema.parse(saved));
-  expect(reopened.map(row => row?.apiKey)).toEqual(["key-b", undefined, "key-a"]);
-  const withoutFirst = moveRow(reopened, 1, 2).slice(1);
-  expect(saveOrder(withoutFirst)).toEqual({ primaryPosition: 1, fallbackEndpoints: [a] });
-  expect(saveOrder(loadOrder({}))).toEqual({ primaryPosition: 0, fallbackEndpoints: [] });
+it("keeps keys and per-service options on move and reopen, then allows Google alone", () => {
+  const custom = { ...a, fastMode: true, reasoningEffort: "low" as const };
+  const initial = loadOrder([custom, b]);
+  const endpoints = saveOrder(moveRow(initial, 1, 0));
+  expect(endpoints).toEqual([b, custom]);
+  const reopened = loadOrder(translateSettings.schema.parse({ endpoints }).endpoints);
+  expect(reopened.map(row => row.apiKey)).toEqual(["key-b", "key-a"]);
+  expect(saveOrder(reopened.slice(0, 1))).toEqual([b]);
+  expect(saveOrder(reopened.slice(1))).toEqual([custom]);
+});
+
+it("can configure the first row as a sole Google endpoint from a fresh install", () => {
+  const [initial] = loadOrder(translateSettings.schema.parse({}).endpoints);
+  expect(initial).toEqual(newEndpoint(0));
+  const google = editRow(initial, initial, { protocol: "google-nmt" });
+  expect(endpointError(google)).toBe("invalidGoogleKey");
+  const configured = editRow(google, google, { apiKey: "key-b" });
+  expect(endpointError(configured)).toBeNull();
+  expect(saveOrder([configured])).toEqual([b]);
 });
 
 it("names services without exposing URL credentials, paths or query parameters", () => {
-  const [original, custom, nmt] = loadOrder({ fallbackEndpoints: [a, b] });
-  expect(endpointLabel(original, "https://api.openai.com/v1", "Endpoint")).toBe("OpenAI");
-  expect(endpointLabel(original, "https://generativelanguage.googleapis.com/v1beta/openai", "Endpoint")).toBe("Gemini");
-  expect(endpointLabel(original, "http://localhost:8000/v1", "Endpoint")).toBe("localhost:8000");
-  expect(endpointLabel(original, "http://api.openai.com/v1", "Endpoint")).toBe("api.openai.com");
-  expect(endpointLabel(original, "https://api.openai.com:5000/v1", "Endpoint")).toBe("api.openai.com:5000");
-  expect(endpointLabel(custom, "", "Endpoint")).toBe("a.example");
-  expect(endpointLabel(nmt, "", "Endpoint")).toBe("Google NMT");
-  expect(endpointLabel(original, "https://x:y@api.openai.com.example/key?a=b", "Endpoint")).toBe("api.openai.com.example");
-  expect(endpointLabel(original, "not a URL", "Endpoint")).toBe("Endpoint");
+  const label = (baseUrl: string) => endpointLabel({ ...a, baseUrl }, "Endpoint");
+  expect(label("https://api.openai.com/v1")).toBe("OpenAI");
+  expect(label("https://generativelanguage.googleapis.com/v1beta/openai")).toBe("Gemini");
+  expect(label("http://localhost:8000/v1")).toBe("localhost:8000");
+  expect(label("http://api.openai.com/v1")).toBe("api.openai.com");
+  expect(label("https://api.openai.com:5000/v1")).toBe("api.openai.com:5000");
+  expect(endpointLabel(a, "Endpoint")).toBe("a.example");
+  expect(endpointLabel(b, "Endpoint")).toBe("Google NMT");
+  expect(label("https://x:y@api.openai.com.example/key?a=b")).toBe("api.openai.com.example");
+  expect(label("not a URL")).toBe("Endpoint");
 });
 
-it("ignores stale key writes when changing destination, protocol or deleting and adding a row", () => {
-  const original = { ...a, rowId: 1, keyVersion: 0 };
+it("invalidates stale option and key writes after changing a destination, protocol or row", () => {
+  const [original] = loadOrder([{ ...a, fastMode: true, reasoningEffort: "medium" }]);
   const changed = editRow(original, original, { baseUrl: "https://b.example" });
-  expect(editRow(changed, original, { apiKey: "old" }).apiKey).toBe("");
+  expect(saveOrder([changed])).toEqual([{ ...a, baseUrl: changed.baseUrl, apiKey: "" }]);
+  expect(editRow(changed, original, { apiKey: "old" })).toBe(changed);
+  expect(editRow(changed, original, { fastMode: true })).toBe(changed);
+  const reloaded = loadOrder(saveOrder([changed]))[0];
+  expect(editRow(reloaded, original, { apiKey: "stale" })).toBe(reloaded);
   const nmt = editRow(original, original, { protocol: "google-nmt" });
-  expect(nmt).toMatchObject({ baseUrl: GOOGLE_NMT_URL, apiKey: "", model: "nmt" });
-  expect(editRow(nmt, original, { apiKey: "old" }).apiKey).toBe("");
-  expect(editRow({ ...nmt, rowId: 2 }, nmt, { apiKey: "old" }).apiKey).toBe("");
+  expect(saveOrder([nmt])).toEqual([{ ...b, apiKey: "" }]);
+  expect(editRow(nmt, original, { apiKey: "old" })).toBe(nmt);
+  const added = newEndpoint(5);
+  expect(editRow(added, original, { apiKey: "old" })).toBe(added);
 });
 
-it("locates a hidden invalid endpoint after moving it or changing language", () => {
-  const draft = { endpointBaseUrl: a.baseUrl, endpointModel: a.model, userLanguage: "fr", agentLanguage: "en" };
-  const rows = loadOrder({ fallbackEndpoints: [a, b] });
-  expect(endpointError(rows[2], draft)).toBeNull();
-  draft.agentLanguage = "FR";
-  expect(rows.map(row => endpointError(row, draft))).toEqual([null, null, "invalidNmt"]);
-  expect(moveRow(rows, 2, 0).map(row => endpointError(row, draft))).toEqual(["invalidNmt", null, null]);
-  expect(endpointError(null, { ...draft, endpointBaseUrl: "" })).toBe("invalidEndpoint");
+it("keeps saved LAN addresses valid on reorder without authorizing new destinations", () => {
+  const saved = [{ ...a, baseUrl: "http://192.168.1.42:1234/v1" }, b];
+  const rows = moveRow(loadOrder(saved), 0, 1);
+  expect(rows.map(row => endpointError(row, saved))).toEqual([null, null]);
+  expect(endpointError({ ...rows[1], baseUrl: "http://192.168.1.99/v1" }, saved)).toBe("invalidEndpoint");
+  expect(endpointError({ ...rows[1], rowId: 5 }, saved)).toBe("invalidEndpoint");
 });
 
 it("keeps the Google key across model changes but ignores stale project edits", () => {
-  const original = loadOrder({ fallbackEndpoints: [b] })[1]!;
-  const draft = { endpointBaseUrl: a.baseUrl, endpointModel: a.model, userLanguage: "中文", agentLanguage: "en" };
+  const [original] = loadOrder([b]);
   const pending = editRow(original, original, { model: translationLlmModel("") });
-  expect(endpointError(pending, draft)).toBe("invalidProject");
+  expect(endpointError(pending)).toBe("invalidProject");
   const invalid = editRow(pending, pending, { model: translationLlmModel("bad/path") });
-  expect(endpointError(invalid, draft)).toBe("invalidProject");
+  expect(endpointError(invalid)).toBe("invalidProject");
   expect(translationLlmProject(invalid.model)).toBe("bad/path");
   const llm = editRow(pending, pending, { model: translationLlmModel("demo-project") });
-  const saved = translateSettings.schema.parse(saveOrder([llm, null]));
-  const restored = loadOrder(saved)[0]!;
+  const saved = translateSettings.schema.parse({ endpoints: saveOrder([llm]) });
+  const [restored] = loadOrder(saved.endpoints);
   expect(restored.apiKey).toBe(b.apiKey);
-  expect(endpointLabel(restored, "", "")).toBe("Google Translation LLM");
+  expect(endpointLabel(restored, "")).toBe("Google Translation LLM");
   const nmt = editRow(restored, restored, { model: "nmt" });
   expect(editRow(nmt, restored, { model: llm.model })).toEqual(nmt);
   expect(nmt.lastLlmModel).toBe(llm.model);
   const reopened = editRow(nmt, nmt, { model: nmt.lastLlmModel! });
   expect(editRow(reopened, restored, { model: translationLlmModel("old-project") })).toEqual(reopened);
-  expect(saveOrder([null, nmt]).fallbackEndpoints).toEqual([b]);
+  expect(saveOrder([nmt])).toEqual([b]);
   expect(editRow(restored, restored, { protocol: "chat-completions" }).apiKey).toBe("");
 });
 
-it("keeps an optional display name with its service and restores automatic labels when cleared", () => {
-  const rows = loadOrder({ fallbackEndpoints: [a, b] });
-  const row = rows[2]!;
-  rows[2] = editRow(row, row, { name: "  Docs  " });
-  const saved = saveOrder(moveRow(rows, 2, 0));
-  expect(saved.fallbackEndpoints[0]).toEqual({ ...b, name: "Docs" });
-  const first = loadOrder(translateSettings.schema.parse(saved))[0]!;
-  expect(endpointLabel(first, "", "Endpoint")).toBe("Docs");
+it("keeps a display name with its service and restores automatic labels when cleared", () => {
+  const rows = loadOrder([a, b]);
+  rows[1] = editRow(rows[1], rows[1], { name: "  Docs  " });
+  const endpoints = saveOrder(moveRow(rows, 1, 0));
+  expect(endpoints[0]).toEqual({ ...b, name: "Docs" });
+  const [first] = loadOrder(translateSettings.schema.parse({ endpoints }).endpoints);
+  expect(endpointLabel(first, "Endpoint")).toBe("Docs");
   const cleared = editRow(first, first, { name: " " });
-  expect(endpointLabel(cleared, "", "Endpoint")).toBe("Google NMT");
-  expect(saveOrder([null, cleared]).fallbackEndpoints).toEqual([b]);
+  expect(endpointLabel(cleared, "Endpoint")).toBe("Google NMT");
+  expect(saveOrder([cleared])).toEqual([b]);
+});
+
+it("uses the protocol and exact service origin for controls, ignoring aliases and rank", () => {
+  const [custom, google, openai, gemini] = loadOrder([
+    { ...a, name: "OpenAI" }, b, { ...a, name: "Custom", baseUrl: "https://api.openai.com/v1" },
+    { ...a, baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/" },
+  ]);
+  expect(endpointCapabilities(custom)).toEqual({ fast: true, reasoning: true, custom: true });
+  expect(endpointCapabilities(google)).toEqual({ fast: false, reasoning: false, custom: false });
+  expect(endpointCapabilities(openai)).toEqual({ fast: true, reasoning: true, custom: false });
+  expect(endpointCapabilities(gemini)).toEqual({ fast: false, reasoning: true, custom: false });
 });

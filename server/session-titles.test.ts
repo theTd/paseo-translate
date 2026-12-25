@@ -6,11 +6,10 @@ import { translateSessionTitlesForDisplay } from "./session-titles";
 import { unwrapTranslationInput, type TranslateSettingsValues } from "../shared/translate";
 
 const values: TranslateSettingsValues = {
-  endpointBaseUrl: "https://llm.example/v1",
-  endpointApiKey: "key",
-  endpointModel: "mt",
-  endpointProtocol: "chat-completions" as const,
-  translationReasoningEffort: "default" as const,
+  endpoints: [{
+    baseUrl: "https://llm.example/v1", apiKey: "key", model: "mt",
+    protocol: "chat-completions", reasoningEffort: "default",
+  }],
   translationSystemPrompt: "",
   translationDomainContext: "",
   translationExtraRules: "",

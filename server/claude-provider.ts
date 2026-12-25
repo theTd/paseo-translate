@@ -1266,7 +1266,7 @@ async function buildReplayRestore(
       // the prompt display is registered from the transcript instead of
       // being re-translated (and possibly translated differently) by the app.
       rememberRootMessage = (fragments) =>
-        context.translator.rememberPromptDisplay(fragments, { contextKey });
+        context.translator.rememberPromptDisplay(fragments, { contextKey, fromTranscript: true });
       restoreCachedBackTranslation = async (block: string) => {
         if (block.trim().length === 0 || isSerializedAttachment(block)) return undefined;
         if (block.length > TRANSLATION_TEXT_LIMIT) return undefined;
