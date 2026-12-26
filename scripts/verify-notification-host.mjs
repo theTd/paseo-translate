@@ -111,9 +111,7 @@ const values = translateSettings.schema.parse({
   translateNotifications: true,
   userLanguage: "zh-CN",
   agentLanguage: "en",
-  endpointBaseUrl: "https://example.invalid/v1",
-  endpointModel: "test",
-  endpointProtocol: "chat-completions",
+  endpoints: [{ baseUrl: "https://example.invalid/v1", apiKey: "", model: "test", protocol: "chat-completions" }],
 });
 const wrapped = withNotificationTranslation(provider, {
   loadConfig: async () => values,

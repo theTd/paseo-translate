@@ -15,7 +15,7 @@ import {
   promptCacheKeyStatusRpc,
   promptCacheKeyValueSchema,
 } from "../shared/prompt-cache-key";
-import { TRANSLATE_PROVIDER_IDS, translateSettings } from "../shared/translate";
+import { isTranslateProvider, translateSettings } from "../shared/translate";
 import { observeAgentList, type ObservedAgent } from "./agent-list-observer";
 import { useTranslate } from "./i18n";
 
@@ -161,7 +161,7 @@ export function contributePromptCacheKeyControls(client: PluginClientContext): (
     registrations.delete(id);
   }
   const stop = observeAgentList(client, (agent: ObservedAgent) => {
-    if (!(TRANSLATE_PROVIDER_IDS as readonly string[]).includes(agent.provider)) {
+    if (!isTranslateProvider(agent.provider)) {
       remove(agent.id);
       return;
     }

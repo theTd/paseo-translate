@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createTranslationClient, routeTimeoutMs } from "./translation-fallback";
 import type { RpcInput } from "@getpaseo/plugin";
 import {
   completeStreamFirst,
+  requestBaseUrl,
   isTranslationCanceled,
-  createLlmClient,
+  LlmRequestCanceledError,
   type ChatMessage,
   type LlmClient,
 } from "./llm-client";
@@ -25,10 +27,15 @@ import type { TranslationContextManager } from "./translation-context";
 import { createStepTracer } from "./memory-probe";
 import type { PromptCacheKeyManager } from "./prompt-cache-key";
 import type { TranslationSessionManager } from "./translation-session";
-import type { TranslationBackend, TranslationBackendFactory } from "./translation-backend";
+import { completeWithHiddenBackend, type TranslationBackend, type TranslationBackendFactory } from "./translation-backend";
 import {
   TRANSLATION_TEXT_LIMIT,
+  TRANSLATE_CLAUDE_PROVIDER_ID,
   displayTranslationDirectionEnabled,
+  allEndpointsPaused,
+  visibleEndpoints,
+  sameLanguage,
+  type TranslationEndpoint,
   resolveLanguagePair,
   resolveTranslationBatchSystemPrompt,
   resolveTranslationSystemPrompt,
@@ -42,7 +49,7 @@ import {
   type TranslateDirection,
   type TranslateSettingsValues,
 } from "../shared/translate";
-import { TRANSLATION_BUSY_MESSAGE } from "../shared/translation-retry";
+import { TRANSLATION_BUSY_MESSAGE, TRANSLATION_LIMIT_REFUSAL_PREFIX, TRANSLATION_ROUTE_FAILED } from "../shared/translation-retry";
 import {
   isSerializedAttachment,
   promptTranslationParts,
@@ -107,16 +114,31 @@ export interface TranslatorDeps {
   sessionManager?: TranslationSessionManager;
   /** Optional provider-specific hidden session backend. HTTP remains the fallback. */
   backendFactory?: TranslationBackendFactory;
+  providerFor?: (contextKey?: string) => string | undefined;
+  scopeGeneration?: (contextKey?: string) => number;
+  originalNamespace?: string;
+}
+
+function checkTranslationLength(length: number): void {
+  if (length <= TRANSLATION_TEXT_LIMIT) return;
+  const message = `${TRANSLATION_LIMIT_REFUSAL_PREFIX} ${length} characters (limit ${TRANSLATION_TEXT_LIMIT}). Split the text into smaller parts.`;
+  console.warn(`[translate] ${message}`);
+  throw new Error(message);
 }
 
 /** Per-call options for translate/translateStream. */
 export interface TranslateCallOptions {
+  /** Host scope at display RPC start, before queueing or splitting fragments. */
+  scopeGeneration?: number;
+  /** Session-owned backend for contextual, non-streaming calls only. */
+  promptBackend?: TranslationBackend;
   /**
    * Agent session the text belongs to. With translationContextEnabled, the
    * request is conditioned on that session's transcript and the result is
    * recorded into it; omitted means a standalone translation.
    */
   contextKey?: string;
+  onItemError?: (index: number, error: unknown) => void;
   /**
    * Progress for one index of translateMany: cache hits fire once with
    * `done: true`; a lone miss streams deltas; a batch fires once per item
@@ -140,7 +162,7 @@ export interface TranslateCallOptions {
 }
 
 export interface Translator {
-  rememberPromptDisplay(fragments: readonly PromptTranslationFragment[], options?: TranslateCallOptions): Promise<void>;
+  rememberPromptDisplay(fragments: readonly PromptTranslationFragment[], options?: TranslateCallOptions & { fromTranscript?: boolean }): Promise<void>;
   restorePromptDisplay(text: string, options?: TranslateCallOptions): Promise<string | undefined>;
   /** Uses the normal translation cache key; a miss never calls the endpoint. */
   getCachedTranslation(
@@ -184,7 +206,7 @@ export interface Translator {
    * undefined on a miss; the caller keeps the translated text or falls back
    * to a cached back-translation.
    */
-  restoreOriginalFragment(translatedFragment: string): string | undefined;
+  restoreOriginalFragment(translatedFragment: string, contextKey?: string): string | undefined;
 }
 
 /**
@@ -219,11 +241,12 @@ function rememberOriginalFragment(
   cache: TranslationCacheStore,
   translated: string,
   original: string,
+  prefix = "",
 ): void {
   if (original.trim().length === 0) return;
   const key = originalFragmentKey(translated);
   if (key === null) return;
-  cache.set(key, original);
+  cache.set(prefix + key, original);
 }
 
 const CJK_SOURCE_LANGUAGE_RE = /^(?:zh|ja|ko)\b|chinese|japanese|korean|中文|汉语|漢語|日本語|한국어/i;
@@ -334,6 +357,54 @@ export function createTranslator(deps: TranslatorDeps): Translator {
   const cache = legacyAwareStore(deps.cacheStore ?? createMemoryTranslationCacheStore());
   const inflight = deps.inflight ?? createTranslationInflightRegistry();
   const upstream = upstreamGateFor(deps);
+  function scopedSettings(values: TranslateSettingsValues, key?: string): TranslateSettingsValues {
+    const provider = deps.providerFor?.(key);
+    return {
+      ...values,
+      endpoints: visibleEndpoints(values, provider),
+      claudePromptTranslationOptIn: provider === TRANSLATE_CLAUDE_PROVIDER_ID && values.claudePromptTranslationOptIn,
+    };
+  }
+
+  const claudePrefix = (id?: string) => deps.originalNamespace ?? (deps.providerFor?.(id) === TRANSLATE_CLAUDE_PROVIDER_ID ? "claude:" : "");
+
+  // Read v1 entries under their old URL or producer prefix only on a miss.
+  // All new writes use the producing service, independent of its position.
+  function readCached(key: TranslationKey, values: TranslateSettingsValues, endpoint: TranslationEndpoint) {
+    const current = serviceKey(key, endpoint);
+    const hit = cache.get(current);
+    if (hit !== undefined) return hit;
+    let old = endpoint.baseUrl.endsWith("/") ? cache.get(serviceKey(key, endpoint, true)) : undefined;
+    if (old === undefined && values.endpoints.length > 1 && (endpoint.reasoningEffort ?? "default") === "default") {
+      const prefixes = oldBackupPrefixes(endpoint);
+      for (const base of values.endpoints) {
+        if (base === endpoint || base.protocol === "google-nmt") continue;
+        for (const baseKey of legacyServiceKeys(key, base)) {
+          for (const prefix of prefixes) {
+            old = cache.get(prefix + baseKey);
+            if (old !== undefined) break;
+          }
+          if (old !== undefined) break;
+        }
+        if (old !== undefined) break;
+      }
+    }
+    if (old !== undefined) cache.set(current, old);
+    return old;
+  }
+
+  function lookupTranslation(key: TranslationKey, values: TranslateSettingsValues) {
+    if (key.scope && key.direction === "user-to-agent" && values.claudePromptTranslationOptIn) {
+      const hidden = cache.get(hiddenKey(key));
+      if (hidden !== undefined) return hidden;
+    }
+    for (const endpoint of values.endpoints) {
+      const hit = readCached(key, values, endpoint);
+      if (hit !== undefined) return hit;
+    }
+    return undefined;
+  }
+
   const backendCache = new Map<string, Promise<TranslationBackend>>();
 
   async function backendFor(scopeKey: string | undefined): Promise<TranslationBackend | undefined> {
@@ -347,10 +418,17 @@ export function createTranslator(deps: TranslatorDeps): Translator {
   }
 
   type PreparedMiss = {
-    key: string;
+    key: TranslationKey;
+    inflightKey: string;
+    source: { endpoint?: TranslationEndpoint };
+    originalPrefix: string;
+    readCache: () => string | undefined;
+    canUseHidden: () => Promise<boolean>;
+    totalTimeoutMs: number;
     client: LlmClient;
     prefixMessages: ChatMessage[];
     systemPrompt: string;
+    batchPrompt: () => string;
     /** Bare wrapped source, recorded as the context turn's user side. */
     userContent: string;
     /** Framed final user message actually sent (see translationRequestMessage). */
@@ -359,13 +437,14 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     timeoutMs: number;
     direction: TranslateDirection;
     contextMaxChars: number;
-    recordContext?: { scopeKey: string };
+    recordContext?: { scopeKey: string; provider?: string };
   };
   type SetupResult = { trivial: string } | { cached: string } | PreparedMiss;
   type CacheLookup = { trivial: string } | {
-    key: string;
+    key: TranslationKey;
     values: TranslateSettingsValues;
     pair: LanguagePair;
+    positions: number[];
     systemPrompt: string;
     scopeKey: string | undefined;
   };
@@ -377,18 +456,19 @@ export function createTranslator(deps: TranslatorDeps): Translator {
   ): Promise<CacheLookup> {
     if (text.trim().length === 0) return { trivial: text } as const;
     const doneConfig = step.start("lookup.config");
-    const values = await deps.loadConfig().finally(doneConfig);
+    const configured = await deps.loadConfig().finally(doneConfig);
+    const values = scopedSettings(configured, contextKey);
     const pair = resolveLanguagePair(values, direction);
     // Already in the agent's language: pass it through before the length cap,
     // which exists for the endpoint, not for the inner agent.
-    if (direction === "user-to-agent" && isUntranslatableForPair(text, pair)) {
+    if (sameLanguage(pair.source, pair.target) || (direction === "user-to-agent" && isUntranslatableForPair(text, pair))) {
       return { trivial: text } as const;
     }
-    if (text.length > TRANSLATION_TEXT_LIMIT) {
-      throw new Error(
-        `Refusing to translate ${text.length} characters (limit ${TRANSLATION_TEXT_LIMIT})`,
-      );
+    if (allEndpointsPaused(configured.endpoints)) {
+      throw new Error("All translation services are paused. Enable a service in Translate settings.");
     }
+    if (!values.endpoints.length) throw new Error("No translation service configured for this agent. Put a compatible service first in Translate settings.");
+    checkTranslationLength(text.length);
     const systemPrompt = resolveTranslationSystemPrompt(values, pair);
     const context = deps.context;
     const useContext =
@@ -400,10 +480,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
           source: pair.source,
           target: pair.target,
           systemPrompt,
-          endpoint: values.endpointBaseUrl,
-          model: values.endpointModel,
-          protocol: values.endpointProtocol,
-          effort: values.translationReasoningEffort,
+          endpoint: serviceId(values.endpoints[0]),
         }),
       );
     }
@@ -426,20 +503,18 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       direction,
       pair,
       systemPrompt,
-      endpointBaseUrl: values.endpointBaseUrl,
-      endpointModel: values.endpointModel,
-      endpointProtocol: values.endpointProtocol,
-      reasoningEffort: values.translationReasoningEffort,
       ...(useContext ? { scopeKey: contextKey } : {}),
     });
     doneKey();
-    return { key, values, pair, systemPrompt, scopeKey: useContext ? contextKey : undefined };
+    const positions = values.endpoints.map(endpoint => configured.endpoints.indexOf(endpoint) + 1);
+    return { key, values, pair, positions, systemPrompt, scopeKey: useContext ? contextKey : undefined };
   }
 
   async function setup(
     text: string,
     direction: TranslateDirection,
     contextKey?: string,
+    generation = deps.scopeGeneration?.(contextKey),
   ): Promise<SetupResult> {
     const lookup = await prepareCacheLookup(text, direction, contextKey);
     if ("trivial" in lookup) return lookup;
@@ -454,7 +529,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       : undefined;
     doneSnapshot();
     const doneCache = step.start("cache.get");
-    const cached = cache.get(key);
+    const cached = lookupTranslation(key, values);
     doneCache();
     // get() refreshes recency inside the store; a hit skips the endpoint.
     if (cached !== undefined) {
@@ -463,27 +538,29 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       if (scopeKey !== undefined) deps.context?.touch(scopeKey);
       return { cached } as const;
     }
-    const promptCacheKey = scopeKey === undefined ? undefined : resolveSessionPromptCacheKey(scopeKey);
+    const promptCacheKey = lookup.positions[0] !== 1 || scopeKey === undefined ? undefined : resolveSessionPromptCacheKey(scopeKey);
     if (scopeKey !== undefined) await backendFor(scopeKey);
-    const client = createLlmClient(
-      {
-        baseUrl: values.endpointBaseUrl,
-        apiKey: values.endpointApiKey,
-        model: values.endpointModel,
-        timeoutMs: values.translationTimeoutMs,
-        reasoningEffort: values.translationReasoningEffort,
-        protocol: values.endpointProtocol,
-        fastMode: values.endpointFastMode,
-        // One key per session scope: every request of the session replays the
-        // same prefix, so a stable key is what makes an endpoint's prompt
-        // cache reachable at all. Standalone translations have no replayable
-        // prefix, so they send no key.
-        ...(promptCacheKey !== undefined
-          ? { promptCacheKey }
-          : {}),
-      },
-      { fetchFn: deps.fetchFn },
-    );
+    const source: PreparedMiss["source"] = {};
+    const currentSettings = async () => {
+      const current = scopedSettings(await deps.loadConfig(), contextKey);
+      const updatedPair = resolveLanguagePair(current, direction);
+      if (deps.scopeGeneration?.(contextKey) !== generation || updatedPair.source !== pair.source || updatedPair.target !== pair.target ||
+          (scopeKey && !current.translationContextEnabled) ||
+          resolveTranslationSystemPrompt(current, pair) !== systemPrompt ||
+          (displayTranslationDirectionEnabled(values, direction) && !displayTranslationDirectionEnabled(current, direction))) {
+        return undefined;
+      }
+      return current;
+    };
+    const client = createTranslationClient(values.endpoints, {
+      positions: lookup.positions,
+      timeoutMs: values.translationTimeoutMs,
+      promptCacheKey,
+      fetchFn: deps.fetchFn,
+      currentSettings,
+      source: { texts: [text], pair },
+      onSuccess: endpoint => { source.endpoint = endpoint; },
+    });
     const systemContent =
       snapshot !== undefined && snapshot.memory.length > 0
         ? `${systemPrompt}\n\nEstablished translation conventions for this session (apply consistently):\n${snapshot.memory}`
@@ -498,17 +575,32 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       }
     }
     const userContent = wrapTranslationInput(text);
+    // Concurrent jobs must agree on destinations and credentials. Never put
+    // these in-memory fingerprints in completed translations or history.
+    const fingerprint = (e: TranslationEndpoint) => digest(JSON.stringify([serviceId(e), e.apiKey, e.fastMode ?? false]));
+    const route = values.endpoints.map(fingerprint);
     return {
       key,
+      source,
+      originalPrefix: claudePrefix(contextKey),
+      readCache: () => lookupTranslation(key, values),
+      canUseHidden: async () => {
+        const current = await currentSettings();
+        return values.claudePromptTranslationOptIn === true && current?.claudePromptTranslationOptIn === true &&
+          current.translatePrompts && current.endpoints.some(endpoint => route.includes(fingerprint(endpoint)));
+      },
+      inflightKey: JSON.stringify([key, route, !!values.claudePromptTranslationOptIn, generation]),
+      totalTimeoutMs: routeTimeoutMs(values.translationTimeoutMs, route.length),
       client,
       prefixMessages: messages,
       systemPrompt,
+      batchPrompt: () => resolveTranslationBatchSystemPrompt(values, pair),
       userContent,
       requestContent: translationRequestMessage(userContent, pair),
       timeoutMs: values.translationTimeoutMs,
       direction,
       contextMaxChars: values.translationContextMaxChars,
-      ...(scopeKey !== undefined ? { recordContext: { scopeKey } } : {}),
+      ...(scopeKey !== undefined ? { recordContext: { scopeKey, provider: deps.providerFor?.(contextKey) } } : {}),
     } as const;
   }
 
@@ -539,24 +631,22 @@ export function createTranslator(deps: TranslatorDeps): Translator {
   }
 
   function commitTranslation(
-    prepared: {
-      key: string;
-      userContent: string;
-      recordContext?: { scopeKey: string };
-    },
+    prepared: PreparedMiss,
     source: string,
     translated: string,
     direction: TranslateDirection,
   ): void {
     const done = step.start("commit", `chars=${translated.length}`);
-    cache.set(prepared.key, translated);
-    if (direction === "user-to-agent") rememberOriginalFragment(cache, translated, source);
-    if (prepared.recordContext !== undefined) {
+    const producer = prepared.source.endpoint;
+    cache.set(producer ? serviceKey(prepared.key, producer) : hiddenKey(prepared.key), translated);
+    if (direction === "user-to-agent") rememberOriginalFragment(cache, translated, source, prepared.originalPrefix);
+    if (prepared.recordContext !== undefined && producer?.protocol !== "google-nmt") {
       deps.context?.record(
         prepared.recordContext.scopeKey,
         direction,
         prepared.userContent,
         translated,
+        prepared.recordContext.provider,
       );
     }
     done();
@@ -607,14 +697,14 @@ export function createTranslator(deps: TranslatorDeps): Translator {
               signal: sessionSignal,
               onDelta,
             };
-            if (backend === undefined) return completeStreamFirst(request.client, [...request.messages], onDelta, { signal: sessionSignal });
+            if (backend === undefined || backend.kind === "http") return completeStreamFirst(request.client, [...request.messages], onDelta, { signal: sessionSignal });
             try {
               return await backend.stream(request);
             } catch (error) {
               // Provider-specific hidden sessions are best effort. A failed
               // hidden query must never make the visible translation path
               // unusable; retry through the configured HTTP endpoint.
-              if (accumulated.length > 0) throw error;
+              if (accumulated.length > 0 || sessionSignal.aborted || isTranslationCanceled(error)) throw error;
               return completeStreamFirst(request.client, [...request.messages], onDelta, { signal: sessionSignal });
             }
           },
@@ -627,6 +717,12 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     };
   }
 
+  // The SDK's global declarations omit Node's static AbortSignal helpers.
+  const nodeSignal = AbortSignal as typeof AbortSignal & {
+    any(signals: AbortSignal[]): AbortSignal;
+    timeout(ms: number): AbortSignal;
+  };
+
   /**
    * Endpoint work for one fail-closed miss: one bounded completion, no
    * stream attempt — nobody consumes deltas on that path, so stream-first
@@ -637,32 +733,56 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     prepared: PreparedMiss,
     source: string,
     direction: TranslateDirection,
-    priority = false,
-  ): (context: InflightProducerContext) => Promise<string> {
+    route: { priority?: boolean; promptBackend?: TranslationBackend; recoveryDeadline?: number; ownerSignal?: AbortSignal },
+  ): (context: Pick<InflightProducerContext, "signal">) => Promise<string> {
+    const { priority, promptBackend, recoveryDeadline } = route;
     return async ({ signal }) => {
+      const signals = [signal];
+      if (promptBackend && route.ownerSignal) signals.push(route.ownerSignal);
+      if (promptBackend?.closedSignal) signals.push(promptBackend.closedSignal);
       const done = step.start("endpoint.complete", `chars=${prepared.requestContent.length}`);
       const translated = await runInTranslationSession(
         prepared,
         "prompt",
         (sessionSignal) => upstream.run(
           async () => {
-            const backend = await backendFor(prepared.recordContext?.scopeKey);
             const request = {
               client: prepared.client,
               messages: requestMessagesAtExecution(prepared),
               signal: sessionSignal,
             };
-            if (backend === undefined) return request.client.complete([...request.messages], { signal: request.signal });
+            if (promptBackend || recoveryDeadline !== undefined) {
+              // The owning prompt may have waited on both the display and the upstream queue.
+              if (promptBackend && !(await prepared.canUseHidden())) {
+                throw new Error(TRANSLATION_ROUTE_FAILED + " (settings changed)");
+              }
+              return completeWithHiddenBackend(
+                promptBackend, request, prepared.timeoutMs,
+                recoveryDeadline ?? Date.now() + prepared.totalTimeoutMs,
+                recoveryDeadline !== undefined, signal,
+              );
+            }
+            const backend = await backendFor(prepared.recordContext?.scopeKey);
+            if (backend === undefined || backend.kind === "http") return request.client.complete([...request.messages], { signal: request.signal });
             try {
               return await backend.complete(request);
-            } catch {
+            } catch (error) {
+              if (sessionSignal.aborted || isTranslationCanceled(error)) throw error;
               return request.client.complete([...request.messages], { signal: request.signal });
             }
           },
           { signal: sessionSignal, priority },
         ),
-        signal,
-      ).finally(done);
+        // A display waiter can keep shared HTTP alive, but cannot own Claude quota.
+        signals.length > 1 ? nodeSignal.any(signals) : signal,
+      ).catch(error => {
+        // Distinguish a departed owner from SDK cancellation across plugin bundles.
+        if (promptBackend && (route.ownerSignal?.aborted || promptBackend.closedSignal?.aborted) &&
+            isTranslationCanceled(error)) {
+          throw Object.assign(new LlmRequestCanceledError(), { hiddenOwnerCanceled: true });
+        }
+        throw error;
+      }).finally(done);
       commitTranslation(prepared, source, translated, direction);
       return translated;
     };
@@ -676,14 +796,22 @@ export function createTranslator(deps: TranslatorDeps): Translator {
    */
   function joinOrStart(
     prepared: PreparedMiss,
+    source: string,
     produce: (context: InflightProducerContext) => Promise<string>,
     options: InflightWaitOptions,
   ): Promise<string> {
-    const joined = inflight.join(prepared.key, options);
-    if (joined !== undefined) return joined;
-    const committed = cache.get(prepared.key);
-    if (committed !== undefined) return Promise.resolve(committed);
-    return inflight.start(prepared.key, produce, options);
+    const joined = inflight.join(prepared.inflightKey, options);
+    if (joined !== undefined) return joined.then(text => rememberJoined(prepared, source, text));
+    const committed = prepared.readCache();
+    if (committed !== undefined) return Promise.resolve(rememberJoined(prepared, source, committed));
+    return inflight.start(prepared.inflightKey, produce, options);
+  }
+
+  // A context-free producer may belong to another provider. Each waiter
+  // records its own reverse link without committing another transcript turn.
+  function rememberJoined(prepared: PreparedMiss, source: string, text: string) {
+    if (prepared.direction === "user-to-agent") rememberOriginalFragment(cache, text, source, prepared.originalPrefix);
+    return text;
   }
 
   /**
@@ -693,32 +821,21 @@ export function createTranslator(deps: TranslatorDeps): Translator {
    * translation keeps running for its other waiters and lands in the cache.
    */
   async function joinBounded(
-    joined: (signal: AbortSignal) => Promise<string> | undefined,
+    joined: (signal: AbortSignal, timeout: AbortSignal) => Promise<string> | undefined,
     timeoutMs: number,
     outer: AbortSignal | undefined,
   ): Promise<string | undefined> {
-    const controller = new AbortController();
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
-    const onOuterAbort = () => controller.abort();
-    if (outer?.aborted) controller.abort();
-    outer?.addEventListener("abort", onOuterAbort, { once: true });
+    const timeout = nodeSignal.timeout(timeoutMs);
     try {
-      return await joined(controller.signal);
+      return await joined(outer ? nodeSignal.any([outer, timeout]) : timeout, timeout);
     } catch (error) {
-      if (timedOut) {
+      if (timeout.aborted) {
         throw new Error(
           `Translation endpoint request failed after ${timeoutMs}ms (waiting for a running translation of the same text)`,
           { cause: error },
         );
       }
       throw error;
-    } finally {
-      clearTimeout(timer);
-      outer?.removeEventListener("abort", onOuterAbort);
     }
   }
 
@@ -733,13 +850,12 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     direction: TranslateDirection,
     signal: AbortSignal,
     priority: boolean,
-  ): Promise<string[] | null> {
+  ): Promise<(string | Error)[] | null> {
     const first = packPrepared[0];
     if (first === undefined) throw new Error("Invariant: empty translation pack");
     const nonce = pickBatchNonce(packTexts);
-    const values = await deps.loadConfig();
-    const pair = resolveLanguagePair(values, direction);
-    const batchPrompt = resolveTranslationBatchSystemPrompt(values, pair);
+    const pair = { source: first.key.source, target: first.key.target };
+    const batchPrompt = first.batchPrompt();
     const prefix = requestMessagesAtExecution(first).slice(0, -1);
     const system = prefix[0];
     const withBatchSystem: ChatMessage[] =
@@ -763,21 +879,38 @@ export function createTranslator(deps: TranslatorDeps): Translator {
         }),
       },
     ];
+    let positional: (string | Error)[] | undefined;
     const output = await runInTranslationSession(
       first,
       "display",
       (sessionSignal) => upstream.run(
-        () => completeStreamFirst(first.client, messages, () => undefined, { signal: sessionSignal }),
+        () => completeStreamFirst(first.client, messages, undefined, {
+          signal: sessionSignal, buffered: true,
+          translationSource: {
+            texts: packTexts, pair,
+            batch: {
+              nonce,
+              messages: i => requestMessagesAtExecution(packPrepared[i]),
+              accept(rows, producers) {
+                positional = rows;
+                producers.forEach((producer, i) => {
+                  packPrepared[i].source.endpoint = producer;
+                });
+              },
+            },
+          },
+        }),
         { signal: sessionSignal, priority },
       ),
       signal,
     );
-    const parsed = parseTranslationBatch(output, packTexts.length, nonce);
+    const parsed = positional ?? parseTranslationBatch(output, packTexts.length, nonce);
     if (parsed === null) return null;
     parsed.forEach((translated, offset) => {
       const prepared = packPrepared[offset];
       const source = packTexts[offset];
-      if (prepared !== undefined && source !== undefined) {
+      if (prepared !== undefined && source !== undefined && typeof translated === "string") {
+        if (!positional) Object.assign(prepared.source, first.source);
         commitTranslation(prepared, source, translated, direction);
       }
     });
@@ -821,21 +954,48 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     async getCachedTranslation(text, direction, options) {
       const lookup = await prepareCacheLookup(text, direction, options?.contextKey);
       if ("trivial" in lookup) return lookup.trivial;
-      return cache.get(lookup.key);
+      return lookupTranslation(lookup.key, lookup.values);
     },
     async rememberPromptDisplay(fragments, options) {
-      const values = await deps.loadConfig();
+      const values = scopedSettings(await deps.loadConfig(), options?.contextKey);
+      if (sameLanguage(values.userLanguage, values.agentLanguage)) return;
       const scope = promptDisplayScope(values, options?.contextKey);
       // Live rows may omit attachment JSON that replayed rows retain.
       const prose = fragments.filter((fragment) => !isSerializedAttachment(fragment.original));
       const variants = prose.length === fragments.length ? [fragments] : [fragments, prose];
-      for (const variant of variants) {
+      variantsLoop: for (const variant of variants) {
         const original = variant.map((fragment) => fragment.original).join("\n").trim();
         const translated = variant.map((fragment) => fragment.translated).join("\n").trim();
         const parts = promptTranslationParts(original);
         if (parts === null) continue;
         const display = translated.slice(parts.prefix.length);
-        cache.set(promptDisplayKey(values, parts.body, scope), display);
+        // A composed bubble can contain fragments from multiple endpoints.
+        // Preserve the exact originals independently for replay and titles.
+        const providers = new Set<string>();
+        const namespace = claudePrefix(options?.contextKey);
+        for (const fragment of variant) {
+          const part = promptTranslationParts(fragment.original);
+          if (!part || fragment.original === fragment.translated) continue;
+          const key = promptKey(values, part.body, scope);
+          const result = fragment.translated.slice(part.prefix.length);
+          const producer = values.endpoints.find(e => readCached(key, values, e) === result);
+          if (producer) providers.add(serviceId(producer));
+          else if (values.claudePromptTranslationOptIn && cache.get(hiddenKey(key)) === result) providers.add("hidden");
+          else {
+            // On replay, the shown original may itself be a back-translation.
+            // Only trust it while its producing service is still configured.
+            if (!options?.fromTranscript) continue variantsLoop;
+            const back = promptKey(values, result, scope, "agent-to-user");
+            const source = values.endpoints.find(e => readCached(back, values, e) === part.body);
+            if (!source) continue variantsLoop;
+            providers.add(serviceId(source));
+          }
+        }
+        if (!providers.size && display !== parts.body) continue;
+        const write = (key: TranslationKey) => {
+          cache.set(namespace + displayKey(key), JSON.stringify({ providers: [...providers], display }));
+        };
+        write(promptKey(values, parts.body, scope));
         if (scope !== undefined) {
           // Scope-free mirror. The prompt path and the display path do not
           // always agree on a session identity: the ACP proxy keys by its
@@ -846,19 +1006,38 @@ export function createTranslator(deps: TranslatorDeps): Translator {
           // time. Read only after this session's own entry misses (see
           // restorePromptDisplay), so per-session terminology still wins
           // whenever it is addressable.
-          cache.set(promptDisplayKey(values, parts.body), display);
+          write(promptKey(values, parts.body));
         }
       }
     },
     async restorePromptDisplay(text, options) {
-      const values = await deps.loadConfig();
+      const values = scopedSettings(await deps.loadConfig(), options?.contextKey);
+      if (sameLanguage(values.userLanguage, values.agentLanguage)) return text;
       const scope = promptDisplayScope(values, options?.contextKey);
-      const own = cache.get(promptDisplayKey(values, text, scope));
-      if (own !== undefined || scope === undefined) return own;
-      return cache.get(promptDisplayKey(values, text));
+      const namespace = claudePrefix(options?.contextKey);
+      // A revoked snapshot is not a miss: a different session's scope-free
+      // display must not replace what this session actually sent.
+      const read = (key: TranslationKey): string | null | undefined => {
+        const enabled = new Set(values.endpoints.map(serviceId));
+        if (values.claudePromptTranslationOptIn && namespace) enabled.add("hidden");
+        const stored = namespace + displayKey(key);
+        const raw = cache.get(stored);
+        if (raw !== undefined) {
+          try {
+            const { providers, display } = JSON.parse(raw);
+            if (typeof display !== "string" || !Array.isArray(providers)) return undefined;
+            if (providers.length ? providers.every(p => enabled.has(p)) : display === text) return display;
+          } catch { return undefined; }
+          return null;
+        }
+        return restoreV1Display(cache, values.endpoints, key, namespace, stored);
+      };
+      const own = read(promptKey(values, text, scope));
+      if (own !== undefined || scope === undefined) return own ?? undefined;
+      return read(promptKey(values, text)) ?? undefined;
     },
     async translate(text, direction, options) {
-      const prepared = await setup(text, direction, options?.contextKey);
+      const prepared = await setup(text, direction, options?.contextKey, options?.scopeGeneration);
       if ("trivial" in prepared) return prepared.trivial;
       if ("cached" in prepared) {
         // A cache hit still records the reverse entry: entries translated
@@ -866,35 +1045,59 @@ export function createTranslator(deps: TranslatorDeps): Translator {
         // forward entry survived) become restorable on next use. The hit
         // deliberately does NOT append to the session transcript — the pair
         // either already sits in it or belongs to another session.
-        if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, text);
+        if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, text, claudePrefix(options?.contextKey));
         return prepared.cached;
       }
       // The user-message display job starts as soon as the prompt row
       // renders, concurrently with this fail-closed translation. Sharing the
       // in-flight request makes both see one result: the bubble shows
       // exactly what the agent received, billed once.
-      // (The producer's commit records the reverse entry for every waiter.)
-      if (inflight.has(prepared.key)) {
+      const promptBackend = direction === "user-to-agent" && prepared.recordContext ? options?.promptBackend : undefined;
+      if (inflight.has(prepared.inflightKey)) {
+        const deadline = Date.now() + prepared.totalTimeoutMs;
+        const canRecover = direction === "user-to-agent" && options?.priority;
         const joined = await joinBounded(
-          (signal) => inflight.join(prepared.key, { signal }),
-          prepared.timeoutMs,
+          (signal, timeout) => inflight.join(prepared.inflightKey, {
+            signal,
+            // A connection loss allows one shared unary pass. A spent route
+            // can only be rescued by the submitting session's hidden backend.
+            recover: canRecover ? ({ partial, transport, sharedSignal }) => {
+              const hidden = partial ? undefined : promptBackend;
+              if (!hidden && !transport) return undefined;
+              // Shared HTTP survives Stop but still expires while queued.
+              return completeProducer(prepared, text, direction, {
+                priority: true, promptBackend: hidden, recoveryDeadline: deadline, ownerSignal: options?.signal,
+              })({ signal: hidden ? signal : nodeSignal.any([sharedSignal, timeout]) });
+            } : undefined,
+          }),
+          prepared.totalTimeoutMs,
           options?.signal,
-        );
-        if (joined !== undefined) return joined;
+        ).catch(error => {
+          // A reopened session may have joined the previous owner's hidden job.
+          // Start once under the live owner after the canceled entry is gone.
+          if (promptBackend && !promptBackend.closedSignal?.aborted && !options?.signal?.aborted &&
+              error?.hiddenOwnerCanceled === true) return undefined;
+          throw error;
+        });
+        if (joined !== undefined) return rememberJoined(prepared, text, joined);
       }
-      // Still synchronous since setup: nothing can start this key meanwhile.
-      return joinOrStart(prepared, completeProducer(prepared, text, direction, options?.priority === true), {
+      const produce = completeProducer(prepared, text, direction, {
+        priority: options?.priority, promptBackend, ownerSignal: options?.signal,
+      });
+      return joinOrStart(prepared, text, produce, {
+        display: !options?.priority && !promptBackend,
         signal: options?.signal,
       });
     },
     async translateStream(text, direction, onDelta, options) {
-      const prepared = await setup(text, direction, options?.contextKey);
+      const prepared = await setup(text, direction, options?.contextKey, options?.scopeGeneration);
       if ("trivial" in prepared) return prepared.trivial;
       if ("cached" in prepared) {
-        if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, text);
+        if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, text, claudePrefix(options?.contextKey));
         return prepared.cached;
       }
-      return joinOrStart(prepared, streamProducer(prepared, text, direction, options?.priority === true), {
+      return joinOrStart(prepared, text, streamProducer(prepared, text, direction, options?.priority === true), {
+        display: true,
         onProgress: deltaForwarder(onDelta),
         signal: options?.signal,
       });
@@ -906,7 +1109,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       if (texts.length === 0) return [];
       const preparedList: SetupResult[] = [];
       for (const text of texts) {
-        preparedList.push(await setup(text, direction, options?.contextKey));
+        preparedList.push(await setup(text, direction, options?.contextKey, options?.scopeGeneration));
       }
       const results: string[] = texts.map(() => "");
       const finish = (index: number, text: string) => {
@@ -938,27 +1141,30 @@ export function createTranslator(deps: TranslatorDeps): Translator {
           continue;
         }
         if ("cached" in prepared) {
-          if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, source);
+          if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, source, claudePrefix(options?.contextKey));
           finish(index, prepared.cached);
           continue;
         }
-        const committed = cache.get(prepared.key);
+        const committed = prepared.readCache();
         if (committed !== undefined) {
-          finish(index, committed);
+          finish(index, rememberJoined(prepared, source, committed));
           continue;
         }
         misses.set(index, prepared);
-        if (inflight.has(prepared.key) || freshKeys.has(prepared.key)) {
+        if (inflight.has(prepared.inflightKey) || freshKeys.has(prepared.inflightKey)) {
           followers.push(index);
         } else {
-          freshKeys.add(prepared.key);
+          freshKeys.add(prepared.inflightKey);
           fresh.push(index);
         }
       }
 
       const waits: Array<Promise<void>> = [];
       const track = (index: number, wait: Promise<string>) => {
-        waits.push(wait.then((text) => finish(index, text)));
+        waits.push(wait.then((text) => finish(index, text), error => {
+          if (!isTranslationCanceled(error)) options?.onItemError?.(index, error);
+          throw error;
+        }));
       };
       // Packs run one after another (a reopened long session must not fire
       // every batch at once); tag-less batch answers fall back to per-item
@@ -977,7 +1183,8 @@ export function createTranslator(deps: TranslatorDeps): Translator {
           const produce = streamProducer(prepared, texts[index] ?? "", direction, priority);
           track(
             index,
-            inflight.start(prepared.key, (context) => packLane(() => produce(context)), {
+            inflight.start(prepared.inflightKey, (context) => packLane(() => produce(context)), {
+              display: true,
               onProgress: progressFor(index),
               signal: signals?.[index],
             }),
@@ -1007,30 +1214,31 @@ export function createTranslator(deps: TranslatorDeps): Translator {
           track(
             index,
             inflight.start(
-              prepared.key,
+              prepared.inflightKey,
               async (context) => {
                 context.signal.addEventListener("abort", leavePack, { once: true });
                 const parsed = await packWork;
                 const translated = parsed?.[position];
+                if (translated instanceof Error) throw translated;
                 if (translated !== undefined) return translated;
                 // The model dropped the item tags: this item streams alone.
                 return fallbackLane(() => streamProducer(prepared, source, direction, priority)(context));
               },
-              { onProgress: progressFor(index), signal: signals?.[index] },
+              { display: true, onProgress: progressFor(index), signal: signals?.[index] },
             ),
           );
         });
       }
       for (const index of followers) {
         const prepared = misses.get(index) as PreparedMiss;
-        const joined = inflight.join(prepared.key, {
+        const joined = inflight.join(prepared.inflightKey, {
           onProgress: progressFor(index),
           signal: signals?.[index],
         });
         if (joined === undefined) {
           throw new Error("Invariant: a follower's translation is not in flight");
         }
-        track(index, joined);
+        track(index, joined.then(text => rememberJoined(prepared, texts[index] ?? "", text)));
       }
 
       // Every item settles before the call does: a failure must not leave
@@ -1043,10 +1251,10 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       }
       return results;
     },
-    restoreOriginalFragment(translatedFragment) {
+    restoreOriginalFragment(translatedFragment, contextKey) {
       const key = originalFragmentKey(translatedFragment);
       if (key === null) return undefined;
-      return cache.get(key);
+      return cache.get(claudePrefix(contextKey) + key) ?? cache.get(key);
     },
   };
 }
@@ -1095,6 +1303,7 @@ export function createTranslateHandler(
     : options?.deadlineMs ?? TRANSLATE_INVOKE_DEADLINE_MS;
   return async function handleTranslate(input: TranslateHandlerInput) {
     const controller = new AbortController();
+    let routed = false;
     let timer: NodeJS.Timeout | undefined;
     const expired = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
@@ -1102,7 +1311,8 @@ export function createTranslateHandler(
         // wait with the canceled error, and this race must surface the
         // deadline message instead of that generic cancellation.
         reject(new Error(
-          `Translation did not finish within ${deadlineMs}ms; this request stopped waiting`
+          (routed ? TRANSLATION_ROUTE_FAILED + ": " : "")
+          + `Translation did not finish within ${deadlineMs}ms; this request stopped waiting`
           + " (the translation keeps running only while another caller shares it)",
         ));
         controller.abort();
@@ -1111,10 +1321,11 @@ export function createTranslateHandler(
     // A signal makes this waiter cancellable instead of pinned: on timeout it
     // leaves the shared translation, and the registry aborts the endpoint only
     // when nobody else waits for the same text.
-    const callOptions = { contextKey: input.sessionKey, signal: controller.signal };
+    const callOptions = { contextKey: input.sessionKey, scopeGeneration: deps.scopeGeneration?.(input.sessionKey), signal: controller.signal };
     const work = (async () => {
       const values = await deps.loadConfig();
-      if (!displayTranslationDirectionEnabled(values, input.direction)) {
+      routed = visibleEndpoints(values, deps.providerFor?.(input.sessionKey)).length > 1;
+      if (sameLanguage(values.userLanguage, values.agentLanguage) || !displayTranslationDirectionEnabled(values, input.direction)) {
         // Matching display switch off: the renderer keeps the original text.
         return { text: input.text };
       }
@@ -1168,6 +1379,7 @@ interface CoalesceItem {
 }
 
 interface CoalesceGroup {
+  scopeGeneration?: number;
   direction: TranslateDirection;
   contextKey?: string;
   items: CoalesceItem[];
@@ -1202,7 +1414,7 @@ export function createTranslateStreamManager(
   }
 
   function fail(item: CoalesceItem, error: unknown): void {
-    if (item.job.done || item.job.abort.signal.aborted) return;
+    if (item.job.done || item.job.error !== undefined || item.job.abort.signal.aborted) return;
     item.job.error = describeJobError(error);
     item.job.updatedAt = Date.now();
   }
@@ -1211,6 +1423,7 @@ export function createTranslateStreamManager(
     queued: readonly CoalesceItem[],
     direction: TranslateDirection,
     contextKey?: string,
+    scopeGeneration?: number,
   ): Promise<void> {
     // Jobs canceled while they waited in the coalesce window never reach
     // the endpoint.
@@ -1222,22 +1435,26 @@ export function createTranslateStreamManager(
       for (const item of items) {
         if (item.job.abort.signal.aborted) continue;
         try {
-          item.job.text = await translatePromptDisplay(
+          const translated = await translatePromptDisplay(
             item.text,
             (fragment, onDelta) =>
               translator.translateStream(fragment, direction, onDelta, {
-                contextKey,
+                contextKey, scopeGeneration,
                 signal: item.job.abort.signal,
               }),
             (text) => {
+              if (item.job.abort.signal.aborted) return;
               item.job.text = text;
               item.job.updatedAt = Date.now();
             },
           );
+          if (item.job.abort.signal.aborted) continue;
+          item.job.text = translated;
           item.job.done = true;
           item.job.updatedAt = Date.now();
         } catch (error) {
-          if (!isTranslationCanceled(error)) fail(item, error);
+          // Shared work can be canceled while this display job is still live.
+          fail(item, error);
         }
       }
       return;
@@ -1247,11 +1464,15 @@ export function createTranslateStreamManager(
         items.map((item) => item.text),
         direction,
         {
-          contextKey,
+          contextKey, scopeGeneration,
           signals: items.map((item) => item.job.abort.signal),
+          onItemError: (index, error) => {
+            const item = items[index];
+            if (item) fail(item, error);
+          },
           onItem: (index, update) => {
             const item = items[index];
-            if (item === undefined) return;
+            if (item === undefined || item.job.abort.signal.aborted) return;
             const done = step.start("stream.job.update", `chars=${update.text.length} complete=${update.done}`);
             item.job.text = update.text;
             item.job.done = update.done;
@@ -1260,6 +1481,11 @@ export function createTranslateStreamManager(
           },
         },
       );
+      // translateMany skips canceled entries. A live job must still terminate
+      // if the shared producer, rather than the polling client, was canceled.
+      for (const item of items) {
+        if (!item.job.done) fail(item, new Error("Translation request canceled"));
+      }
     } catch (error) {
       for (const item of items) fail(item, error);
     }
@@ -1269,11 +1495,12 @@ export function createTranslateStreamManager(
     item: CoalesceItem,
     direction: TranslateDirection,
     contextKey?: string,
+    scopeGeneration?: number,
   ): void {
-    const key = `${direction}\0${contextKey ?? ""}`;
+    const key = `${scopeGeneration}\0${direction}\0${contextKey ?? ""}`;
     let group = groups.get(key);
     if (group === undefined) {
-      group = { direction, contextKey, items: [] };
+      group = { direction, contextKey, scopeGeneration, items: [] };
       groups.set(key, group);
     }
     group.items.push(item);
@@ -1284,7 +1511,7 @@ export function createTranslateStreamManager(
       groups.delete(key);
       current.timer = undefined;
       const batch = current.items;
-      void flush(batch, current.direction, current.contextKey).catch((error: unknown) => {
+      void flush(batch, current.direction, current.contextKey, current.scopeGeneration).catch((error: unknown) => {
         for (const queued of batch) fail(queued, error);
       });
     }, coalesceDelayMs);
@@ -1296,20 +1523,15 @@ export function createTranslateStreamManager(
 
   return {
     async start(input: TranslateStreamStartInput): Promise<{ jobId: string }> {
+      const scopeGeneration = deps.scopeGeneration?.(input.sessionKey);
       const values = await deps.loadConfig();
       const jobId = randomUUID();
-      if (!displayTranslationDirectionEnabled(values, input.direction)) {
+      if (sameLanguage(values.userLanguage, values.agentLanguage) || !displayTranslationDirectionEnabled(values, input.direction)) {
         // Parity with the unary handler: the renderer keeps the original.
         jobs.set(jobId, newJob(input.text, true));
         return { jobId };
       }
-      if (input.text.length > TRANSLATION_TEXT_LIMIT) {
-        // Mirror the unary limit; the client falls back to the unary call,
-        // which surfaces the same refusal as an error hint.
-        throw new Error(
-          `Refusing to translate ${input.text.length} characters (limit ${TRANSLATION_TEXT_LIMIT})`,
-        );
-      }
+      checkTranslationLength(input.text.length);
       sweep(Date.now());
       if (input.direction === "user-to-agent") {
         const cached = await translator.restorePromptDisplay(input.text, { contextKey: input.sessionKey });
@@ -1327,7 +1549,7 @@ export function createTranslateStreamManager(
       }
       const job = newJob("", false);
       jobs.set(jobId, job);
-      enqueue({ jobId, job, text: input.text }, input.direction, input.sessionKey);
+      enqueue({ jobId, job, text: input.text }, input.direction, input.sessionKey, scopeGeneration);
       return { jobId };
     },
 
@@ -1391,68 +1613,84 @@ export function createTranslateStreamCancelHandler(manager: TranslateStreamManag
   };
 }
 
-interface CacheKeyInput {
-  text: string;
-  direction: TranslateDirection;
-  pair: LanguagePair;
-  systemPrompt: string;
-  endpointBaseUrl: string;
-  endpointModel: string;
-  endpointProtocol: string;
-  reasoningEffort: string;
-  /**
-   * Session scope (agent id for the direct providers and the client display
-   * path; the inner ACP session id for the ACP proxy) when the request runs
-   * on the context path. Keeps one session's translations out of another
-   * session's namespace. The compacted memory digest deliberately does NOT
-   * join the key: compaction rewrites the memory mid-session's-life, and a
-   * memory-bearing key would drop every cached translation of that session —
-   * re-billing the whole conversation on its next open. undefined (field
-   * omitted) keeps the standalone key shape compatible with cache files
-   * written before transcripts existed.
-   */
-  scopeKey?: string;
-}
-
-/**
- * Opaque cache key. JSON encoding delimits every field, so pathological
- * language or model strings cannot collide across settings combinations;
- * long fields enter as sha-256 digests.
- */
-function cacheKey(input: CacheKeyInput): string {
-  return JSON.stringify({
-    direction: input.direction,
-    source: input.pair.source,
-    target: input.pair.target,
-    baseUrl: digest(input.endpointBaseUrl),
-    model: digest(input.endpointModel),
-    protocol: input.endpointProtocol,
-    effort: input.reasoningEffort,
-    prompt: digest(input.systemPrompt),
-    ...(input.scopeKey !== undefined ? { scope: input.scopeKey } : {}),
-    text: digest(input.text),
-  });
-}
-
 function digest(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
-function promptDisplayKey(
-  values: TranslateSettingsValues,
-  text: string,
-  scopeKey?: string,
-): string {
-  const pair = resolveLanguagePair(values, "user-to-agent");
-  return `prompt-display:v1:${cacheKey({
-    text,
-    direction: "user-to-agent",
-    pair,
-    systemPrompt: resolveTranslationSystemPrompt(values, pair),
-    endpointBaseUrl: values.endpointBaseUrl,
-    endpointModel: values.endpointModel,
-    endpointProtocol: values.endpointProtocol,
-    reasoningEffort: values.translationReasoningEffort,
-    scopeKey,
-  })}`;
+// The language, instructions and scope are shared by all attempts. Keep text,
+// keys and the evolving transcript out of the persistent cache identity.
+function cacheKey(input: {
+  text: string; direction: TranslateDirection; pair: LanguagePair; systemPrompt: string; scopeKey?: string;
+}) {
+  return {
+    direction: input.direction, source: input.pair.source, target: input.pair.target,
+    prompt: digest(input.systemPrompt), scope: input.scopeKey, text: digest(input.text),
+  };
+}
+type TranslationKey = ReturnType<typeof cacheKey>;
+
+function serviceFields(endpoint: TranslationEndpoint, raw = false) {
+  return {
+    baseUrl: digest(raw ? endpoint.baseUrl : requestBaseUrl(endpoint.baseUrl)),
+    model: digest(endpoint.model), protocol: endpoint.protocol, effort: endpoint.reasoningEffort ?? "default",
+  };
+}
+function serviceId(endpoint: TranslationEndpoint) {
+  return digest(JSON.stringify(serviceFields(endpoint)));
+}
+
+// Retain the original wire field order so existing single-service hits survive.
+function serviceKey(key: TranslationKey, endpoint: TranslationEndpoint, raw = false) {
+  const { direction, source, target, prompt, scope, text } = key;
+  return JSON.stringify({ direction, source, target, ...serviceFields(endpoint, raw), prompt, scope, text });
+}
+
+const hiddenKey = (key: TranslationKey) => "hidden:" + JSON.stringify(key);
+const displayKey = (key: TranslationKey) => "prompt-display:v2:" + JSON.stringify(key);
+
+function promptKey(values: TranslateSettingsValues, text: string, scopeKey?: string, direction: TranslateDirection = "user-to-agent") {
+  const pair = resolveLanguagePair(values, direction);
+  return cacheKey({ text, direction, pair, systemPrompt: resolveTranslationSystemPrompt(values, pair), scopeKey });
+}
+
+// V1 hashed the saved URL verbatim, including trailing slashes.
+function legacyServiceKeys(key: TranslationKey, endpoint: TranslationEndpoint) {
+  const normalized = serviceKey(key, endpoint);
+  return endpoint.baseUrl.endsWith("/") ? [serviceKey(key, endpoint, true), normalized] : [normalized];
+}
+
+function oldBackupPrefixes(e: TranslationEndpoint) {
+  const urls = new Set([requestBaseUrl(e.baseUrl), e.baseUrl]);
+  return Array.from(urls, url => "claude:backup:" + digest(JSON.stringify([url, e.model, e.protocol])) + ":");
+}
+
+function restoreV1Display(cache: TranslationCacheStore, endpoints: TranslationEndpoint[], key: TranslationKey,
+  namespace: string, stored: string): string | null | undefined {
+  for (const endpoint of endpoints) {
+    const keys = legacyServiceKeys(key, endpoint).map(k => PROMPT_DISPLAY_KEY_PREFIX + k);
+    // Prefer routed provenance to a stale plain mirror under either spelling.
+    const routed = keys.map(k => cache.get("routed:" + k)).find(value => value !== undefined);
+    let display: string | undefined;
+    let providers = [serviceId(endpoint)];
+    if (routed !== undefined) {
+      try {
+        const data = JSON.parse(routed);
+        if (typeof data.display !== "string" || !Array.isArray(data.providers)) continue;
+        const enabled = new Map<string, string>();
+        for (const e of endpoints) {
+          if ((e.reasoningEffort ?? "default") !== "default") continue;
+          for (const prefix of oldBackupPrefixes(e)) enabled.set(prefix, serviceId(e));
+        }
+        if (!data.providers.length || !data.providers.every((p: string) => enabled.has(p))) return null;
+        providers = data.providers.map((p: string) => enabled.get(p));
+        display = data.display;
+      } catch { continue; }
+    } else {
+      display = keys.map(k => cache.get(namespace + k) ?? cache.get(k)).find(value => value !== undefined);
+      if (display === undefined) continue;
+    }
+    cache.set(stored, JSON.stringify({ providers, display }));
+    return display;
+  }
+  return undefined;
 }

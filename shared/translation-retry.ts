@@ -7,6 +7,13 @@
  * path consults this module.
  */
 
+export const TRANSLATION_ROUTE_FAILED = "Translation endpoints unavailable";
+
+/** Stop this round, but allow a fresh attempt after reconnect or foregrounding. */
+export function routeExhausted(error: unknown): boolean {
+  return String(error).includes(TRANSLATION_ROUTE_FAILED);
+}
+
 /** Server stream-manager refusal when too many jobs are in flight. */
 export const TRANSLATION_BUSY_MESSAGE = "Translation is busy; try again in a moment";
 /** Prefix of the server refusal for oversized texts (never retryable). */
@@ -19,6 +26,9 @@ export const TRANSLATION_LIMIT_REFUSAL_PREFIX = "Refusing to translate";
 const NOT_CONFIGURED_MARKERS = [
   "Translate plugin settings are invalid",
   "Translate plugin is not configured",
+  "No translation service configured",
+  "All translation services are paused",
+  "Invalid translation endpoint URL",
 ] as const;
 
 export type TranslationErrorKind = "busy" | "fatal" | "retryable";
@@ -36,11 +46,13 @@ export type TranslationErrorKind = "busy" | "fatal" | "retryable";
  */
 export function isPermanentTranslationHttpRefusal(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  const status = /\bHTTP (\d{3})\b/.exec(message)?.[1];
+  // Prior hops in a diagnostic suffix must not change the final retry policy.
+  const [terminal] = message.split(" — #", 1);
+  const status = /\bHTTP (\d{3})\b/.exec(terminal)?.[1];
   if (status === undefined) return false;
   const code = Number(status);
   if (code < 400 || code > 499 || code === 408 || code === 429) return false;
-  if (code === 400 || code === 422) return !/stream/i.test(message);
+  if (code === 400 || code === 422) return !/stream/i.test(terminal);
   return true;
 }
 
@@ -53,9 +65,14 @@ export function isPermanentTranslationHttpRefusal(error: unknown): boolean {
  */
 export function classifyTranslationError(error: unknown): TranslationErrorKind {
   const message = error instanceof Error ? error.message : String(error);
+  // The display chain stops immediately on this marker. A 402 inside it
+  // describes the last service, not a permanent rejection of the whole route.
+  if (routeExhausted(message)) return "retryable";
   if (message.includes(TRANSLATION_BUSY_MESSAGE)) return "busy";
   if (
-    message.startsWith(TRANSLATION_LIMIT_REFUSAL_PREFIX) ||
+    message.includes("Invalid translation response:") ||
+    // Paseo may wrap a handler rejection in "Request failed: … requestType=…".
+    message.includes(TRANSLATION_LIMIT_REFUSAL_PREFIX) ||
     NOT_CONFIGURED_MARKERS.some((marker) => message.includes(marker)) ||
     isPermanentTranslationHttpRefusal(error)
   ) {

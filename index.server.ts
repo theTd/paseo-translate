@@ -15,6 +15,7 @@ import { CLAUDE_CACHE_OPTIONS_KEY, claudeCacheSettings, claudeCacheStatusRpc,
   claudeCacheConfigureRpc } from "./shared/claude-cache-compaction";
 import { createClaudeSessionForkHandler } from "./server/claude-session-fork";
 import { forkClaudeSessionRpc } from "./shared/claude-session-fork";
+import { createTranslationScope } from "./server/translation-scope";
 import { createTranslateHandler } from "./server/translate";
 import {
   createTranslateStreamCancelHandler,
@@ -39,11 +40,14 @@ import { createFileDiagnosticSink, createMemoryProbe, createStepTracer, diagnost
 import { installProcessDiagnostics } from "./server/process-diagnostics";
 import { createCpuProfileRecorder } from "./server/cpu-profile";
 import { createHeapProfileRecorder } from "./server/heap-profile";
+import { createEndpointTests } from "./server/endpoint-test";
+import { cancelTestRpc, endpointTestRpc } from "./shared/endpoint-test";
 import { withNotificationTranslation } from "./server/notification-provider";
 import {
   assertConfigured,
   TRANSLATE_AGENT_ID_ENV,
-  TRANSLATE_PROVIDER_IDS,
+  TRANSLATE_PROVIDER_ID, TRANSLATE_CLAUDE_PROVIDER_ID, TRANSLATE_CODEX_PROVIDER_ID,
+  isTranslateProvider,
   translateProvidersRpc,
   translateSettings,
   translateStreamCancelRpc,
@@ -135,6 +139,7 @@ export default function contribute(server: PluginServerContext) {
   // conversation. The direct providers key it by agent id (injected into the
   // session env below); the ACP proxy keys it by the inner ACP session id,
   // which is restart-stable but separate from the display path's agent id.
+  const scope = createTranslationScope();
   const context = createTranslationContextManager({
     loadConfig,
     promptCacheKeys,
@@ -185,6 +190,7 @@ export default function contribute(server: PluginServerContext) {
   memoryProbe?.track({ name: "translation-sessions", read: () => sessionManager.stats() });
   memoryProbe?.start();
   const deps = {
+    scopeGeneration: scope.scopeGeneration,
     loadConfig,
     cacheStore,
     context,
@@ -208,8 +214,12 @@ export default function contribute(server: PluginServerContext) {
     return { ...request, config: { ...request.config, providerOptions: { ...options,
       [CLAUDE_CACHE_OPTIONS_KEY]: options[CLAUDE_CACHE_OPTIONS_KEY] ?? defaults.values } } };
   });
-  const offCacheArchive = server.on("agent.archived", ({ agent }) => cacheCoordinator.suspend(agent.id));
-  const offCacheClose = server.on("agent.closed", ({ agent }) => cacheCoordinator.suspend(agent.id));
+  function suspend(id: string) {
+    scope.close(id);
+    cacheCoordinator.suspend(id);
+  }
+  const offCacheArchive = server.on("agent.archived", ({ agent }) => suspend(agent.id));
+  const offCacheClose = server.on("agent.closed", ({ agent }) => suspend(agent.id));
   handleTraced(server, step, claudeCacheStatusRpc, ({ agentId }) => cacheCoordinator.status(agentId));
   handleTraced(server, step, claudeCacheConfigureRpc, ({ agentId, preferences }) =>
     cacheCoordinator.configure(agentId, preferences));
@@ -218,23 +228,46 @@ export default function contribute(server: PluginServerContext) {
   // path could not share a transcript with the client display path (which
   // scopes by agent id) and memories would orphan on every restart.
   const offSessionOpen = server.before("agent.session_open", ({ request }) => {
-    if (!(TRANSLATE_PROVIDER_IDS as readonly string[]).includes(request.provider)) return;
+    scope.record(request.agentId, request.provider);
+    if (!isTranslateProvider(request.provider)) return;
     return { ...request, env: { ...request.env, [TRANSLATE_AGENT_ID_ENV]: request.agentId } };
   });
-  server.registerProvider(withNotificationTranslation(createTranslateProvider(deps), deps));
-  server.registerProvider(withNotificationTranslation(createTranslateClaudeProvider({ ...deps, forkCoordinator, cacheCoordinator }), deps));
+  // The registration identifies direct calls even for titles and ACP's inner
+  // session IDs. Display RPCs instead resolve the host agent below.
+  const acp = { ...deps, providerFor: () => TRANSLATE_PROVIDER_ID };
+  const claude = { ...deps, providerFor: () => TRANSLATE_CLAUDE_PROVIDER_ID };
+  const codex = { ...deps, providerFor: () => TRANSLATE_CODEX_PROVIDER_ID };
+  server.registerProvider(withNotificationTranslation(createTranslateProvider(acp), acp));
+  server.registerProvider(withNotificationTranslation(
+    createTranslateClaudeProvider({ ...claude, forkCoordinator, cacheCoordinator }), claude));
   handleTraced(server, step, forkClaudeSessionRpc, createClaudeSessionForkHandler({ coordinator: forkCoordinator }));
-  server.registerProvider(withNotificationTranslation(createTranslateCodexProvider(deps), deps));
-  handleTraced(server, step, translateTextRpc, createTranslateHandler(deps));
-  const streamManager = createTranslateStreamManager(deps);
-  handleTraced(server, step, translateStreamStartRpc, createTranslateStreamStartHandler(streamManager));
+  server.registerProvider(withNotificationTranslation(createTranslateCodexProvider(codex), codex));
+  const displayDeps = { ...deps, providerFor: scope.providerFor };
+  const translate = createTranslateHandler(displayDeps);
+  handleTraced(server, step, translateTextRpc, async (input, context) => {
+    await scope.resolve(input.sessionKey, context);
+    return translate(input);
+  });
+  const streamManager = createTranslateStreamManager(displayDeps);
+  const start = createTranslateStreamStartHandler(streamManager);
+  handleTraced(server, step, translateStreamStartRpc, async (input, context) => {
+    await scope.resolve(input.sessionKey, context);
+    return start(input);
+  });
   handleTraced(server, step, translateStreamPollRpc, createTranslateStreamPollHandler(streamManager));
   handleTraced(server, step, translateStreamCancelRpc, createTranslateStreamCancelHandler(streamManager));
+  const tests = createEndpointTests(async () => {
+    const saved = await settingsReader.read();
+    return saved.status === "ready" ? saved.values.endpoints.map(e => e.baseUrl) : [];
+  }, fetch, upstream);
+  handleTraced(server, step, endpointTestRpc, tests.start);
+  handleTraced(server, step, cancelTestRpc, ({ id }) => tests.stop(id));
   handleTraced(server, step, translateProvidersRpc, createProvidersHandler());
   handleTraced(server, step, promptCacheKeyStatusRpc, ({ sessionKey }) => promptCacheKeys.resolve(sessionKey));
   handleTraced(server, step, promptCacheKeySetRpc, ({ sessionKey, action }) =>
     promptCacheKeys.configure(sessionKey, action));
   return () => {
+    tests.dispose();
     settingsReader.dispose();
     cacheDefaultsReader.dispose();
     void cpuProfile?.dispose();

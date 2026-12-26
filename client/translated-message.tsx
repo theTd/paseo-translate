@@ -7,7 +7,8 @@ import {
   type PluginTimelineItemProps,
 } from "@getpaseo/plugin/client";
 import {
-  TRANSLATE_PROVIDER_IDS,
+  isTranslateProvider,
+  sameLanguage,
   isDataUriImageOnlyText,
   isDisplayTranslationSettled,
   translateSettings,
@@ -55,13 +56,12 @@ export function TranslatedMessage(props: PluginTimelineItemProps<TranslatedMessa
   }, [retry]);
 
   const languagePair =
-    settings.status === "ready"
+    settings.status === "ready" && !sameLanguage(settings.values.userLanguage, settings.values.agentLanguage)
       ? `${settings.values.agentLanguage}>${settings.values.userLanguage}`
       : null;
   const translateAllTimelines =
     settings.status === "ready" && settings.values.translateAllTimelines;
-  const ownedByTranslateProvider =
-    provider !== null && (TRANSLATE_PROVIDER_IDS as readonly string[]).includes(provider);
+  const ownedByTranslateProvider = isTranslateProvider(provider);
   // Empty assistant texts would fail the RPC's min(1) contract for nothing.
   // Data-URI image texts (tool screenshots from older timelines or foreign
   // providers) would burn endpoint quota on base64 soup the Markdown view

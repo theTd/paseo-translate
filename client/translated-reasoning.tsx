@@ -7,7 +7,8 @@ import {
   type PluginTimelineItemProps,
 } from "@getpaseo/plugin/client";
 import {
-  TRANSLATE_PROVIDER_IDS,
+  isTranslateProvider,
+  sameLanguage,
   isReasoningTranslationEligible,
   translateSettings,
   type TranslatedReasoningData,
@@ -72,7 +73,7 @@ export function TranslatedReasoning(props: PluginTimelineItemProps<TranslatedRea
   }, [retry]);
 
   const languagePair =
-    settings.status === "ready"
+    settings.status === "ready" && !sameLanguage(settings.values.userLanguage, settings.values.agentLanguage)
       ? `${settings.values.agentLanguage}>${settings.values.userLanguage}`
       : null;
   const translateAllTimelines =
@@ -80,8 +81,7 @@ export function TranslatedReasoning(props: PluginTimelineItemProps<TranslatedRea
   const translateReasoning =
     settings.status === "ready" && settings.values.translateReasoning;
   const translateResponses = settings.status === "ready" && settings.values.translateResponses;
-  const ownedByTranslateProvider =
-    provider !== null && (TRANSLATE_PROVIDER_IDS as readonly string[]).includes(provider);
+  const ownedByTranslateProvider = isTranslateProvider(provider);
   // Empty thinking blocks would fail the RPC's min(1) contract for nothing.
   const eligible = isReasoningTranslationEligible({
     phase: data.phase,
