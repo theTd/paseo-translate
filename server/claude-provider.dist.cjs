@@ -33299,6 +33299,7 @@ var NOT_CONFIGURED_MARKERS = [
   "Translate plugin settings are invalid",
   "Translate plugin is not configured",
   "No translation service configured",
+  "All translation services are paused",
   "Invalid translation endpoint URL"
 ];
 function isPermanentTranslationHttpRefusal(error51) {
@@ -47959,6 +47960,8 @@ function isSecureEndpointUrl(value) {
   }
 }
 var service = external_exports.object({
+  // Existing settings omit this flag. Only an explicit pause removes a route.
+  enabled: external_exports.boolean().optional(),
   name: external_exports.string().trim().optional(),
   baseUrl: external_exports.string().trim().url().refine((raw) => {
     try {
@@ -48009,10 +48012,16 @@ var savedEndpoint = storedService.or(service.extend({
 function supportsLanguagePair(endpoint, pair) {
   return endpoint.protocol !== "google-nmt" || !!googleLanguagePair(pair, endpoint.model);
 }
+function allEndpointsPaused(endpoints) {
+  return endpoints.length > 0 && endpoints.every((endpoint) => endpoint.enabled === false);
+}
+function canTranslateWith(endpoint, pair) {
+  return endpoint.enabled !== false && !incompleteEndpoint(endpoint) && supportsLanguagePair(endpoint, pair);
+}
 function visibleEndpoints(values, provider) {
   const visible = isTranslateProvider(provider) ? values.endpoints : values.endpoints.slice(0, 1);
   const pair = resolveLanguagePair(values, "user-to-agent");
-  return visible.filter((e) => !incompleteEndpoint(e) && supportsLanguagePair(e, pair));
+  return visible.filter((e) => canTranslateWith(e, pair));
 }
 function migrateSettings(values, fromVersion) {
   if (fromVersion !== 1) throw new Error("Unsupported translation settings version");
@@ -49495,7 +49504,7 @@ function createTranslationClient(configured, options) {
       if (request?.signal?.aborted) throw new LlmRequestCanceledError();
       let started = Date.now();
       const record2 = (reason, rows = paths) => {
-        const step7 = `#${index + 1} ${endpoint.protocol}: ${reason} (${Date.now() - started}ms)`;
+        const step7 = `#${options.positions?.[index] ?? index + 1} ${endpoint.protocol}: ${reason} (${Date.now() - started}ms)`;
         for (const path4 of rows) path4.push(step7);
       };
       let settingsFailed = false;
@@ -50062,6 +50071,9 @@ function createTranslator(deps) {
     if (sameLanguage(pair.source, pair.target) || direction === "user-to-agent" && isUntranslatableForPair(text, pair)) {
       return { trivial: text };
     }
+    if (allEndpointsPaused(configured.endpoints)) {
+      throw new Error("All translation services are paused. Enable a service in Translate settings.");
+    }
     if (!values.endpoints.length) throw new Error("No translation service configured for this agent. Put a compatible service first in Translate settings.");
     checkTranslationLength(text.length);
     const systemPrompt = resolveTranslationSystemPrompt(values, pair);
@@ -50087,8 +50099,8 @@ function createTranslator(deps) {
       ...useContext ? { scopeKey: contextKey } : {}
     });
     doneKey();
-    const primaryVisible = values.endpoints[0] === configured.endpoints[0];
-    return { key, values, pair, primaryVisible, systemPrompt, scopeKey: useContext ? contextKey : void 0 };
+    const positions = values.endpoints.map((endpoint) => configured.endpoints.indexOf(endpoint) + 1);
+    return { key, values, pair, positions, systemPrompt, scopeKey: useContext ? contextKey : void 0 };
   }
   async function setup(text, direction, contextKey, generation = deps.scopeGeneration?.(contextKey)) {
     const lookup = await prepareCacheLookup(text, direction, contextKey);
@@ -50106,7 +50118,7 @@ function createTranslator(deps) {
       if (scopeKey !== void 0) deps.context?.touch(scopeKey);
       return { cached: cached2 };
     }
-    const promptCacheKey = !lookup.primaryVisible || scopeKey === void 0 ? void 0 : resolveSessionPromptCacheKey(scopeKey);
+    const promptCacheKey = lookup.positions[0] !== 1 || scopeKey === void 0 ? void 0 : resolveSessionPromptCacheKey(scopeKey);
     if (scopeKey !== void 0) await backendFor(scopeKey);
     const source = {};
     const currentSettings = async () => {
@@ -50118,6 +50130,7 @@ function createTranslator(deps) {
       return current;
     };
     const client = createTranslationClient(values.endpoints, {
+      positions: lookup.positions,
       timeoutMs: values.translationTimeoutMs,
       promptCacheKey,
       fetchFn: deps.fetchFn,

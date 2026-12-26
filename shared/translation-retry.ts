@@ -27,6 +27,7 @@ const NOT_CONFIGURED_MARKERS = [
   "Translate plugin settings are invalid",
   "Translate plugin is not configured",
   "No translation service configured",
+  "All translation services are paused",
   "Invalid translation endpoint URL",
 ] as const;
 

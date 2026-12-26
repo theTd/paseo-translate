@@ -16,6 +16,8 @@ import {
 import {
   BUILT_IN_TRANSLATION_PROMPT_TEMPLATE,
   MAX_ENDPOINTS,
+  allEndpointsPaused,
+  canTranslateWith,
   endpointCapabilities,
   sameLanguage,
   supportsLanguagePair,
@@ -343,12 +345,13 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
     if (ready === null || active === null) return;
     const invalid = errors.findIndex((error, i) => {
       if (!error) return false;
-      if (error === "invalidApiKey") return true;
       // Preserve an untouched incomplete import when saving unrelated changes.
       const row = active.endpointOrder[i];
       const saved = ready.values.endpoints[row.rowId];
-      return !saved || !incompleteEndpoint(saved) || row.baseUrl !== saved.baseUrl ||
-        row.apiKey !== saved.apiKey || row.model !== saved.model || row.protocol !== saved.protocol;
+      if (!saved || row.baseUrl !== saved.baseUrl || row.apiKey !== saved.apiKey ||
+          row.model !== saved.model || row.protocol !== saved.protocol) return true;
+      // An unchanged legacy key may be paused, but never activated or probed.
+      return error === "invalidApiKey" ? row.enabled !== false : !incompleteEndpoint(saved);
     });
     const endpoints = saveOrder(active.endpointOrder);
     if (invalid >= 0 && endpoints.length) {
@@ -358,9 +361,9 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
       return;
     }
     const pair = { source: active.userLanguage, target: active.agentLanguage };
-    const unsupported = endpoints.findIndex(e => !supportsLanguagePair(e, pair));
+    const unsupported = endpoints.findIndex(e => e.enabled !== false && !supportsLanguagePair(e, pair));
     if (unsupported !== -1 && !sameLanguage(pair.source, pair.target) &&
-        !endpoints.some(e => !incompleteEndpoint(e) && supportsLanguagePair(e, pair))) {
+        !endpoints.some(e => canTranslateWith(e, pair))) {
       setSelectedIndex(unsupported);
       setDraftError(t("regionRequired"));
       return;
@@ -550,25 +553,28 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
                 <Pressable
                   key={entry.rowId}
                   accessibilityRole="tab"
-                  accessibilityLabel={hasOrder ? [rank + 1, label, errors[rank] && t(errors[rank]!)].filter(Boolean).join(" ") : label}
+                  accessibilityLabel={[hasOrder && rank + 1, label, entry.enabled === false && t("endpointPaused"),
+                    hasOrder && errors[rank] && t(errors[rank]!)].filter(Boolean).join(" ")}
                   aria-selected={selected}
                   accessibilityState={{ selected }}
                   disabled={settings.saving}
                   onPress={() => setSelectedIndex(rank)}
                   style={{
                     paddingVertical: 9, paddingHorizontal: 14, borderRadius: 9, maxWidth: "100%",
+                    flexDirection: "row", gap: 6, alignItems: "center",
                     backgroundColor: selected ? theme.colors.surface2 : theme.colors.surface1,
                     borderWidth: 1, borderColor: selected ? theme.colors.border : "transparent",
                   }}
                 >
                   <Text
                     numberOfLines={1}
-                    style={{ color: selected ? theme.colors.foreground : theme.colors.foregroundMuted,
+                    style={{ flexShrink: 1, color: selected ? theme.colors.foreground : theme.colors.foregroundMuted,
                       fontWeight: selected ? "600" : "400" }}
                   >
                     {hasOrder ? `${rank + 1}  ${label}` : label}
                     {hasOrder && errors[rank] && <Text style={{ color: theme.colors.statusDanger }}> ●</Text>}
                   </Text>
+                  {entry.enabled === false && <Text style={{ color: theme.colors.statusWarning }}>⏸︎</Text>}
                 </Pressable>
               );
             })}
@@ -609,7 +615,19 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
           )}
         </View>
         {test.strip}
+        {allEndpointsPaused(rows) && (
+          <Text accessibilityRole="alert" style={{ color: theme.colors.statusWarning }}>{t("allEndpointsPaused")}</Text>
+        )}
         <SettingsCard key={`endpoint-${formKey}-${active.revision}-${row.rowId}`}>
+          {!empty && (
+            <SettingsSwitch
+              label={t("enableEndpoint")}
+              hint={t("enableEndpointHint")}
+              value={row.enabled !== false}
+              onValueChange={enabled => editEndpoint(row, { enabled })}
+              disabled={settings.saving}
+            />
+          )}
           <SettingsInput
             key="endpoint-name"
             label={t("endpointName")}
@@ -721,12 +739,15 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
             />
           )}
           {!empty && (
-            <SettingsAction
-              label={endpointLabel(row, t("newEndpoint"))}
-              actionLabel={t("removeEndpoint")}
-              onPress={remove}
-              disabled={settings.saving}
-            />
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between",
+              flexWrap: "wrap", gap: 8, paddingHorizontal: 16, paddingVertical: 8 }}>
+              <Pressable accessibilityRole="button" disabled={settings.saving} onPress={remove}
+                accessibilityLabel={t("removeEndpoint") + " " + endpointLabel(row, t("newEndpoint"))}
+                style={{ paddingVertical: 10 }}>
+                <Text style={{ color: theme.colors.statusDanger }}>{t("removeEndpoint")}</Text>
+              </Pressable>
+              {test.currentTrigger}
+            </View>
           )}
           {!same && !supportsLanguagePair(row, { source: active.userLanguage, target: active.agentLanguage }) && (
             <Text style={[mutedStyle, { paddingHorizontal: 16, paddingVertical: 10 }]}>{t("regionSkipped")}</Text>
@@ -738,6 +759,8 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
             <Text accessibilityRole="alert" style={{ color: theme.colors.statusDanger }}>{t(selectedError)}</Text>
           )}
         </SettingsCard>
+        {test.menu(active, index, ready.values.endpoints, true)}
+        {test.currentStrip}
         <SettingsCard key={`timeout-${formKey}-${active.revision}`}>
           <SettingsInput
             label={t("translationTimeout")}

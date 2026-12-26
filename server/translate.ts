@@ -32,7 +32,7 @@ import {
   TRANSLATION_TEXT_LIMIT,
   TRANSLATE_CLAUDE_PROVIDER_ID,
   displayTranslationDirectionEnabled,
-  isTranslateProvider,
+  allEndpointsPaused,
   visibleEndpoints,
   sameLanguage,
   type TranslationEndpoint,
@@ -444,7 +444,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     key: TranslationKey;
     values: TranslateSettingsValues;
     pair: LanguagePair;
-    primaryVisible: boolean;
+    positions: number[];
     systemPrompt: string;
     scopeKey: string | undefined;
   };
@@ -463,6 +463,9 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     // which exists for the endpoint, not for the inner agent.
     if (sameLanguage(pair.source, pair.target) || (direction === "user-to-agent" && isUntranslatableForPair(text, pair))) {
       return { trivial: text } as const;
+    }
+    if (allEndpointsPaused(configured.endpoints)) {
+      throw new Error("All translation services are paused. Enable a service in Translate settings.");
     }
     if (!values.endpoints.length) throw new Error("No translation service configured for this agent. Put a compatible service first in Translate settings.");
     checkTranslationLength(text.length);
@@ -503,8 +506,8 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       ...(useContext ? { scopeKey: contextKey } : {}),
     });
     doneKey();
-    const primaryVisible = values.endpoints[0] === configured.endpoints[0];
-    return { key, values, pair, primaryVisible, systemPrompt, scopeKey: useContext ? contextKey : undefined };
+    const positions = values.endpoints.map(endpoint => configured.endpoints.indexOf(endpoint) + 1);
+    return { key, values, pair, positions, systemPrompt, scopeKey: useContext ? contextKey : undefined };
   }
 
   async function setup(
@@ -535,7 +538,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       if (scopeKey !== undefined) deps.context?.touch(scopeKey);
       return { cached } as const;
     }
-    const promptCacheKey = !lookup.primaryVisible || scopeKey === undefined ? undefined : resolveSessionPromptCacheKey(scopeKey);
+    const promptCacheKey = lookup.positions[0] !== 1 || scopeKey === undefined ? undefined : resolveSessionPromptCacheKey(scopeKey);
     if (scopeKey !== undefined) await backendFor(scopeKey);
     const source: PreparedMiss["source"] = {};
     const currentSettings = async () => {
@@ -550,6 +553,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       return current;
     };
     const client = createTranslationClient(values.endpoints, {
+      positions: lookup.positions,
       timeoutMs: values.translationTimeoutMs,
       promptCacheKey,
       fetchFn: deps.fetchFn,
@@ -1320,7 +1324,7 @@ export function createTranslateHandler(
     const callOptions = { contextKey: input.sessionKey, scopeGeneration: deps.scopeGeneration?.(input.sessionKey), signal: controller.signal };
     const work = (async () => {
       const values = await deps.loadConfig();
-      routed = values.endpoints.length > 1 && isTranslateProvider(deps.providerFor?.(input.sessionKey));
+      routed = visibleEndpoints(values, deps.providerFor?.(input.sessionKey)).length > 1;
       if (sameLanguage(values.userLanguage, values.agentLanguage) || !displayTranslationDirectionEnabled(values, input.direction)) {
         // Matching display switch off: the renderer keeps the original text.
         return { text: input.text };

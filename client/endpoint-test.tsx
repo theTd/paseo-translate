@@ -19,7 +19,8 @@ export function useEndpointTest(draft: Draft | null, revision: string | undefine
   theme: PluginSurfaceProps["theme"], t: ReturnType<typeof useTranslate>["t"]) {
   const probe = useRpc(endpointTestRpc);
   const cancel = useRpc(cancelTestRpc);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<"all" | "current" | null>(null);
+  const [showBelow, setShowBelow] = useState(false);
   const [hover, setHover] = useState(false);
   const [wide, setWide] = useState(false);
   const [sample, setSample] = useState<string>();
@@ -32,7 +33,7 @@ export function useEndpointTest(draft: Draft | null, revision: string | undefine
   useLayoutEffect(() => {
     setResults([]);
     setStopped(false);
-    setOpen(false);
+    setOpen(null);
     setSample(undefined);
     return () => run.current?.abort();
   }, [revision, draft?.endpointOrder, draft?.userLanguage, draft?.agentLanguage, draft?.timeoutText]);
@@ -50,20 +51,28 @@ export function useEndpointTest(draft: Draft | null, revision: string | undefine
           {t("testHint")}
         </Text>
       )}
-      <Pressable accessibilityRole="button" accessibilityLabel={t("testButton")} accessibilityHint={t("testHint")} accessibilityState={{ expanded: open }}
+      <Pressable accessibilityRole="button" accessibilityLabel={t("testButton")} accessibilityHint={t("testHint")} accessibilityState={{ expanded: open === "all" }}
         onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
         onFocus={() => setHover(true)} onBlur={() => setHover(false)}
-        onPress={() => { setHover(false); setOpen(!open); }}
+        onPress={() => { setHover(false); setOpen(open === "all" ? null : "all"); }}
         disabled={!!pending} style={{ ...chip, opacity: pending ? 0.5 : 1, flexDirection: "row", alignItems: "center", gap: 5 }}>
         <Text style={ink}>⚡︎</Text>
         <Text style={ink}>{t("testButton")}</Text>
-        <Text style={muted}>{open ? "▴" : "▾"}</Text>
+        <Text style={muted}>{open === "all" ? "▴" : "▾"}</Text>
       </Pressable>
     </View>
   );
 
-  function menu(active: Draft, index: number, saved: TranslationEndpoint[]) {
-    if (!open) return null;
+  const currentTrigger = (
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded: open === "current" }}
+      disabled={!!pending} style={{ ...chip, opacity: pending ? 0.5 : 1 }}
+      onPress={() => setOpen(open === "current" ? null : "current")}>
+      <Text style={ink}>⚡︎ {t("testCurrent")}</Text>
+    </Pressable>
+  );
+
+  function menu(active: Draft, index: number, saved: TranslationEndpoint[], currentOnly = false) {
+    if (open !== (currentOnly ? "current" : "all")) return null;
     const pair = { source: active.userLanguage.trim(), target: active.agentLanguage.trim() };
     if (sameLanguage(pair.source, pair.target)) return <Text style={muted}>{t("sameLanguageHint")}</Text>;
     const lang = googleLanguage(pair.source).toLowerCase().split(/[-_]/)[0];
@@ -78,13 +87,15 @@ export function useEndpointTest(draft: Draft | null, revision: string | undefine
       const allowed = !endpointError(row, saved);
       return { label, rank, input: allowed && parsed.success ? parsed.data : null };
     });
-    const valid = jobs.filter(job => job.input).length;
+    const enabled = jobs.filter(job => active.endpointOrder[job.rank].enabled !== false);
+    const valid = enabled.filter(job => job.input).length;
 
     async function start(batch: typeof jobs) {
       if (run.current) return;
       const controller = new AbortController();
       run.current = controller;
-      setOpen(false);
+      setShowBelow(currentOnly);
+      setOpen(null);
       setStopped(false);
       setResults([]);
       try {
@@ -109,7 +120,7 @@ export function useEndpointTest(draft: Draft | null, revision: string | undefine
             accessibilityLabel={t("testSample")} placeholderTextColor={colors.foregroundMuted}
             style={{ ...ink, backgroundColor: colors.surface2, borderRadius: 7, padding: 8, flexGrow: 1, maxWidth: "100%" }} />
           {action(t("testCurrent"), [jobs[index]], !jobs[index].input)}
-          {jobs.length > 1 && action(t("testAll", { n: valid }), jobs, !valid)}
+          {!currentOnly && jobs.length > 1 && action(t("testAll", { n: valid }), enabled, !valid)}
         </View>
         <Text style={muted}>{t("testCost", { seconds: timeout >= 1000 ? Math.min(20, timeout / 1000) : 20 })}</Text>
         {!jobs[index].input && <Text style={{ color: colors.statusDanger }}>
@@ -143,5 +154,5 @@ export function useEndpointTest(draft: Draft | null, revision: string | undefine
       </Pressable>
     </View>
   ) : null;
-  return { trigger, menu, strip, setWide };
+  return { trigger, currentTrigger, menu, strip: showBelow ? null : strip, currentStrip: showBelow ? strip : null, setWide };
 }

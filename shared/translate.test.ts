@@ -677,3 +677,14 @@ describe("regional language pairs", () => {
     expect(canProbe(tllm, "en-US", "fr")).toBe(true);
   });
 });
+
+it("keeps all-paused settings editable and individually testable without an automatic route", () => {
+  const settings = translateSettings.schema.parse({
+    ...configured, endpoints: configured.endpoints.map(e => ({ ...e, enabled: false })),
+  });
+  expect(visibleEndpoints(settings, "translate-codex")).toEqual([]);
+  expect(() => assertConfigured(settings)).not.toThrow();
+  expect(endpointTestRpc.input.safeParse({
+    id: "trial", endpoint: settings.endpoints[0], pair: { source: "en", target: "de" }, sample: "Check this.",
+  }).success).toBe(true);
+});

@@ -11,6 +11,12 @@ and add backups as needed. [See the settings screen](../README.md#agent-translat
 | Google AI Studio | Chat Completions | [Gemini base URL](#google-setup), model and Gemini API key |
 | Local model | Chat Completions | [Local base URL](#local-model), model and a key if required |
 
+Turn off **Enable this service** and save to pause a service. Its tab shows
+⏸ and its key and priority stay in place. New translations skip it. A request
+already sent may still finish. If you pause the first service, native timelines
+cannot use a backup. If you pause all services, prompts requiring translation
+will be blocked until you enable a compatible service.
+
 Select **Remove** and **Save** to remove a service and its key from the
 active settings. Removing the last service leaves an empty editor.
 Translation between different languages needs a configured service.
@@ -25,8 +31,8 @@ addresses. Previously saved LAN HTTP services can keep their existing URLs.
 Open **⚡ Test** and check the language direction. Enter a short, non-sensitive
 sentence. Opening the panel sends nothing. Each test request may incur charges.
 
-- **Test current** tests the selected service, including unsaved changes.
-- **Test all** sends the same sentence once to each valid service in order.
+- **Test current** tests the selected service, even when paused, including unsaved changes.
+- **Test all** sends the same sentence once to each enabled, valid service in order.
 - **Stop** cancels the active request and keeps completed results.
 
 ![Testing three services and moving Local Mode from third to first](translation-test.gif)
@@ -140,8 +146,8 @@ A fragment that needs translation and exceeds 100,000 UTF-16 code units
 fails locally. Split it into smaller parts before resending. A Google line
 that exceeds its own request limit can still use the next service.
 
-If the route fails, the error lists the service positions in the eligible
-route, protocols, reasons and elapsed times. For example, a final HTTP 401
+If the route fails, the error lists the service positions from the settings
+page, protocols, reasons and elapsed times. For example, a final HTTP 401
 can follow a local Google size refusal and a gateway timeout. Check the
 credentials for the service reporting 401. The daemon logs a compact
 `[translate]` warning with source length, without text, URLs, service names,

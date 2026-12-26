@@ -172,6 +172,8 @@ export function isSecureEndpointUrl(value: string): boolean {
 }
 
 const service = z.object({
+  // Existing settings omit this flag. Only an explicit pause removes a route.
+  enabled: z.boolean().optional(),
   name: z.string().trim().optional(),
   baseUrl: z.string().trim().url().refine(raw => {
     try {
@@ -232,10 +234,19 @@ export function supportsLanguagePair(endpoint: TranslationEndpoint, pair: Langua
   return endpoint.protocol !== "google-nmt" || !!googleLanguagePair(pair, endpoint.model);
 }
 
+export function allEndpointsPaused(endpoints: readonly TranslationEndpoint[]): boolean {
+  return endpoints.length > 0 && endpoints.every(endpoint => endpoint.enabled === false);
+}
+
+export function canTranslateWith(endpoint: TranslationEndpoint, pair: LanguagePair): boolean {
+  return endpoint.enabled !== false && !incompleteEndpoint(endpoint) && supportsLanguagePair(endpoint, pair);
+}
+
 export function visibleEndpoints(values: TranslateSettingsValues, provider?: string): TranslationEndpoint[] {
+  // Native timelines may only use slot one. Never promote a backup for them.
   const visible = isTranslateProvider(provider) ? values.endpoints : values.endpoints.slice(0, 1);
   const pair = resolveLanguagePair(values, "user-to-agent");
-  return visible.filter(e => !incompleteEndpoint(e) && supportsLanguagePair(e, pair));
+  return visible.filter(e => canTranslateWith(e, pair));
 }
 
 /** Paseo runs this once before persisting v2. All live code uses one ordered list. */
@@ -367,8 +378,11 @@ export type TranslateSettingsValues = z.output<typeof translateSettings.schema>;
 /** Throws a user-actionable error when required settings have not been filled in. */
 export function assertConfigured(values: TranslateSettingsValues): void {
   if (sameLanguage(values.userLanguage, values.agentLanguage)) return;
+  // Paused settings remain usable for session management and untranslated
+  // inputs. Reject only when a request actually needs a translation.
+  if (allEndpointsPaused(values.endpoints)) return;
   const pair = resolveLanguagePair(values, "user-to-agent");
-  if (!values.endpoints.some(e => !incompleteEndpoint(e) && supportsLanguagePair(e, pair))) {
+  if (!values.endpoints.some(e => canTranslateWith(e, pair))) {
     throw new Error("Translate plugin is not configured for this language pair. Add a compatible service in Translate settings.");
   }
 }

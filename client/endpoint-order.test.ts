@@ -147,3 +147,13 @@ it("suggests a Gemini key only for AI Studio Chat Completions", () => {
   expect(isAiStudioEndpoint({ ...a, baseUrl: url })).toBe(false);
   expect(isAiStudioEndpoint(b)).toBe(false);
 });
+
+it("retains a paused service, its key and its position across save and reopen", () => {
+  const rows = loadOrder([a, b]);
+  rows[1] = editRow(rows[1], rows[1], { enabled: false });
+  const endpoints = saveOrder(moveRow(rows, 1, 0));
+  const reopened = loadOrder(translateSettings.schema.parse({ endpoints }).endpoints);
+  expect(saveOrder(reopened)).toEqual([{ ...b, enabled: false }, a]);
+  reopened[0] = editRow(reopened[0], reopened[0], { enabled: true });
+  expect(saveOrder(reopened)).toEqual([{ ...b, enabled: true }, a]);
+});

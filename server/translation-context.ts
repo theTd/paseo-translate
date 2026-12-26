@@ -205,6 +205,7 @@ export function createTranslationContextManager(deps: TranslationContextManagerD
     state.compacting = true;
     try {
       const client = createTranslationClient(endpoints, {
+        positions: endpoints.map(endpoint => values.endpoints.indexOf(endpoint) + 1),
         timeoutMs: values.translationTimeoutMs,
         fetchFn: deps.fetchFn,
         promptCacheKey: values.endpoints[0] === endpoints[0] ? deps.promptCacheKeys?.resolve(scopeKey).key : undefined,

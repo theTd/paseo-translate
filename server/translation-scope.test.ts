@@ -45,6 +45,33 @@ describe("agent translation order", () => {
     expect(fetchFn.mock.calls.map(([url]) => url)).toEqual(Array(2).fill(extra + "/chat/completions"));
   });
 
+  it("skips a paused primary for Translate without promoting a backup for native agents", async () => {
+    const values = settings();
+    values.endpoints[0].enabled = false;
+    const scope = createTranslationScope();
+    scope.record("live", "translate-claude");
+    scope.record("native", "claude");
+    const fetchFn = vi.fn<typeof fetch>(async () => translated());
+    const tr = createTranslator({ loadConfig: async () => translateSettings.schema.parse(values), fetchFn, providerFor: scope.providerFor });
+
+    await expect(tr.translate("First", "agent-to-user", { contextKey: "live" })).resolves.toBe("translated");
+    await expect(tr.translate("Private", "agent-to-user", { contextKey: "native" })).rejects.toThrow(/No translation service|paused/i);
+    values.endpoints[0].enabled = true;
+    await expect(tr.translate("Next", "agent-to-user", { contextKey: "live" })).resolves.toBe("translated");
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([extra, original].map(s => s + "/chat/completions"));
+  });
+
+  it("does not contact a backup paused while the primary was in flight", async () => {
+    const values = settings();
+    const fetchFn = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
+      values.endpoints[1].enabled = false;
+      return new Response("", { status: 429 });
+    }).mockResolvedValueOnce(translated());
+    const tr = createTranslator({ loadConfig: async () => values, fetchFn, providerFor: () => "translate-codex" });
+    await expect(tr.translate("Try once", "agent-to-user")).rejects.toThrow("settings changed");
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([original + "/chat/completions"]);
+  });
+
   it("never selects additional services for native, unverified or closed agents", async () => {
     const scope = createTranslationScope();
     scope.record("native", "codex");
@@ -244,4 +271,16 @@ it("revokes a pending route when the host changes provider without closing first
   const tr = createTranslator({ ...scope, loadConfig: async () => settings(), fetchFn });
   await expect(tr.translate("Review", "agent-to-user", { contextKey: "live" })).rejects.toThrow("settings changed");
   expect(fetchFn).toHaveBeenCalledOnce();
+});
+
+it("keeps the original settings positions in errors after pausing the primary", async () => {
+  const values = settings();
+  values.endpoints[0].enabled = false;
+  const fetchFn = vi.fn<typeof fetch>(async () => new Response("", { status: 401 }));
+  const tr = createTranslator({ loadConfig: async () => values, fetchFn, providerFor: () => "translate-codex" });
+  await expect(tr.translate("Test", "agent-to-user")).rejects.toThrow("#2 chat-completions: HTTP 401");
+  values.endpoints[1].enabled = false;
+  await expect(tr.translate("新问题", "user-to-agent")).rejects.toThrow("All translation services are paused");
+  await expect(tr.translate("Already English", "user-to-agent")).resolves.toBe("Already English");
+  expect(fetchFn).toHaveBeenCalledTimes(1);
 });

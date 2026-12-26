@@ -38,6 +38,8 @@ function failureReason(error: unknown): string {
 export function createTranslationClient(
   configured: readonly TranslationEndpoint[],
   options: {
+    /** Original settings positions, before filtering unavailable services. */
+    positions?: readonly number[];
     timeoutMs: number;
     promptCacheKey?: string;
     fetchFn?: typeof fetch;
@@ -99,7 +101,7 @@ export function createTranslationClient(
       if (request?.signal?.aborted) throw new LlmRequestCanceledError();
       let started = Date.now();
       const record = (reason: string, rows = paths) => {
-        const step = `#${index + 1} ${endpoint.protocol}: ${reason} (${Date.now() - started}ms)`;
+        const step = `#${options.positions?.[index] ?? index + 1} ${endpoint.protocol}: ${reason} (${Date.now() - started}ms)`;
         for (const path of rows) path.push(step);
       };
       let settingsFailed = false;
