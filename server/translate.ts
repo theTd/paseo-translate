@@ -49,7 +49,7 @@ import {
   type TranslateDirection,
   type TranslateSettingsValues,
 } from "../shared/translate";
-import { TRANSLATION_BUSY_MESSAGE, TRANSLATION_ROUTE_FAILED } from "../shared/translation-retry";
+import { TRANSLATION_BUSY_MESSAGE, TRANSLATION_LIMIT_REFUSAL_PREFIX, TRANSLATION_ROUTE_FAILED } from "../shared/translation-retry";
 import {
   isSerializedAttachment,
   promptTranslationParts,
@@ -119,6 +119,13 @@ export interface TranslatorDeps {
   originalNamespace?: string;
 }
 
+function checkTranslationLength(length: number): void {
+  if (length <= TRANSLATION_TEXT_LIMIT) return;
+  const message = `${TRANSLATION_LIMIT_REFUSAL_PREFIX} ${length} characters (limit ${TRANSLATION_TEXT_LIMIT}). Split the text into smaller parts.`;
+  console.warn(`[translate] ${message}`);
+  throw new Error(message);
+}
+
 /** Per-call options for translate/translateStream. */
 export interface TranslateCallOptions {
   /** Host scope at display RPC start, before queueing or splitting fragments. */
@@ -131,6 +138,7 @@ export interface TranslateCallOptions {
    * recorded into it; omitted means a standalone translation.
    */
   contextKey?: string;
+  onItemError?: (index: number, error: unknown) => void;
   /**
    * Progress for one index of translateMany: cache hits fire once with
    * `done: true`; a lone miss streams deltas; a batch fires once per item
@@ -457,11 +465,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       return { trivial: text } as const;
     }
     if (!values.endpoints.length) throw new Error("No translation service configured for this agent. Put a compatible service first in Translate settings.");
-    if (text.length > TRANSLATION_TEXT_LIMIT) {
-      throw new Error(
-        `Refusing to translate ${text.length} characters (limit ${TRANSLATION_TEXT_LIMIT})`,
-      );
-    }
+    checkTranslationLength(text.length);
     const systemPrompt = resolveTranslationSystemPrompt(values, pair);
     const context = deps.context;
     const useContext =
@@ -1153,7 +1157,10 @@ export function createTranslator(deps: TranslatorDeps): Translator {
 
       const waits: Array<Promise<void>> = [];
       const track = (index: number, wait: Promise<string>) => {
-        waits.push(wait.then((text) => finish(index, text)));
+        waits.push(wait.then((text) => finish(index, text), error => {
+          if (!isTranslationCanceled(error)) options?.onItemError?.(index, error);
+          throw error;
+        }));
       };
       // Packs run one after another (a reopened long session must not fire
       // every batch at once); tag-less batch answers fall back to per-item
@@ -1403,7 +1410,7 @@ export function createTranslateStreamManager(
   }
 
   function fail(item: CoalesceItem, error: unknown): void {
-    if (item.job.done || item.job.abort.signal.aborted) return;
+    if (item.job.done || item.job.error !== undefined || item.job.abort.signal.aborted) return;
     item.job.error = describeJobError(error);
     item.job.updatedAt = Date.now();
   }
@@ -1455,6 +1462,10 @@ export function createTranslateStreamManager(
         {
           contextKey, scopeGeneration,
           signals: items.map((item) => item.job.abort.signal),
+          onItemError: (index, error) => {
+            const item = items[index];
+            if (item) fail(item, error);
+          },
           onItem: (index, update) => {
             const item = items[index];
             if (item === undefined || item.job.abort.signal.aborted) return;
@@ -1516,13 +1527,7 @@ export function createTranslateStreamManager(
         jobs.set(jobId, newJob(input.text, true));
         return { jobId };
       }
-      if (input.text.length > TRANSLATION_TEXT_LIMIT) {
-        // Mirror the unary limit; the client falls back to the unary call,
-        // which surfaces the same refusal as an error hint.
-        throw new Error(
-          `Refusing to translate ${input.text.length} characters (limit ${TRANSLATION_TEXT_LIMIT})`,
-        );
-      }
+      checkTranslationLength(input.text.length);
       sweep(Date.now());
       if (input.direction === "user-to-agent") {
         const cached = await translator.restorePromptDisplay(input.text, { contextKey: input.sessionKey });

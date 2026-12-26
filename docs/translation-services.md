@@ -136,6 +136,17 @@ is sensitive to one slow request.
 
 ## Fallback and timeouts
 
+A fragment that needs translation and exceeds 100,000 UTF-16 code units
+fails locally. Split it into smaller parts before resending. A Google line
+that exceeds its own request limit can still use the next service.
+
+If the route fails, the error lists the service positions in the eligible
+route, protocols, reasons and elapsed times. For example, a final HTTP 401
+can follow a local Google size refusal and a gateway timeout. Check the
+credentials for the service reporting 401. The daemon logs a compact
+`[translate]` warning with source length, without text, URLs, service names,
+keys or provider response bodies. Successful fallback stays quiet.
+
 - The plugin tries services in order for quota, billing, connection, timeout
   and server failures. Cancellation stops the chain. Ordinary first-service
   refusals such as HTTP 401 or 403 also stop it. If a backup returns a 4xx

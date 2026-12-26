@@ -1,7 +1,13 @@
+import { classifyTranslationError, routeExhausted, TRANSLATION_BUSY_MESSAGE, TRANSLATION_ROUTE_FAILED } from "../shared/translation-retry";
 import { isTranslationCanceled, isTransportFailure, LlmRequestCanceledError } from "./llm-client";
 import { createStepTracer } from "./memory-probe";
 
 const step = createStepTracer();
+
+// The prebuilt Claude provider and the daemon share entries across module copies.
+// Only the terminal owner knows whether a joined prompt recovered the failure.
+export const routeWarning = Symbol.for("paseo.translate.routeWarning");
+export type RouteWarning = { details: string; chars: number; logged: boolean };
 
 /**
  * Single-flight registry for endpoint translations, keyed by the translation
@@ -183,9 +189,40 @@ export function createTranslationInflightRegistry(): TranslationInflightRegistry
           // No new deltas. The final unary result replaces the display text.
           if (result) return result.catch(failure => {
             // A failed hidden rescue must not turn a spent HTTP route into a retry.
-            if (error.name === "TranslationRouteExhausted" && !isTranslationCanceled(failure)) throw error;
-            throw failure;
+            if (isTranslationCanceled(failure)) throw failure;
+            const previous = (error as Error & { [routeWarning]?: RouteWarning })[routeWarning];
+            const terminal = error.name === "TranslationRouteExhausted" ? error : failure;
+            if (!previous) throw terminal;
+
+            // Keep the terminal retry policy. A hidden backend may throw an
+            // arbitrary message, so only include a fixed recovery category.
+            const next: RouteWarning | undefined = failure?.[routeWarning];
+            const changed = failure?.message === "Translation endpoints unavailable (settings changed)";
+            const recovery = next?.details ?? (changed ? "settings changed"
+              : failure?.message === "Translation timed out" ? "timeout" : "failed");
+            const details = previous.details + " → recovery: " + recovery;
+            const warning = { ...previous, details };
+            if (terminal === error || next) {
+              // These errors were created for this waiter by the router.
+              terminal.message = terminal === error ? error.message + " → recovery: " + recovery
+                : terminal.name === "TranslationRouteExhausted" ? TRANSLATION_ROUTE_FAILED + " (" + details + ")"
+                : terminal.message.split(" — #", 1)[0] + " — " + details;
+              throw Object.assign(terminal, { [routeWarning]: warning });
+            }
+            const kind = classifyTranslationError(failure);
+            const message = changed ? failure.message
+              : routeExhausted(failure) ? TRANSLATION_ROUTE_FAILED + " (recovery failed)"
+              : kind === "fatal" ? "Invalid translation response: recovery failed"
+              : kind === "busy" ? TRANSLATION_BUSY_MESSAGE : "Translation recovery " + recovery;
+            throw Object.assign(new Error(message + " — " + details), { [routeWarning]: warning });
           });
+        }
+        throw error;
+      }).catch(error => {
+        const warning: RouteWarning | undefined = error?.[routeWarning];
+        if (!controller.signal.aborted && !isTranslationCanceled(error) && warning && !warning.logged) {
+          warning.logged = true;
+          console.warn(`[translate] failed chars=${warning.chars} ${warning.details}`);
         }
         throw error;
       }).finally(() => {

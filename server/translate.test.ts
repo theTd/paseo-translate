@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createTranslateHandler,
   createTranslateStreamManager,
@@ -429,14 +429,19 @@ describe("translate service", () => {
     await expect(translator.translate("   ", "user-to-agent")).resolves.toBe("   ");
   });
 
-  it("refuses oversized fragments", async () => {
-    const translator = createTranslator({
-      loadConfig: async () => values,
-      fetchFn: translatingFetch([], () => ""),
-    });
-    await expect(translator.translate("x".repeat(100_001), "user-to-agent")).rejects.toThrow(
-      /Refusing to translate/,
-    );
+  it("rejects oversized fragments locally with an actionable, text-free hint", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const translator = createTranslator({ loadConfig: async () => values, fetchFn });
+      const text = "private" + "x".repeat(99_994);
+      const error = await translator.translate(text, "user-to-agent").catch(error => error);
+      expect(error.message).toMatch(/Refusing to translate 100001 characters .*100000.*Split/);
+      expect(classifyTranslationError(error)).toBe("fatal");
+      expect(fetchFn).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls.flat().join("")).not.toContain("private");
+    } finally { warn.mockRestore(); }
   });
 
   it("returns the original text when response translation is disabled", async () => {
@@ -1231,6 +1236,33 @@ function displayFetch(
 }
 
 describe("display translation batching", () => {
+  it("shows each failed item its own route without leaking input, endpoints or credentials", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const fetchFn = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(new Response("private response", { status: 429 }))
+        .mockResolvedValueOnce(new Response("private response", { status: 503 }))
+        .mockResolvedValueOnce(new Response("private response", { status: 401 }));
+      const manager = createTranslateStreamManager({
+        loadConfig: async () => ({ ...values, endpoints: [
+          { protocol: "google-nmt", baseUrl: GOOGLE_NMT_URL, model: "nmt", apiKey: "private-key" },
+          { ...values.endpoints[0], protocol: "responses", name: "private label" },
+          values.endpoints[0],
+        ] }),
+        providerFor: () => "translate-claude", fetchFn,
+      }, { coalesceDelayMs: 10 });
+      const jobs = await Promise.all(["private text", "文".repeat(32_000)].map(text =>
+        manager.start({ text, direction: "agent-to-user", sessionKey: "s" })));
+      const errors = await Promise.all(jobs.map(job => waitForPoll(manager, job.jobId, true).catch(String)));
+      expect(errors[0]).toMatch(/#1 google-nmt: HTTP 429.*#2 responses: HTTP 503.*#3 chat-completions: HTTP 401 authentication failed/);
+      expect(errors[1]).toMatch(/#1 google-nmt: line over request limit.*#2 responses: HTTP 503.*#3 chat-completions: HTTP 401/);
+      expect(fetchFn).toHaveBeenCalledTimes(3);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/chars=32000 .*request limit.*503.*401.*ms/));
+      expect(JSON.stringify([errors, warn.mock.calls])).not.toMatch(/private|文|llm.example|googleapis/);
+    } finally { warn.mockRestore(); }
+  });
+
   it("packs concurrent same-session stream jobs into one endpoint call", async () => {
     const calls: DisplayCall[] = [];
     const manager = createTranslateStreamManager(

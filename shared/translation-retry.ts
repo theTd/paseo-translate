@@ -45,11 +45,13 @@ export type TranslationErrorKind = "busy" | "fatal" | "retryable";
  */
 export function isPermanentTranslationHttpRefusal(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  const status = /\bHTTP (\d{3})\b/.exec(message)?.[1];
+  // Prior hops in a diagnostic suffix must not change the final retry policy.
+  const [terminal] = message.split(" — #", 1);
+  const status = /\bHTTP (\d{3})\b/.exec(terminal)?.[1];
   if (status === undefined) return false;
   const code = Number(status);
   if (code < 400 || code > 499 || code === 408 || code === 429) return false;
-  if (code === 400 || code === 422) return !/stream/i.test(message);
+  if (code === 400 || code === 422) return !/stream/i.test(terminal);
   return true;
 }
 

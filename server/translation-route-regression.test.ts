@@ -3,6 +3,7 @@ import { runDisplayTranslationChain } from "../shared/display-translation-chain"
 import { GOOGLE_NMT_URL, translateSettings } from "../shared/translate";
 import { classifyTranslationError, routeExhausted } from "../shared/translation-retry";
 import { completeStreamFirst, InvalidCompletionError } from "./llm-client";
+import { createTranslationInflightRegistry } from "./translation-inflight";
 import { createTranslationClient } from "./translation-fallback";
 
 const services = ["one", "two", "three", "four"].map(model => ({
@@ -94,4 +95,64 @@ it("retries an exhausted HTTP 402 only on a fresh display attempt", async () => 
   expect(routeExhausted(outcome.error)).toBe(true);
   expect(classifyTranslationError(String(outcome.error))).toBe("retryable");
   expect(classifyTranslationError("Translation endpoint returned HTTP 402")).toBe("fatal");
+});
+
+it("does not classify the final failure from an earlier HTTP status", async () => {
+  const current = translateSettings.schema.parse({ endpoints: services.slice(0, 2) });
+  const currentSettings = vi.fn().mockResolvedValueOnce(current).mockRejectedValueOnce(new Error("EBUSY"));
+  const client = createTranslationClient(current.endpoints, {
+    timeoutMs: 1000, currentSettings, fetchFn: async () => new Response("", { status: 402 }),
+  });
+  const error = await client.complete([]).catch(error => error);
+  expect(error.message).toContain("HTTP 402");
+  expect(classifyTranslationError(error)).toBe("retryable");
+});
+
+it("keeps a single-service authentication refusal fatal and identifies the service", async () => {
+  const client = createTranslationClient(services.slice(0, 1), {
+    timeoutMs: 1000, fetchFn: async () => new Response("private", { status: 401 }),
+  });
+  const error = await client.complete([]).catch(error => error);
+  expect(error.message).toContain("#1 chat-completions: HTTP 401 authentication failed");
+  expect(error.message).not.toContain("private");
+  expect(classifyTranslationError(error)).toBe("fatal");
+});
+
+it("cancels when the final settings check races with an abort", async () => {
+  const controller = new AbortController();
+  const fetchFn = vi.fn<typeof fetch>();
+  const client = createTranslationClient(services, {
+    timeoutMs: 1000, fetchFn, currentSettings: async () => {
+      controller.abort();
+      return undefined;
+    },
+  });
+  await expect(client.complete([], { signal: controller.signal })).rejects.toMatchObject({ name: "LlmRequestCanceledError" });
+  expect(fetchFn).not.toHaveBeenCalled();
+});
+
+it("includes the stream refusal and unary retry before the last denial", async () => {
+  const fetchFn = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response("stream unsupported", { status: 400 }))
+    .mockResolvedValueOnce(new Response("", { status: 503 }))
+    .mockResolvedValueOnce(new Response("", { status: 401 }));
+  const client = createTranslationClient(services.slice(0, 2), { timeoutMs: 1000, fetchFn });
+  await expect(completeStreamFirst(client, [])).rejects.toThrow(/stream refused.*#1 .*503.*#2 .*401/);
+  expect(fetchFn).toHaveBeenCalledTimes(3);
+});
+
+it("records a rejected settings check before any fetch", async () => {
+  const fetchFn = vi.fn<typeof fetch>();
+  const client = createTranslationClient(services, {
+    timeoutMs: 1000, fetchFn, currentSettings: async () => { throw new Error("EBUSY"); },
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const registry = createTranslationInflightRegistry();
+    await expect(registry.start("test", () => client.complete([]))).rejects.toThrow("#1 chat-completions: settings check failed");
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain("settings check failed");
+    expect(warn.mock.calls[0][0]).not.toContain("EBUSY");
+  } finally { warn.mockRestore(); }
 });

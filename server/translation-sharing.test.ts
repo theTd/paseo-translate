@@ -1,3 +1,4 @@
+import { classifyTranslationError, TRANSLATION_BUSY_MESSAGE } from "../shared/translation-retry";
 import { describe, expect, it, vi } from "vitest";
 import {
   translateSettings,
@@ -675,6 +676,34 @@ describe("display and prompt recovery lifetimes", () => {
     } finally { gate.resolve(); manager.dispose(); deps.context.dispose(); }
   });
 
+  it.each([
+    ["private backend error", "retryable"],
+    ["Invalid translation response: private backend error", "fatal"],
+    [TRANSLATION_BUSY_MESSAGE, "busy"],
+  ])("keeps the first service failure and recovery classification for %s", async (reason, kind) => {
+    const gate = deferred();
+    const deps = sharedDeps(async () => { await gate.promise; throw new TypeError("private network error"); },
+      settingsValues({ endpoints: [firstEndpoint], translationContextEnabled: true, claudePromptTranslationOptIn: true }));
+    deps.providerFor = () => "translate-claude";
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const hidden = vi.fn(async () => { throw new Error(reason); });
+    const { manager, jobId, prompt } = await joinDisplay(deps, {
+      kind: "claude", complete: hidden, stream: hidden, close: async () => {},
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      gate.resolve();
+      const error = await prompt.catch(error => error.message);
+      expect(classifyTranslationError(error)).toBe(kind);
+      expect(error).toMatch(/#1 chat-completions: network.*recovery: failed/);
+      await expect(pollUntilDone(manager, jobId)).rejects.toThrow(/#1 chat-completions: network/);
+      expect(hidden).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/network.*recovery: failed/));
+      expect(JSON.stringify([error, warn.mock.calls])).not.toContain("private");
+    } finally { warn.mockRestore(); manager.dispose(); deps.context.dispose(); }
+  });
+
   it.each(["disabled", "success", "failure", "stop", "close"])("recovers an exhausted route only via opt-in hidden Claude (%s)", async mode => {
     const gate = deferred();
     const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () => {
@@ -695,6 +724,7 @@ describe("display and prompt recovery lifetimes", () => {
       kind: "claude", closedSignal: lifetime.signal, complete: hidden, stream: hidden, close: async () => lifetime.abort(),
     };
     const { manager, jobId, prompt, stop } = await joinDisplay(deps, mode === "disabled" ? undefined : backend);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       gate.resolve();
       if (mode === "disabled" || mode === "failure") {
@@ -713,6 +743,7 @@ describe("display and prompt recovery lifetimes", () => {
       }
       expect(hidden).toHaveBeenCalledTimes(mode === "disabled" ? 0 : 1);
       expect(fetchFn).toHaveBeenCalledTimes(2);
-    } finally { manager.dispose(); }
+      expect(warn).toHaveBeenCalledTimes(mode === "disabled" || mode === "failure" ? 1 : 0);
+    } finally { warn.mockRestore(); manager.dispose(); }
   });
 });
