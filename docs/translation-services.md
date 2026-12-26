@@ -35,10 +35,11 @@ sentence. Opening the panel sends nothing. Each test request may incur charges.
 - **Test all** sends the same sentence once to each enabled, valid service in order.
 - **Stop** cancels the active request and keeps completed results.
 
-![Testing three services and moving Local Mode from third to first](translation-test.gif)
+![Pausing Google Cloud, testing the two enabled services, moving Local Mode to first and resuming Google Cloud](translation-test.gif)
 
-*Simulated timings in Paseo. The quickest response is marked **Fastest** in green. Select its
-tab and choose **1** under **Move to** to put it first, then **Save**.*
+*Recorded in Paseo with simulated timings. With Google Cloud paused, **Test all (2)**
+compares OpenAI and Local Mode. Local Mode has the fastest response. Move it to position **1**,
+turn Google Cloud back on and select **Save** to keep the new order.*
 
 Testing never changes priority or saves edits. Times measure one complete
 non-streaming translation from the daemon, excluding queue time. Tests share

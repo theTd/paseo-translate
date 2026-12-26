@@ -574,7 +574,13 @@ export function TranslateSettingsScreen({ theme }: PluginSurfaceProps) {
                     {hasOrder ? `${rank + 1}  ${label}` : label}
                     {hasOrder && errors[rank] && <Text style={{ color: theme.colors.statusDanger }}> ●</Text>}
                   </Text>
-                  {entry.enabled === false && <Text style={{ color: theme.colors.statusWarning }}>⏸︎</Text>}
+                  {entry.enabled === false && (
+                    <View accessible={false} style={{ flexDirection: "row", gap: 2, flexShrink: 0 }}>
+                      {[0, 1].map(bar => (
+                        <View key={bar} style={{ width: 3, height: 10, backgroundColor: theme.colors.statusWarning }} />
+                      ))}
+                    </View>
+                  )}
                 </Pressable>
               );
             })}

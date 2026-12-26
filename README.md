@@ -28,11 +28,13 @@ paseo plugin install .
    Give it a name or leave it blank for an automatic label. Use **Add endpoint**
    for backups. You can configure up to five services.
 3. Open **⚡ Test** to [compare services](docs/translation-services.md#test-a-translation).
-   Select a tab and click a number under **Move to**. In the example,
-   choose **1** to move Google Cloud ahead of OpenAI. Click **Save** at
+   Select a tab and click a number under **Move to**. Choose **1**
+   to move the selected service to the front. Click **Save** at
    the bottom of the page.
 
-![Google Cloud at priority 2 with Translation LLM selected and the Project ID field visible](docs/agent-translation-order.png)
+Turn off **Enable this service** and save to pause a service without losing its key or position. The two bars on its tab indicate that it is paused.
+
+![Google Cloud paused at priority 2, with Translation LLM and its project ID retained](docs/agent-translation-order.png)
 
 Start a session with **Translate (Claude Code)**, **Translate (Codex)** or
 **Translate (ACP)**. All three share this order. If a service runs out of
