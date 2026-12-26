@@ -70,7 +70,8 @@ export function classifyTranslationError(error: unknown): TranslationErrorKind {
   if (message.includes(TRANSLATION_BUSY_MESSAGE)) return "busy";
   if (
     message.includes("Invalid translation response:") ||
-    message.startsWith(TRANSLATION_LIMIT_REFUSAL_PREFIX) ||
+    // Paseo may wrap a handler rejection in "Request failed: … requestType=…".
+    message.includes(TRANSLATION_LIMIT_REFUSAL_PREFIX) ||
     NOT_CONFIGURED_MARKERS.some((marker) => message.includes(marker)) ||
     isPermanentTranslationHttpRefusal(error)
   ) {

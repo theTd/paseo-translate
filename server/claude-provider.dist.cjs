@@ -33315,7 +33315,8 @@ function classifyTranslationError(error51) {
   const message = error51 instanceof Error ? error51.message : String(error51);
   if (routeExhausted(message)) return "retryable";
   if (message.includes(TRANSLATION_BUSY_MESSAGE)) return "busy";
-  if (message.includes("Invalid translation response:") || message.startsWith(TRANSLATION_LIMIT_REFUSAL_PREFIX) || NOT_CONFIGURED_MARKERS.some((marker) => message.includes(marker)) || isPermanentTranslationHttpRefusal(error51)) {
+  if (message.includes("Invalid translation response:") || // Paseo may wrap a handler rejection in "Request failed: … requestType=…".
+  message.includes(TRANSLATION_LIMIT_REFUSAL_PREFIX) || NOT_CONFIGURED_MARKERS.some((marker) => message.includes(marker)) || isPermanentTranslationHttpRefusal(error51)) {
     return "fatal";
   }
   return "retryable";

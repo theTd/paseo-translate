@@ -165,10 +165,10 @@ describe("runDisplayTranslationChain", () => {
     expect(harness.rpcs.unaryCalls).toBe(0);
   });
 
-  it("fails fast on fatal errors without retrying or falling back", async () => {
+  it.each(["", "Request failed: "])("fails fast without retrying a %s length refusal", async prefix => {
     const harness = createHarness({
       start: async () => {
-        throw new Error("Refusing to translate 123456 characters (limit 100000)");
+        throw new Error(prefix + "Refusing to translate 123456 characters (limit 100000)");
       },
     });
     const outcome = await runDisplayTranslationChain(harness.rpcs, harness.callbacks);
