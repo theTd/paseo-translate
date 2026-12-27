@@ -258,9 +258,12 @@ export function createTranslationClient(
         if (single) throw error;
         if (emitted) {
           if (error instanceof InvalidCompletionError) throw error;
-          const failure = new Error(TRANSLATION_ROUTE_FAILED + " (stream interrupted)");
-          if (isTransportFailure(error)) failure.name = "TranslationStreamInterrupted";
-          throw failure;
+          if (isTransportFailure(error)) {
+            // The later services were never tried, so do not mark the route
+            // spent. The display's bounded retry may start over in a new job.
+            throw Object.assign(new Error("Translation stream interrupted"), { name: "TranslationStreamInterrupted" });
+          }
+          throw new Error(TRANSLATION_ROUTE_FAILED + " (stream interrupted)");
         }
         if (index + 1 < endpoints.length && canAdvance(error, index, firstAttempt)) continue;
         const reason = unavailableReason(error, firstAttempt);

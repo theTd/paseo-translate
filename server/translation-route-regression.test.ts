@@ -5,6 +5,8 @@ import { classifyTranslationError, routeExhausted } from "../shared/translation-
 import { completeStreamFirst, InvalidCompletionError } from "./llm-client";
 import { createTranslationInflightRegistry } from "./translation-inflight";
 import { createTranslationClient } from "./translation-fallback";
+import { createTranslateHandler, createTranslateStreamManager } from "./translate";
+import { createMemoryTranslationCacheStore } from "./translation-cache-store";
 
 const services = ["one", "two", "three", "four"].map(model => ({
   baseUrl: `https://${model}.example`, model, protocol: "chat-completions" as const, apiKey: "fixture",
@@ -155,4 +157,117 @@ it("records a rejected settings check before any fetch", async () => {
     expect(warn.mock.calls[0][0]).toContain("settings check failed");
     expect(warn.mock.calls[0][0]).not.toContain("EBUSY");
   } finally { warn.mockRestore(); }
+});
+
+// The real stream manager, router and unary handler behind the renderer's
+// chain. Only fetch is fake: each step answers one endpoint request in order.
+type Step = (seen: Promise<void>) => Response;
+const frame = (content: string) => `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`;
+const status = (code: number): Step => () => new Response("", { status: code });
+const answered: Step = () => new Response(frame("bon") + frame("jour") + "data: [DONE]\n\n", { headers });
+
+/** Shows "par", waits until the renderer has it, then ends the stream. */
+const partialThen = (end: (controller: ReadableStreamDefaultController<Uint8Array>) => void): Step => seen =>
+  new Response(new ReadableStream<Uint8Array>({
+    async start(controller) {
+      controller.enqueue(new TextEncoder().encode(frame("par")));
+      await seen;
+      end(controller);
+    },
+  }) as unknown as ConstructorParameters<typeof Response>[0], { headers });
+const reset = partialThen(controller => controller.error(new TypeError("terminated")));
+const cleanEof = partialThen(controller => controller.close());
+const sends = (text: string) => partialThen(controller => {
+  controller.enqueue(new TextEncoder().encode(text));
+  controller.close();
+});
+
+async function renderThroughRoute(steps: Step[], cancelOnPartial = false) {
+  const config = translateSettings.schema.parse({
+    endpoints: services.slice(0, 2), userLanguage: "fr", agentLanguage: "en",
+  });
+  let shown!: () => void;
+  let cancelled = false;
+  const requests: string[] = [];
+  const fetchFn: typeof fetch = async (url, init) => {
+    const step = steps[requests.length];
+    requests.push(new URL(String(url)).hostname.split(".")[0] + (JSON.parse(String(init?.body)).stream ? "" : ":unary"));
+    if (!step) throw new Error("unexpected request");
+    return step(new Promise<void>(resolve => { shown = resolve; }));
+  };
+  // Backups are only offered to sessions of a translating provider.
+  const deps = { loadConfig: async () => config, fetchFn, providerFor: () => "translate-claude",
+    cache: createMemoryTranslationCacheStore(), inflight: createTranslationInflightRegistry() };
+  const manager = createTranslateStreamManager(deps, { coalesceDelayMs: 0 });
+  const unary = createTranslateHandler(deps);
+  const input = { text: "Good morning", direction: "agent-to-user" as const, sessionKey: "agent" };
+  const partials: string[] = [];
+  const render = () => {
+    let jobId = "";
+    return runDisplayTranslationChain({
+      startStream: async () => ({ jobId } = await manager.start(input)).jobId,
+      pollStream: id => manager.poll({ jobId: id }),
+      translateUnary: async () => (await unary(input)).text,
+    }, {
+      onPartial(text) {
+        if (partials.at(-1) !== text) partials.push(text);
+        if (text !== "par") return;
+        if (cancelOnPartial) {
+          cancelled = true;
+          manager.cancel({ jobId });
+        }
+        shown();
+      },
+      sleep: async () => { await new Promise(resolve => setTimeout(resolve, 1)); return true; },
+      now: () => 0, isCancelled: () => cancelled, random: () => 0,
+    });
+  };
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    return { outcome: await render(), requests, partials, render };
+  } finally { warn.mockRestore(); }
+}
+
+it.each([["connection reset", reset], ["truncated stream", cleanEof]])(
+  "restarts the whole display job after a %s and keeps only the complete translation", async (_, broken) => {
+    const { outcome, requests, partials, render } = await renderThroughRoute([broken, status(503), answered]);
+    expect(outcome).toEqual({ status: "translated", text: "bonjour" });
+    // No switch inside the broken stream: the new job starts over at the first service.
+    expect(requests).toEqual(["one", "one", "two"]);
+    expect(partials.filter(text => text.includes("par"))).toEqual(["par"]);
+    expect(partials.at(-1)).toBe("bonjour");
+    // Only the complete text was cached, so another view costs no request.
+    expect(await render()).toEqual({ status: "translated", text: "bonjour" });
+    expect(requests).toHaveLength(3);
+  });
+
+it("stops at the first exhausted route after an interruption", async () => {
+  const { outcome, requests } = await renderThroughRoute([reset, status(503), status(503)]);
+  expect(outcome.status).toBe("failed");
+  expect(routeExhausted("error" in outcome && outcome.error)).toBe(true);
+  expect(requests).toEqual(["one", "one", "two"]);
+});
+
+it("keeps repeated interruptions inside the existing attempt limits", async () => {
+  const { outcome, requests } = await renderThroughRoute([reset, reset, reset,
+    () => Response.json({ choices: [{ message: { content: "bonjour" } }] })]);
+  expect(outcome).toEqual({ status: "translated", text: "bonjour" });
+  expect(requests).toEqual(["one", "one", "one", "one:unary"]);
+});
+
+it.each([
+  ["billing refusal", 'data: {"error":{"code":"insufficient_quota"}}\n\n'],
+  ["service failure", 'data: {"error":{"code":"server_error"}}\n\n'],
+  ["malformed frame", "data: corrupted\n\n"],
+])("does not restart after visible text ends in a %s", async (_, text) => {
+  const { outcome, requests } = await renderThroughRoute([sends(text)]);
+  expect(outcome.status).toBe("failed");
+  expect(requests).toEqual(["one"]);
+});
+
+it("does not restart a visible stream the user canceled", async () => {
+  const { outcome, requests } = await renderThroughRoute([reset], true);
+  expect(outcome).toEqual({ status: "cancelled" });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  expect(requests).toEqual(["one"]);
 });
