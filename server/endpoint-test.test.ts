@@ -165,3 +165,106 @@ it("shares the translation gate and cancels queued probes without sending them",
   expect(await probes.start(input)).toHaveProperty("ms");
   expect(send).toHaveBeenCalledOnce();
 });
+
+// Leave setImmediate real: the bounded body reader yields through it.
+const fakeClock = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+
+// Occupies the only slot, then observes a start without awaiting it, so a
+// result that never settles fails an assertion instead of hanging the test.
+function busyGate() {
+  const gate = createUpstreamGate({ maxConcurrent: 1, maxQueued: 1 });
+  let release!: () => void;
+  const active = gate.run(() => new Promise<void>(resolve => { release = resolve; }));
+  return { gate, release: async () => { release(); await active; } };
+}
+
+function observe(result: ReturnType<typeof testEndpoint>) {
+  const settled = vi.fn();
+  void result.then(settled);
+  return settled;
+}
+
+const okReply: typeof fetch = async () => Response.json({ choices: [{ message: { content: "OK" } }] });
+const lanInput = { ...input, endpoint: { ...endpoint, baseUrl: "http://192.168.1.20:8080/v1" } };
+
+it.each([[5_000, 5_000], [60_000, 20_000]])("bounds queue time for a %i ms service at %i ms and never sends late", async (timeoutMs, limit) => {
+  fakeClock();
+  const { gate, release } = busyGate();
+  try {
+    const send = vi.fn<typeof fetch>(okReply);
+    const probes = createEndpointTests(async () => [], send, gate);
+    const settled = observe(probes.start({ ...input, timeoutMs }));
+    await vi.advanceTimersByTimeAsync(limit - 1);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledExactlyOnceWith({ error: "timeout" });
+    expect(gate.stats()).toMatchObject({ active: 1, queued: 0 });
+    expect(probes.stop(input.id)).toBe(false);
+    await release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send).not.toHaveBeenCalled();
+    expect(await probes.start(input)).toHaveProperty("ms");
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    await release();
+    vi.useRealTimers();
+  }
+});
+
+it("spends one budget on queueing plus the request", async () => {
+  fakeClock();
+  const { gate, release } = busyGate();
+  try {
+    const send = vi.fn<typeof fetch>(stalled);
+    const settled = observe(createEndpointTests(async () => [], send, gate).start({ ...input, timeoutMs: 5_000 }));
+    await vi.advanceTimersByTimeAsync(3_000);
+    await release();
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(send).toHaveBeenCalledOnce();
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledExactlyOnceWith({ error: "timeout" });
+    expect(gate.stats()).toMatchObject({ active: 0, queued: 0 });
+  } finally {
+    await release();
+    vi.useRealTimers();
+  }
+});
+
+it("leaves queue time out of the reported latency", async () => {
+  fakeClock();
+  const { gate, release } = busyGate();
+  try {
+    const send: typeof fetch = async (...args) => {
+      await new Promise(resolve => setTimeout(resolve, 30));
+      return okReply(...args);
+    };
+    const result = createEndpointTests(async () => [], send, gate).start({ ...input, timeoutMs: 5_000 });
+    await vi.advanceTimersByTimeAsync(3_000);
+    await release();
+    await vi.advanceTimersByTimeAsync(30);
+    expect(await result).toEqual({ ms: 30 });
+  } finally {
+    await release();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["timeout", "stopped"] as const)("frees the slot when a stalled settings read ends as %s", async error => {
+  fakeClock();
+  try {
+    const gate = createUpstreamGate({ maxConcurrent: 1 });
+    const send = vi.fn<typeof fetch>(okReply);
+    let loaded!: (urls: string[]) => void;
+    const probes = createEndpointTests(() => new Promise(resolve => { loaded = resolve; }), send, gate);
+    const settled = observe(probes.start({ ...lanInput, timeoutMs: 5_000 }));
+    if (error === "stopped") expect(probes.stop(input.id)).toBe(true);
+    await vi.advanceTimersByTimeAsync(error === "stopped" ? 0 : 5_000);
+    expect(settled).toHaveBeenCalledExactlyOnceWith({ error });
+    expect(gate.stats()).toMatchObject({ active: 0, queued: 0 });
+    expect(probes.stop(input.id)).toBe(false);
+    loaded([lanInput.endpoint.baseUrl]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});

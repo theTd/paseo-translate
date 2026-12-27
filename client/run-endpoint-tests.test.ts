@@ -41,3 +41,35 @@ it("skips incomplete services and proceeds after an RPC failure without exposing
   expect(send.mock.calls.map(([request]) => request.endpoint.model)).toEqual(["a", "c"]);
   expect(report.mock.calls.map(([row]) => row.result)).toEqual([{ error: "network" }, "skipped", { ms: 42 }]);
 });
+
+it.each<[string, () => Promise<boolean>]>([
+  ["succeeds", async () => true],
+  ["rejects", async () => { throw new Error("offline"); }],
+  ["throws", () => { throw new Error("disconnected"); }],
+  ["never settles", () => new Promise<boolean>(() => {})],
+])("cancels a probe whose RPC was lost and continues when that cancel %s", async (_, stop) => {
+  const cancel = vi.fn<(input: { id: string }) => Promise<boolean>>(stop);
+  const report = vi.fn();
+  const send = vi.fn(async ({ endpoint }: TestInput) => {
+    if (endpoint.model === "a") throw new Error("Plugin RPC timed out");
+    return { ms: 42 };
+  });
+  await runEndpointTests(jobs, new AbortController().signal, send, cancel, vi.fn(), report);
+  expect(cancel).toHaveBeenCalledExactlyOnceWith({ id: send.mock.calls[0][0].id });
+  expect(report.mock.calls.map(([row]) => row.result)).toEqual([{ error: "network" }, { ms: 42 }, { ms: 42 }]);
+});
+
+it("does not cancel twice when Stop is followed by an RPC failure", async () => {
+  const controller = new AbortController();
+  const cancel = vi.fn(async () => true);
+  const report = vi.fn();
+  let fail!: (error: Error) => void;
+  const send = vi.fn((_: TestInput) => new Promise<never>((_resolve, reject) => { fail = reject; }));
+  const finished = runEndpointTests(jobs, controller.signal, send, cancel, vi.fn(), report);
+  controller.abort();
+  fail(new Error("Plugin RPC timed out"));
+  await finished;
+  expect(cancel).toHaveBeenCalledExactlyOnceWith({ id: send.mock.calls[0][0].id });
+  expect(send).toHaveBeenCalledOnce();
+  expect(report).not.toHaveBeenCalled();
+});

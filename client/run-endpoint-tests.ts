@@ -18,10 +18,16 @@ export async function runEndpointTests(
     if (input) {
       pending(label);
       const id = runId + "-" + rank;
-      const stop = () => { void cancel({ id }).catch(() => {}); };
+      // Best effort: a failed or stalled cancel must not hold up the next service.
+      const stop = () => { void (async () => cancel({ id }))().catch(() => {}); };
       signal.addEventListener("abort", stop);
       try { result = await send({ ...input, id }); }
-      catch { result = { error: "network" }; }
+      catch {
+        result = { error: "network" };
+        // A lost reply may leave the probe queued on the daemon, where it could
+        // still be sent and billed. After Stop the listener already canceled it.
+        if (!signal.aborted) stop();
+      }
       finally { signal.removeEventListener("abort", stop); }
     }
     if (signal.aborted) return;

@@ -2,7 +2,20 @@ import { createUpstreamGate } from "./translation-upstream";
 import type { TestInput, TestResult } from "../shared/endpoint-test";
 import { isSecureEndpointUrl, translationRequestMessage, translationSystemPrompt, wrapTranslationInput } from "../shared/translate";
 import { translateGoogle } from "./google-nmt";
-import { createLlmClient, EndpointUnavailable } from "./llm-client";
+import { createLlmClient, EndpointUnavailable, LlmRequestCanceledError } from "./llm-client";
+
+/** Below the host's 30s RPC limit, so the caller always hears the outcome. */
+const timeLimit = (input: TestInput) => Math.min(input.timeoutMs, 20_000);
+
+/** Stops waiting on abort, for work that takes no signal of its own. */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(new LlmRequestCanceledError());
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
 
 // Only cancellation handles live here. Credentials and samples are never retained.
 export function createEndpointTests(savedUrls: () => Promise<readonly string[]>, send = fetch, upstream = createUpstreamGate()) {
@@ -19,17 +32,23 @@ export function createEndpointTests(savedUrls: () => Promise<readonly string[]>,
     async start(input: TestInput): Promise<TestResult> {
       if (running.has(input.id)) return { error: "request" };
       const controller = new AbortController();
+      const { signal } = controller;
       running.set(input.id, controller);
+      // One budget for the queue, the settings read and the request together.
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = !signal.aborted; controller.abort(); }, timeLimit(input));
       try {
-        return await upstream.run<TestResult>(async () => {
+        const result = await upstream.run<TestResult>(async () => {
           if (!isSecureEndpointUrl(input.endpoint.baseUrl) &&
-              !(await savedUrls()).includes(input.endpoint.baseUrl)) return { error: "request" };
-          if (controller.signal.aborted) return { error: "stopped" };
+              !(await untilAborted(savedUrls(), signal)).includes(input.endpoint.baseUrl)) return { error: "request" };
+          if (signal.aborted) return { error: "stopped" };
           return testEndpoint(input, send, controller);
-        }, { signal: controller.signal });
+        }, { signal });
+        return timedOut && "error" in result && result.error === "stopped" ? { error: "timeout" } : result;
       } catch {
-        return { error: controller.signal.aborted ? "stopped" : "service" };
+        return { error: timedOut ? "timeout" : signal.aborted ? "stopped" : "service" };
       } finally {
+        clearTimeout(timer);
         running.delete(input.id);
       }
     },
@@ -40,7 +59,7 @@ export function createEndpointTests(savedUrls: () => Promise<readonly string[]>,
 // translation cache, hidden providers and fallback chain.
 export async function testEndpoint(input: TestInput, fetchFn: typeof fetch = fetch, controller = new AbortController()): Promise<TestResult> {
   const { endpoint, pair, sample } = input;
-  const timeoutMs = Math.min(input.timeoutMs, 20_000);
+  const timeoutMs = timeLimit(input);
   let status: number | undefined;
   const { signal } = controller;
   let timedOut = false;
