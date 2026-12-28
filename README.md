@@ -32,6 +32,20 @@ user-language rendering of replies exists only in the app's plugin view.
 | Reasoning (agent thinking → you) | A separate client timeline transformer + renderer (`translated-reasoning`) with the same streaming job machinery, rendering muted so thoughts never look like replies | Opt-in via the **Translate thinking** setting (default off — thinking blocks are often long, so translating them doubles endpoint spend on auxiliary text) and additionally requires **Translate replies** (the server display path shares that gate). Same display-only failure policy as replies, plus a Show original / Show translation toggle |
 | Session titles (agent → you) | History-list titles render in your language: the direct providers translate Claude transcript titles and Codex thread names/previews, and the ACP proxy translates `session/list` result titles inbound. Exact prompt-time originals always restore from cache first (no endpoint call, even with display translation off or matching languages); anything else goes through display translation, sequentially, with over-long titles and ACP entries past 100 per frame left verbatim | Display only; per-title fail soft (a failed title keeps its original text, the listing never fails for this) |
 
+**Translate (Claude Code)** uses HTTP by default. With **Translate prompts**
+and **Session translation context** enabled, turn on **Use Claude to translate Claude Code prompts**
+(`claudePromptTranslationOptIn`) to try an isolated query for uncached prompts
+and answers to questions. A query can use your Claude quota. If Paseo
+already started translating the same prompt for display, the plugin shares
+that request instead of starting a second one. The hidden query uses the same Claude executable,
+disables tools, MCP and skills, and requests that hooks be disabled. Detected
+managed hooks, credential helpers, cached remote policy or a forced policy
+refresh cause HTTP fallback. **Keep this option off on managed accounts.**
+The SDK cannot verify new server policies before the CLI loads them.
+Stopping the prompt cancels
+its Claude query. A shared HTTP fallback can finish for an open display.
+Claude gets at most half the configured timeout within the overall budget. System prompts and reply display still use HTTP.
+
 Slash-command frames keep their command word verbatim; only the free-text
 remainder is translated. Non-text content blocks (images) pass through
 untouched.
@@ -167,10 +181,13 @@ cannot reject them.
 Requires Paseo >= 0.17.0 with plugins enabled (`pluginsEnabled: true` in the
 daemon config, then `paseo reload`). Plugins are trusted, unsandboxed code; the
 provider spawns the inner agent command you configure. The API key is stored in
-host-scoped plugin settings on the daemon machine.
+host-scoped plugin settings on the daemon machine. Run these commands
+from the plugin repository on that machine.
 
 ```bash
-paseo plugin install E:\misc\paseo-translate-plugin
+npm ci
+npm run build
+paseo plugin install .
 ```
 
 Then open the plugin's **Translate** settings screen in the app and configure:

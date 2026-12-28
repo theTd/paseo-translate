@@ -18,6 +18,7 @@ import {
   type CatalogProbeTiming,
   type ModelInfoLike,
 } from "./claude-provider";
+import { resolveHiddenOptions } from "./claude-translation-backend";
 import { ClaudeForkCoordinator } from "./claude-fork-coordinator";
 import { EMIT_BATCH_SIZE } from "./provider-emit-pacing";
 import { ClaudeCacheCompactionCoordinator } from "./claude-cache-compaction";
@@ -101,6 +102,9 @@ function createFakeFactory() {
       argumentHint?: string;
     }> | null,
     commandProbeOptions: [] as Options[],
+    hiddenOptions: [] as Options[],
+    failHidden: false,
+    blockHidden: false,
     commandProbeHangs: false,
     commandProbeDelayMs: 0,
     supportedModelsFailures: 0,
@@ -115,6 +119,22 @@ function createFakeFactory() {
   };
   let script: PromptScript = async function* () {};
   const factory = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => {
+    if (params.options.persistSession === false && typeof params.options.systemPrompt === "string"
+        && params.options.permissionMode === "dontAsk") {
+      state.hiddenOptions.push(params.options);
+      return {
+        async interrupt() {},
+        async *[Symbol.asyncIterator]() {
+          if (state.failHidden) throw new Error("Hidden query unavailable");
+          if (state.blockHidden) {
+            await new Promise<void>((resolve) => params.options.abortController?.signal.addEventListener("abort", () => resolve()));
+            throw new Error("Hidden query aborted");
+          }
+          yield assistantText("translation-message", "Hallo");
+          yield resultSuccess("translation", "Hallo");
+        },
+      };
+    }
     if (params.options.strictMcpConfig && params.options.permissionMode === "dontAsk") {
       state.commandProbeOptions.push(params.options);
       return {
@@ -306,9 +326,10 @@ async function createHarness(
 ) {
   const fake = createFakeFactory();
   const { claudeVersion, ...settings } = overrides ?? {};
+  const loadConfig = vi.fn(async () => ({ ...values, ...settings }));
   const provider = createTranslateClaudeProvider({
     resolveVersion: async () => claudeVersion,
-    loadConfig: async () => ({ ...values, ...settings }),
+    loadConfig,
     fetchFn,
     queryFactory: fake.factory,
     forkCoordinator,
@@ -326,7 +347,7 @@ async function createHarness(
   const events: ProviderEvent[] = [];
   registration.onEvent((event) => events.push(event));
   const send = (input: ProviderInput) => registration.send(input);
-  return { fake, registration, events, send };
+  return { fake, registration, events, send, loadConfig };
 }
 
 async function waitFor(
@@ -430,6 +451,191 @@ describe("translate claude provider", () => {
     });
     const promptResult = events.find((event) => event.type === "session.prompt_result");
     expect(promptResult).toMatchObject({ clientMessageId: "m-1", result: { type: "turn" } });
+  });
+
+  it("uses the same executable for hidden translation and the main query across starts and restarts", async () => {
+    const context = createTranslationContextManager({ loadConfig: async () => values, sweepIntervalMs: 0 });
+    const { fake, events, send, registration, loadConfig } = await createHarness(undefined, undefined, undefined, context);
+    let path = "/at-open/claude";
+    loadConfig.mockImplementation(async () => ({
+      ...values, claudePromptTranslationOptIn: true,
+      // Change the saved path again during the first translation, before main starts.
+      claudeExecutablePath: fake.state.hiddenOptions.length ? "/next/claude" : path,
+    }));
+    fake.use(async function* () { yield resultSuccess("main", "ok"); });
+    async function turn(text: string) {
+      const start = events.length;
+      await send(promptInput(text, text));
+      await waitFor(events, event => events.indexOf(event) >= start && event.type === "session.turn" && event.state === "completed");
+    }
+    try {
+      await send(openInput);
+      path = "/first/claude";
+      await turn("Start work");
+      await turn("Continue work");
+      await send({ type: "session.configure", sessionId: "s", requestId: "change-effort",
+        changes: { model: "claude-opus-5", thinkingOption: "high" } });
+      await turn("Finish work");
+      expect(fake.state.allOptions.map(o => o.pathToClaudeCodeExecutable)).toEqual(["/first/claude", "/next/claude"]);
+      expect(fake.state.hiddenOptions.map(o => o.pathToClaudeCodeExecutable))
+        .toEqual(["/first/claude", "/first/claude", "/next/claude"]);
+    } finally { await registration.close(); }
+  });
+
+  it("uses the owning Claude session across bridged agent ids and reopens", async () => {
+    const context = createTranslationContextManager({ loadConfig: async () => values, sweepIntervalMs: 0 });
+    const http = vi.fn(translatingFetch());
+    const { fake, events, send, registration } = await createHarness({ claudePromptTranslationOptIn: true }, undefined, undefined, context, undefined, http);
+    fake.use(async function* () { yield resultSuccess("main", "ok"); });
+    try {
+      for (const sessionId of ["first", "second"]) {
+        const cwd = pathP.join(osP.tmpdir(), sessionId);
+        await send({ ...openInput, sessionId, config: {
+          ...openInput.config, cwd, env: { [TRANSLATE_AGENT_ID_ENV]: "stable-agent", OTHER_API_KEY: "private" },
+          providerOptions: { allowedTools: ["Bash"], extraArgs: { "plugin-dir": "untrusted" },
+            settings: { env: { ANTHROPIC_BASE_URL: "https://gateway.example", ANTHROPIC_API_KEY: "test" },
+              hooks: { PreToolUse: [] } } },
+        } });
+        await send({ ...promptInput(`Hello ${sessionId}`), sessionId });
+        await waitFor(events, (event) => event.type === "session.turn" && event.sessionId === sessionId && event.state === "completed");
+        const hidden = fake.state.hiddenOptions.at(-1);
+        expect(hidden).toMatchObject({ cwd: osP.tmpdir(), tools: [], skills: [], mcpServers: {}, settingSources: [], strictMcpConfig: true, persistSession: false,
+          settings: { disableAllHooks: true }, permissionMode: "dontAsk" });
+        expect(hidden?.settings).toEqual({
+          env: { ANTHROPIC_BASE_URL: "https://gateway.example", ANTHROPIC_API_KEY: "test" },
+          disableAllHooks: true,
+        });
+        expect(hidden?.systemPrompt).toBeTruthy();
+        expect(hidden?.env?.OTHER_API_KEY).toBeUndefined();
+        expect(await hidden?.canUseTool?.("Bash", {}, {} as never)).toMatchObject({ behavior: "deny" });
+        expect(hidden?.allowedTools).toBeUndefined();
+        expect(hidden?.extraArgs).toBeUndefined();
+        expect(hidden?.env?.[TRANSLATE_AGENT_ID_ENV]).toBeUndefined();
+        expect(fake.state.received.at(-1)?.message.content).toEqual([{ type: "text", text: "Hallo" }]);
+        await send({ type: "session.close", requestId: "close-" + sessionId, sessionId });
+      }
+      expect(fake.state.hiddenOptions).toHaveLength(2);
+      expect(http).not.toHaveBeenCalled();
+      expect(context.snapshot("stable-agent", "user-to-agent", { hardCapChars: 100_000 }).turns).toHaveLength(2);
+    } finally { await registration.close(); }
+  });
+
+  it.each(["message", "command"])("respects Stop during %s while translation settings load", async type => {
+    const context = createTranslationContextManager({ loadConfig: async () => values, sweepIntervalMs: 0 });
+    const http = vi.fn(translatingFetch());
+    const { fake, send, registration, loadConfig } = await createHarness({ claudePromptTranslationOptIn: true },
+      undefined, undefined, context, undefined, http);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    try {
+      await send(openInput);
+      const waiting = vi.fn(async () => { await gate; return { ...values, claudePromptTranslationOptIn: true }; });
+      loadConfig.mockImplementationOnce(waiting);
+      const input = promptInput("Stop me");
+      if (type === "command") input.prompt.input = { type: "command", name: "help", arguments: "Stop me" };
+      const pending = send(input);
+      await vi.waitFor(() => expect(waiting).toHaveBeenCalled());
+      await send({ type: "session.interrupt", requestId: "stop", sessionId: "s" });
+      release();
+      await pending;
+      expect(http).not.toHaveBeenCalled();
+      expect(fake.state.hiddenOptions).toHaveLength(0);
+      expect(fake.state.received).toHaveLength(0);
+    } finally { release(); await registration.close(); }
+  });
+
+  it("rejects hidden account overrides in inline environment, CLI flags and custom settings", async () => {
+    const dir = await fsp.mkdtemp(pathP.join(osP.tmpdir(), "translate-isolation-"));
+    try {
+      await expect(resolveHiddenOptions(dir, {}, { env: { HOME: dir } }, {}, null, null)).rejects.toThrow("isolate");
+      for (const flag of ["settings", "setting-sources", "managed-settings"]) {
+        await expect(resolveHiddenOptions(dir, {}, {}, { [flag]: "custom" }, null, null)).rejects.toThrow("isolate");
+      }
+      await fsp.writeFile(pathP.join(dir, "settings.json"), "{}");
+      await expect(resolveHiddenOptions(dir, { CLAUDE_CONFIG_DIR: dir }, {}, {}, null, null)).rejects.toThrow("isolate");
+    } finally { await fsp.rm(dir, { recursive: true, force: true }); }
+  });
+
+  it("stops a hidden translation without sending the canceled prompt to HTTP or the main query", async () => {
+    const context = createTranslationContextManager({ loadConfig: async () => values, sweepIntervalMs: 0 });
+    const http = vi.fn(translatingFetch());
+    const { fake, events, send, registration } = await createHarness({ claudePromptTranslationOptIn: true }, undefined, undefined, context, undefined, http);
+    fake.state.blockHidden = true;
+    fake.use(async function* () { yield resultSuccess("main", "ok"); });
+    try {
+      await send(openInput);
+      const pending = send(promptInput("Cancel me"));
+      await vi.waitFor(() => expect(fake.state.hiddenOptions).toHaveLength(1));
+      await send({ type: "session.interrupt", requestId: "stop", sessionId: "s" });
+      await pending;
+      expect(fake.state.hiddenOptions[0].abortController?.signal.aborted).toBe(true);
+      fake.state.blockHidden = false;
+      await send(promptInput("Next prompt", "m-2"));
+      await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
+      expect(fake.state.hiddenOptions).toHaveLength(2);
+      expect(http).not.toHaveBeenCalled();
+      expect(fake.state.received).toHaveLength(1);
+    } finally { await registration.close(); }
+  });
+
+  it("does not submit a hidden translation or retry via HTTP after the session closes", async () => {
+    const context = createTranslationContextManager({ loadConfig: async () => values, sweepIntervalMs: 0 });
+    const http = vi.fn(translatingFetch());
+    const { fake, send, registration } = await createHarness({ claudePromptTranslationOptIn: true },
+      undefined, undefined, context, undefined, http);
+    fake.state.blockHidden = true;
+    try {
+      await send(openInput);
+      const pending = send(promptInput("Close me"));
+      await vi.waitFor(() => expect(fake.state.hiddenOptions).toHaveLength(1));
+      await send({ type: "session.close", requestId: "close", sessionId: "s" });
+      await pending;
+      expect(fake.state.hiddenOptions[0].abortController?.signal.aborted).toBe(true);
+      expect(http).not.toHaveBeenCalled();
+      expect(fake.state.received).toHaveLength(0);
+    } finally { await registration.close(); }
+  });
+
+  it.each(["project", "local", "helper", "unresolved"] as const)(
+    "uses only the HTTP translator if account isolation is uncertain (%s)", async (source) => {
+      const context = createTranslationContextManager({ loadConfig: async () => values, sweepIntervalMs: 0 });
+      const http = vi.fn(translatingFetch());
+      const { fake, events, send, registration } = await createHarness({ claudePromptTranslationOptIn: true },
+        undefined, undefined, context, undefined, http);
+      fake.use(async function* () { yield resultSuccess("main", "ok"); });
+      try {
+        await send(openInput);
+        if (source === "unresolved") vi.mocked(resolveSettings).mockRejectedValueOnce(new Error("settings unavailable"));
+        else if (source === "helper") vi.mocked(resolveSettings).mockResolvedValueOnce({
+          effective: { apiKeyHelper: "do-not-run" }, provenance: {}, sources: [],
+        });
+        else vi.mocked(resolveSettings).mockResolvedValueOnce({
+          effective: {}, provenance: {}, sources: [{ source, settings: { env: { ANTHROPIC_BASE_URL: "https://project.example" } } }],
+        });
+        await send(promptInput("Hello"));
+        await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
+        expect(fake.state.hiddenOptions).toHaveLength(0);
+        expect(http).toHaveBeenCalledTimes(1);
+        expect(fake.state.received[0].message.content).toEqual([{ type: "text", text: "DE(Hello)" }]);
+      } finally { await registration.close(); }
+    },
+  );
+
+  it.each([undefined, false, true])("uses HTTP once when hidden translation is disabled or fails (enabled=%s)", async (enabled) => {
+    const context = createTranslationContextManager({ loadConfig: async () => values, sweepIntervalMs: 0 });
+    const http = vi.fn(translatingFetch());
+    const { fake, events, send, registration } = await createHarness({ claudePromptTranslationOptIn: enabled },
+      undefined, undefined, context, undefined, http);
+    fake.state.failHidden = true;
+    fake.use(async function* () { yield resultSuccess("main", "ok"); });
+    try {
+      await send({ ...openInput, config: { ...openInput.config, env: { [TRANSLATE_AGENT_ID_ENV]: "agent" } } });
+      await send(promptInput("Hello"));
+      await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
+      expect(fake.state.hiddenOptions).toHaveLength(enabled ? 1 : 0);
+      expect(http).toHaveBeenCalledTimes(1);
+      expect(fake.state.received[0].message.content).toEqual([{ type: "text", text: "DE(Hello)" }]);
+    } finally { await registration.close(); }
   });
 
   it("scopes the translation transcript to the bridged agent id from the session env", async () => {

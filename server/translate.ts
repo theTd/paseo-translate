@@ -3,6 +3,7 @@ import type { RpcInput } from "@getpaseo/plugin";
 import {
   completeStreamFirst,
   isTranslationCanceled,
+  LlmRequestCanceledError,
   createLlmClient,
   type ChatMessage,
   type LlmClient,
@@ -25,7 +26,7 @@ import type { TranslationContextManager } from "./translation-context";
 import { createStepTracer } from "./memory-probe";
 import type { PromptCacheKeyManager } from "./prompt-cache-key";
 import type { TranslationSessionManager } from "./translation-session";
-import type { TranslationBackend, TranslationBackendFactory } from "./translation-backend";
+import { completeWithHiddenBackend, type TranslationBackend, type TranslationBackendFactory } from "./translation-backend";
 import {
   TRANSLATION_TEXT_LIMIT,
   displayTranslationDirectionEnabled,
@@ -111,6 +112,8 @@ export interface TranslatorDeps {
 
 /** Per-call options for translate/translateStream. */
 export interface TranslateCallOptions {
+  /** Session-owned backend for contextual, non-streaming calls only. */
+  promptBackend?: TranslationBackend;
   /**
    * Agent session the text belongs to. With translationContextEnabled, the
    * request is conditioned on that session's transcript and the result is
@@ -607,7 +610,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
               signal: sessionSignal,
               onDelta,
             };
-            if (backend === undefined) return completeStreamFirst(request.client, [...request.messages], onDelta, { signal: sessionSignal });
+            if (backend === undefined || backend.kind === "http") return completeStreamFirst(request.client, [...request.messages], onDelta, { signal: sessionSignal });
             try {
               return await backend.stream(request);
             } catch (error) {
@@ -637,22 +640,34 @@ export function createTranslator(deps: TranslatorDeps): Translator {
     prepared: PreparedMiss,
     source: string,
     direction: TranslateDirection,
-    priority = false,
-  ): (context: InflightProducerContext) => Promise<string> {
+    route: { priority?: boolean; promptBackend?: TranslationBackend; recoveryDeadline?: number; ownerSignal?: AbortSignal },
+  ): (context: Pick<InflightProducerContext, "signal">) => Promise<string> {
+    const { priority, promptBackend, recoveryDeadline } = route;
     return async ({ signal }) => {
+      // The SDK's global declarations omit Node's static AbortSignal helpers.
+      const nodeSignal = AbortSignal as typeof AbortSignal & {
+        any(signals: AbortSignal[]): AbortSignal;
+      };
+      const signals = [signal];
+      if (promptBackend && route.ownerSignal) signals.push(route.ownerSignal);
+      if (promptBackend?.closedSignal) signals.push(promptBackend.closedSignal);
       const done = step.start("endpoint.complete", `chars=${prepared.requestContent.length}`);
       const translated = await runInTranslationSession(
         prepared,
         "prompt",
         (sessionSignal) => upstream.run(
           async () => {
-            const backend = await backendFor(prepared.recordContext?.scopeKey);
             const request = {
               client: prepared.client,
               messages: requestMessagesAtExecution(prepared),
               signal: sessionSignal,
             };
-            if (backend === undefined) return request.client.complete([...request.messages], { signal: request.signal });
+            if (prepared.recordContext && promptBackend) {
+              return completeWithHiddenBackend(promptBackend, request, prepared.timeoutMs,
+                recoveryDeadline ?? Date.now() + prepared.timeoutMs, recoveryDeadline !== undefined, signal);
+            }
+            const backend = await backendFor(prepared.recordContext?.scopeKey);
+            if (backend === undefined || backend.kind === "http") return request.client.complete([...request.messages], { signal: request.signal });
             try {
               return await backend.complete(request);
             } catch {
@@ -661,8 +676,16 @@ export function createTranslator(deps: TranslatorDeps): Translator {
           },
           { signal: sessionSignal, priority },
         ),
-        signal,
-      ).finally(done);
+        // A display waiter can keep shared HTTP alive, but cannot own Claude quota.
+        signals.length > 1 ? nodeSignal.any(signals) : signal,
+      ).catch(error => {
+        // Distinguish a departed owner from SDK cancellation across plugin bundles.
+        if (promptBackend && (route.ownerSignal?.aborted || promptBackend.closedSignal?.aborted) &&
+            isTranslationCanceled(error)) {
+          throw Object.assign(new LlmRequestCanceledError(), { hiddenOwnerCanceled: true });
+        }
+        throw error;
+      }).finally(done);
       commitTranslation(prepared, source, translated, direction);
       return translated;
     };
@@ -874,16 +897,34 @@ export function createTranslator(deps: TranslatorDeps): Translator {
       // in-flight request makes both see one result: the bubble shows
       // exactly what the agent received, billed once.
       // (The producer's commit records the reverse entry for every waiter.)
+      const promptBackend = direction === "user-to-agent" && prepared.recordContext ? options?.promptBackend : undefined;
       if (inflight.has(prepared.key)) {
+        const deadline = Date.now() + prepared.timeoutMs;
         const joined = await joinBounded(
-          (signal) => inflight.join(prepared.key, { signal }),
+          (signal) => inflight.join(prepared.key, {
+            signal,
+            // Recovery spends the submitting session's Claude quota. Stop or
+            // close must still cancel it even if another display waiter remains.
+            recover: options?.priority && promptBackend ? () => completeProducer(prepared, text, direction, {
+              priority: true, promptBackend, recoveryDeadline: deadline, ownerSignal: options?.signal,
+            })({ signal }) : undefined,
+          }),
           prepared.timeoutMs,
           options?.signal,
-        );
+        ).catch(error => {
+          // A reopened session may have joined the previous owner's hidden job.
+          // Start once under the live owner after the canceled entry is gone.
+          if (promptBackend && !promptBackend.closedSignal?.aborted && !options?.signal?.aborted &&
+              error?.hiddenOwnerCanceled === true) return undefined;
+          throw error;
+        });
         if (joined !== undefined) return joined;
       }
-      // Still synchronous since setup: nothing can start this key meanwhile.
-      return joinOrStart(prepared, completeProducer(prepared, text, direction, options?.priority === true), {
+      const produce = completeProducer(prepared, text, direction, {
+        priority: options?.priority, promptBackend, ownerSignal: options?.signal,
+      });
+      return joinOrStart(prepared, produce, {
+        display: !options?.priority && !promptBackend,
         signal: options?.signal,
       });
     },
@@ -895,6 +936,7 @@ export function createTranslator(deps: TranslatorDeps): Translator {
         return prepared.cached;
       }
       return joinOrStart(prepared, streamProducer(prepared, text, direction, options?.priority === true), {
+        display: true,
         onProgress: deltaForwarder(onDelta),
         signal: options?.signal,
       });
@@ -1237,7 +1279,7 @@ export function createTranslateStreamManager(
           item.job.done = true;
           item.job.updatedAt = Date.now();
         } catch (error) {
-          if (!isTranslationCanceled(error)) fail(item, error);
+          if (!item.job.abort.signal.aborted) fail(item, error);
         }
       }
       return;

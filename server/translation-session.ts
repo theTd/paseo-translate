@@ -34,7 +34,7 @@ export interface TranslationSessionManagerOptions {
 }
 
 interface Job {
-  lane: TranslationLane;
+  detach?: () => void;
   task: (signal: AbortSignal) => Promise<unknown>;
   signal?: AbortSignal;
   resolve: (value: unknown) => void;
@@ -156,8 +156,19 @@ class SessionState implements TranslationSession {
     if (signal?.aborted) return Promise.reject(new LlmRequestCanceledError());
     if (this.queued >= this.maxQueued) return Promise.reject(new Error("Translation session queue is full"));
     return new Promise<T>((resolve, reject) => {
-      const job: Job = { lane, task: task as (signal: AbortSignal) => Promise<unknown>, signal, resolve: resolve as (value: unknown) => void, reject };
-      (lane === "prompt" ? this.promptQueue : this.displayQueue).push(job);
+      const job: Job = { task: task as (signal: AbortSignal) => Promise<unknown>, signal, resolve: resolve as (value: unknown) => void, reject };
+      const queue = lane === "prompt" ? this.promptQueue : this.displayQueue;
+      if (signal && this.runningJob) {
+        const cancel = () => {
+          const index = queue.indexOf(job);
+          if (index < 0) return;
+          queue.splice(index, 1);
+          reject(new LlmRequestCanceledError());
+        };
+        signal.addEventListener("abort", cancel, { once: true });
+        job.detach = () => signal.removeEventListener("abort", cancel);
+      }
+      queue.push(job);
       this.pump();
     });
   }
@@ -179,7 +190,10 @@ class SessionState implements TranslationSession {
     this.closed = true;
     const error = new Error(`Translation session is closed: ${this.sessionKey}`);
     for (const queue of [this.promptQueue, this.displayQueue]) {
-      while (queue.length > 0) queue.shift()?.reject(error);
+      for (const job of queue.splice(0)) {
+        job.detach?.();
+        job.reject(error);
+      }
     }
   }
 
@@ -187,6 +201,7 @@ class SessionState implements TranslationSession {
     if (this.runningJob || this.closed) return;
     const job = this.promptQueue.shift() ?? this.displayQueue.shift();
     if (job === undefined) return;
+    job.detach?.();
     if (job.signal?.aborted) {
       job.reject(new LlmRequestCanceledError());
       this.pump();

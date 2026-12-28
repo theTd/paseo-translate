@@ -174,6 +174,8 @@ export const translateSettings = defineSettings({
     /** Optional Codex CLI executable path for the direct provider (Windows .cmd escape hatch). */
     codexExecutablePath: z.string().trim().default(""),
     translatePrompts: z.boolean().default(true),
+    /** Opt in to a separate Claude query. Existing installations stay on HTTP. */
+    claudePromptTranslationOptIn: z.boolean().optional(),
     translateResponses: z.boolean().default(true),
     /** Translate provider notification previews on the daemon, independently of timeline display. */
     translateNotifications: z.boolean().default(false),

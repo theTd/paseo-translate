@@ -49,9 +49,11 @@ describe("translation session manager", () => {
     const first = manager.run("a", "prompt", async () => new Promise<string>((resolve) => { release = () => resolve("done"); }));
     const controller = new AbortController();
     const second = manager.run("a", "prompt", async () => "should not run", controller.signal);
+    const canceled = expect(second).rejects.toMatchObject({ name: "LlmRequestCanceledError" });
     controller.abort();
+    expect(manager.stats()).toMatchObject({ queued: 0, active: 1 });
+    await canceled;
     release();
     await first;
-    await expect(second).rejects.toThrow();
   });
 });

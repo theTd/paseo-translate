@@ -37,8 +37,8 @@ __export(claude_provider_exports, {
 module.exports = __toCommonJS(claude_provider_exports);
 var import_node_crypto7 = require("node:crypto");
 var import_node_fs5 = require("node:fs");
-var import_node_os4 = require("node:os");
-var import_node_path8 = __toESM(require("node:path"));
+var import_node_os5 = require("node:os");
+var import_node_path9 = __toESM(require("node:path"));
 var import_server = require("@getpaseo/plugin/server");
 
 // node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs
@@ -33372,12 +33372,31 @@ var LlmRequestCanceledError = class extends Error {
 function isTranslationCanceled(error51) {
   return error51 instanceof LlmRequestCanceledError || error51 instanceof Error && error51.name === "LlmRequestCanceledError";
 }
+var EndpointUnavailable = class extends Error {
+  constructor() {
+    super(...arguments);
+    this.name = "EndpointUnavailable";
+  }
+};
+var ResponseTooLarge = class extends Error {
+};
+function httpError(status, body) {
+  const message = `Translation endpoint returned HTTP ${status}: ${excerpt(body)}`;
+  return status === 408 || status === 429 || status >= 500 ? new EndpointUnavailable(message) : new Error(message);
+}
 function createLlmClient(config2, options = {}) {
   const fetchFn = options.fetchFn ?? fetch;
   async function postCompletions(messages, stream, signal) {
     if (signal?.aborted) throw new LlmRequestCanceledError();
-    const path3 = config2.protocol === "responses" ? "/responses" : "/chat/completions";
-    const url2 = `${config2.baseUrl.replace(/\/+$/, "")}${path3}`;
+    if (!/^[\x20-\x7e]*$/.test(config2.apiKey)) throw new Error("Translate plugin settings are invalid: check the API key.");
+    try {
+      const base = new URL(config2.baseUrl);
+      if (!/^https?:\/\//i.test(config2.baseUrl) || base.username || base.password) throw new Error();
+    } catch {
+      throw new Error("Invalid translation endpoint URL");
+    }
+    const path4 = config2.protocol === "responses" ? "/responses" : "/chat/completions";
+    const url2 = `${config2.baseUrl.replace(/\/+$/, "")}${path4}`;
     const headers = { "content-type": "application/json" };
     if (config2.apiKey.length > 0) headers.authorization = `Bearer ${config2.apiKey}`;
     const controller = new AbortController();
@@ -33410,7 +33429,7 @@ function createLlmClient(config2, options = {}) {
     } catch (error51) {
       release();
       if (signal?.aborted) throw new LlmRequestCanceledError();
-      throw new Error(
+      throw new EndpointUnavailable(
         `Translation endpoint request failed after ${config2.timeoutMs}ms (${url2}): ${describeError(error51)}`,
         { cause: error51 }
       );
@@ -33421,18 +33440,17 @@ function createLlmClient(config2, options = {}) {
       const signal = requestOptions?.signal;
       const { response, url: url2, release, abort } = await postCompletions(messages, false, signal);
       let body;
-      let status;
-      let ok2;
+      const { status, ok: ok2 } = response;
       try {
-        status = response.status;
-        ok2 = response.ok;
         const doneBody = step.start("http.body");
         body = await readBoundedResponseText(response).finally(doneBody);
         createSizeWatch({ label: "llm.resp" }).report(body.length);
       } catch (error51) {
         abort();
         if (signal?.aborted) throw new LlmRequestCanceledError();
-        throw new Error(
+        if (!ok2) throw httpError(status, "");
+        if (error51 instanceof ResponseTooLarge) throw error51;
+        throw new EndpointUnavailable(
           `Translation endpoint request failed after ${config2.timeoutMs}ms (${url2}): ${describeError(error51)}`,
           { cause: error51 }
         );
@@ -33443,9 +33461,7 @@ function createLlmClient(config2, options = {}) {
         } catch {
         }
       }
-      if (!ok2) {
-        throw new Error(`Translation endpoint returned HTTP ${status}: ${excerpt(body)}`);
-      }
+      if (!ok2) throw httpError(status, body);
       let content;
       try {
         const parsed = JSON.parse(body);
@@ -33710,7 +33726,7 @@ async function readBoundedResponseText(response) {
       }
       receivedBytes += value.byteLength;
       if (receivedBytes > ENDPOINT_MAX_BYTES) {
-        throw new Error(`Translation endpoint response exceeded ${ENDPOINT_MAX_BYTES} bytes`);
+        throw new ResponseTooLarge(`Translation endpoint response exceeded ${ENDPOINT_MAX_BYTES} bytes`);
       }
       chunks.push(decoder.decode(value, { stream: true }));
       await yieldToEventLoop();
@@ -33796,6 +33812,7 @@ function createTranslationInflightRegistry() {
         reject(new LlmRequestCanceledError());
         return;
       }
+      if (options?.recover) entry.recoveries?.add(options.recover);
       if (signal === void 0) entry.pinned = true;
       entry.waiters += 1;
       if (onProgress !== void 0) {
@@ -33807,6 +33824,7 @@ function createTranslationInflightRegistry() {
         settled = true;
         if (onProgress !== void 0) entry.listeners.delete(onProgress);
         signal?.removeEventListener("abort", onAbort);
+        if (options?.recover) entry.recoveries?.delete(options.recover);
         entry.waiters -= 1;
       };
       const onAbort = () => {
@@ -33846,6 +33864,7 @@ function createTranslationInflightRegistry() {
       if (options?.signal?.aborted === true) return Promise.reject(new LlmRequestCanceledError());
       const controller = new AbortController();
       const entry = {
+        recoveries: options?.display ? /* @__PURE__ */ new Set() : void 0,
         partial: "",
         listeners: /* @__PURE__ */ new Set(),
         done: Promise.resolve(""),
@@ -33862,7 +33881,11 @@ function createTranslationInflightRegistry() {
           for (const listener of entry.listeners) safeNotify(listener, text);
           done();
         }
-      }))().finally(() => {
+      }))().catch((error51) => {
+        const recover = entry.recoveries?.values().next().value;
+        if (!recover || controller.signal.aborted || entry.partial || !(error51 instanceof Error) || error51.name !== "EndpointUnavailable") throw error51;
+        return recover();
+      }).finally(() => {
         if (entries.get(key) === entry) entries.delete(key);
       });
       entry.done.catch(() => void 0);
@@ -34748,10 +34771,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path3) {
-  if (!path3)
+function getElementAtPath(obj, path4) {
+  if (!path4)
     return obj;
-  return path3.reduce((acc, key) => acc?.[key], obj);
+  return path4.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -35160,11 +35183,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path3, issues) {
+function prefixIssues(path4, issues) {
   return issues.map((iss) => {
     var _a4;
     (_a4 = iss).path ?? (_a4.path = []);
-    iss.path.unshift(path3);
+    iss.path.unshift(path4);
     return iss;
   });
 }
@@ -35311,16 +35334,16 @@ function flattenError(error51, mapper = (issue2) => issue2.message) {
 }
 function formatError(error51, mapper = (issue2) => issue2.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error52, path3 = []) => {
+  const processError = (error52, path4 = []) => {
     for (const issue2 of error52.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path3, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path4, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path3, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path4, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path3, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path4, ...issue2.path]);
       } else {
-        const fullpath = [...path3, ...issue2.path];
+        const fullpath = [...path4, ...issue2.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue2));
         } else {
@@ -35347,17 +35370,17 @@ function formatError(error51, mapper = (issue2) => issue2.message) {
 }
 function treeifyError(error51, mapper = (issue2) => issue2.message) {
   const result = { errors: [] };
-  const processError = (error52, path3 = []) => {
+  const processError = (error52, path4 = []) => {
     var _a4, _b2;
     for (const issue2 of error52.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path3, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path4, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path3, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path4, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path3, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path4, ...issue2.path]);
       } else {
-        const fullpath = [...path3, ...issue2.path];
+        const fullpath = [...path4, ...issue2.path];
         if (fullpath.length === 0) {
           result.errors.push(mapper(issue2));
           continue;
@@ -35389,8 +35412,8 @@ function treeifyError(error51, mapper = (issue2) => issue2.message) {
 }
 function toDotPath(_path) {
   const segs = [];
-  const path3 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
-  for (const seg of path3) {
+  const path4 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
+  for (const seg of path4) {
     if (typeof seg === "number")
       segs.push(`[${seg}]`);
     else if (typeof seg === "symbol")
@@ -48082,13 +48105,13 @@ function resolveRef(ref, ctx) {
   if (!ref.startsWith("#")) {
     throw new Error("External $ref is not supported, only local refs (#/...) are allowed");
   }
-  const path3 = ref.slice(1).split("/").filter(Boolean);
-  if (path3.length === 0) {
+  const path4 = ref.slice(1).split("/").filter(Boolean);
+  if (path4.length === 0) {
     return ctx.rootSchema;
   }
   const defsKey = ctx.version === "draft-2020-12" ? "$defs" : "definitions";
-  if (path3[0] === defsKey) {
-    const key = path3[1];
+  if (path4[0] === defsKey) {
+    const key = path4[1];
     if (!key || !ctx.defs[key]) {
       throw new Error(`Reference not found: ${ref}`);
     }
@@ -48599,6 +48622,8 @@ var translateSettings = (0, import_plugin.defineSettings)({
     /** Optional Codex CLI executable path for the direct provider (Windows .cmd escape hatch). */
     codexExecutablePath: external_exports.string().trim().default(""),
     translatePrompts: external_exports.boolean().default(true),
+    /** Opt in to a separate Claude query. Existing installations stay on HTTP. */
+    claudePromptTranslationOptIn: external_exports.boolean().optional(),
     translateResponses: external_exports.boolean().default(true),
     /** Translate provider notification previews on the daemon, independently of timeline display. */
     translateNotifications: external_exports.boolean().default(false),
@@ -48835,6 +48860,54 @@ function createMemoryTranslationCacheStore(options) {
     },
     stats: () => index.stats()
   };
+}
+
+// server/with-timeout.ts
+async function withTimeout(promise2, timeoutMs, message) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise2,
+      new Promise((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// server/translation-backend.ts
+async function completeWithHiddenBackend(backend, request, timeoutMs, deadline = Date.now() + timeoutMs, recovery = false, httpSignal = request.signal) {
+  async function attempt(ms2, run, signal, closed) {
+    if (signal.aborted || closed?.aborted) throw new LlmRequestCanceledError();
+    if (ms2 <= 0) throw new Error("Translation timed out");
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    closed?.addEventListener("abort", abort, { once: true });
+    try {
+      const work = run(controller.signal);
+      const canceled = new Promise((_3, reject) => {
+        if (controller.signal.aborted) reject(new LlmRequestCanceledError());
+        else controller.signal.addEventListener("abort", () => reject(new LlmRequestCanceledError()), { once: true });
+      });
+      return await withTimeout(Promise.race([work, canceled]), ms2, "Translation timed out");
+    } finally {
+      signal.removeEventListener("abort", abort);
+      closed?.removeEventListener("abort", abort);
+      controller.abort();
+    }
+  }
+  if (backend) {
+    const budget = Math.min(deadline - Date.now(), Math.ceil(timeoutMs / 2));
+    try {
+      return await attempt(budget, (signal) => backend.complete({ ...request, signal }), request.signal, backend.closedSignal);
+    } catch (error51) {
+      if (recovery || request.signal.aborted || isTranslationCanceled(error51)) throw error51;
+    }
+  }
+  return attempt(deadline - Date.now(), (signal) => request.client.complete(request.messages, { signal }), httpSignal);
 }
 
 // server/prompt-text.ts
@@ -49171,7 +49244,7 @@ ${snapshot.memory}` : prepared.systemPrompt;
               signal: sessionSignal,
               onDelta
             };
-            if (backend === void 0) return completeStreamFirst(request.client, [...request.messages], onDelta, { signal: sessionSignal });
+            if (backend === void 0 || backend.kind === "http") return completeStreamFirst(request.client, [...request.messages], onDelta, { signal: sessionSignal });
             try {
               return await backend.stream(request);
             } catch (error51) {
@@ -49187,21 +49260,36 @@ ${snapshot.memory}` : prepared.systemPrompt;
       return translated;
     };
   }
-  function completeProducer(prepared, source, direction, priority = false) {
+  function completeProducer(prepared, source, direction, route) {
+    const { priority, promptBackend, recoveryDeadline } = route;
     return async ({ signal }) => {
+      const nodeSignal = AbortSignal;
+      const signals = [signal];
+      if (promptBackend && route.ownerSignal) signals.push(route.ownerSignal);
+      if (promptBackend?.closedSignal) signals.push(promptBackend.closedSignal);
       const done = step4.start("endpoint.complete", `chars=${prepared.requestContent.length}`);
       const translated = await runInTranslationSession(
         prepared,
         "prompt",
         (sessionSignal) => upstream.run(
           async () => {
-            const backend = await backendFor(prepared.recordContext?.scopeKey);
             const request = {
               client: prepared.client,
               messages: requestMessagesAtExecution(prepared),
               signal: sessionSignal
             };
-            if (backend === void 0) return request.client.complete([...request.messages], { signal: request.signal });
+            if (prepared.recordContext && promptBackend) {
+              return completeWithHiddenBackend(
+                promptBackend,
+                request,
+                prepared.timeoutMs,
+                recoveryDeadline ?? Date.now() + prepared.timeoutMs,
+                recoveryDeadline !== void 0,
+                signal
+              );
+            }
+            const backend = await backendFor(prepared.recordContext?.scopeKey);
+            if (backend === void 0 || backend.kind === "http") return request.client.complete([...request.messages], { signal: request.signal });
             try {
               return await backend.complete(request);
             } catch {
@@ -49210,8 +49298,14 @@ ${snapshot.memory}` : prepared.systemPrompt;
           },
           { signal: sessionSignal, priority }
         ),
-        signal
-      ).finally(done);
+        // A display waiter can keep shared HTTP alive, but cannot own Claude quota.
+        signals.length > 1 ? nodeSignal.any(signals) : signal
+      ).catch((error51) => {
+        if (promptBackend && (route.ownerSignal?.aborted || promptBackend.closedSignal?.aborted) && isTranslationCanceled(error51)) {
+          throw Object.assign(new LlmRequestCanceledError(), { hiddenOwnerCanceled: true });
+        }
+        throw error51;
+      }).finally(done);
       commitTranslation(prepared, source, translated, direction);
       return translated;
     };
@@ -49344,15 +49438,36 @@ ${snapshot.memory}` : prepared.systemPrompt;
         if (direction === "user-to-agent") rememberOriginalFragment(cache, prepared.cached, text);
         return prepared.cached;
       }
+      const promptBackend = direction === "user-to-agent" && prepared.recordContext ? options?.promptBackend : void 0;
       if (inflight.has(prepared.key)) {
+        const deadline = Date.now() + prepared.timeoutMs;
         const joined = await joinBounded(
-          (signal) => inflight.join(prepared.key, { signal }),
+          (signal) => inflight.join(prepared.key, {
+            signal,
+            // Recovery spends the submitting session's Claude quota. Stop or
+            // close must still cancel it even if another display waiter remains.
+            recover: options?.priority && promptBackend ? () => completeProducer(prepared, text, direction, {
+              priority: true,
+              promptBackend,
+              recoveryDeadline: deadline,
+              ownerSignal: options?.signal
+            })({ signal }) : void 0
+          }),
           prepared.timeoutMs,
           options?.signal
-        );
+        ).catch((error51) => {
+          if (promptBackend && !promptBackend.closedSignal?.aborted && !options?.signal?.aborted && error51?.hiddenOwnerCanceled === true) return void 0;
+          throw error51;
+        });
         if (joined !== void 0) return joined;
       }
-      return joinOrStart(prepared, completeProducer(prepared, text, direction, options?.priority === true), {
+      const produce = completeProducer(prepared, text, direction, {
+        priority: options?.priority,
+        promptBackend,
+        ownerSignal: options?.signal
+      });
+      return joinOrStart(prepared, produce, {
+        display: !options?.priority && !promptBackend,
         signal: options?.signal
       });
     },
@@ -49364,6 +49479,7 @@ ${snapshot.memory}` : prepared.systemPrompt;
         return prepared.cached;
       }
       return joinOrStart(prepared, streamProducer(prepared, text, direction, options?.priority === true), {
+        display: true,
         onProgress: deltaForwarder(onDelta),
         signal: options?.signal
       });
@@ -49933,23 +50049,6 @@ function supportsVersion(version2, minimum) {
 // server/claude-feature-options.ts
 var import_promises14 = require("node:fs/promises");
 var import_node_path4 = require("node:path");
-
-// server/with-timeout.ts
-async function withTimeout(promise2, timeoutMs, message) {
-  let timer;
-  try {
-    return await Promise.race([
-      promise2,
-      new Promise((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), timeoutMs);
-      })
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-// server/claude-feature-options.ts
 var SETTINGS_TIMEOUT_MS = 2500;
 var CLAUDE_FEATURE_KEYS = ["fast_mode", "ultracode"];
 var INHERITED_OPTIONS = "translateClaudeInheritedOptions";
@@ -50117,13 +50216,13 @@ async function markManagedClaudeFork(cwd, configDir, sessionId) {
     if (error51.code !== "EEXIST") throw error51;
   }
 }
-async function readTranscriptPreview(path3) {
-  const base = path3.split(/[\\/]/).pop() ?? "";
+async function readTranscriptPreview(path4) {
+  const base = path4.split(/[\\/]/).pop() ?? "";
   const claudeSessionId = /^([0-9a-fA-F][0-9a-fA-F-]{7,})\.jsonl$/.exec(base)?.[1];
   if (claudeSessionId === void 0) return null;
   let raw;
   try {
-    raw = await (0, import_promises15.readFile)(path3, "utf8");
+    raw = await (0, import_promises15.readFile)(path4, "utf8");
   } catch {
     return null;
   }
@@ -50157,7 +50256,7 @@ async function readTranscriptPreview(path3) {
   const title = customTitle ?? aiTitle ?? promptTitle;
   if (title === void 0) return null;
   try {
-    updatedAt = (await (0, import_promises15.stat)(path3)).mtime;
+    updatedAt = (await (0, import_promises15.stat)(path4)).mtime;
   } catch {
   }
   return { claudeSessionId, title: title.length > 200 ? `${title.slice(0, 200)}\u2026` : title, updatedAt };
@@ -51884,8 +51983,8 @@ function readString3(value) {
 }
 var YIELD_EVERY_LINES = 200;
 var YIELD_EVERY_BYTES = 2 * 1024 * 1024;
-async function* readJsonLines(path3) {
-  const stream = (0, import_node_fs4.createReadStream)(path3, { encoding: "utf8" });
+async function* readJsonLines(path4) {
+  const stream = (0, import_node_fs4.createReadStream)(path4, { encoding: "utf8" });
   const lines = (0, import_node_readline.createInterface)({ input: stream, crlfDelay: Infinity });
   let lineCount = 0;
   let byteCount = 0;
@@ -52414,56 +52513,171 @@ function createEmitPacer(options = {}) {
 }
 
 // server/claude-translation-backend.ts
-function createClaudeHiddenTranslationBackendFactory(options) {
-  return {
-    create(sessionKey) {
-      let query = null;
-      let closed = false;
-      async function run(request) {
-        if (closed) throw new Error("Claude translation session is closed");
-        const prompt = toUserMessage(request.messages);
-        let sent = false;
-        const input = {
-          [Symbol.asyncIterator]: async function* () {
-            if (!sent) {
-              sent = true;
-              yield prompt;
-            }
-          }
-        };
-        query = options.queryFactory({ prompt: input, options: options.optionsFactory(sessionKey, request.signal) });
-        let text = "";
-        try {
-          for await (const message of query) {
-            if (isUnsafeMessage(message)) throw new Error("Claude translation session emitted a tool or permission event");
-            const delta = messageText(message);
-            if (delta.length > 0) {
-              text += delta;
-              request.onDelta?.(delta);
-            }
-            if (message.type === "result") {
-              const subtype = message.subtype;
-              if (typeof subtype === "string" && subtype !== "success") throw new Error(`Claude translation session failed: ${subtype}`);
-              break;
-            }
-          }
-        } catch (error51) {
-          query = null;
-          throw error51;
-        }
-        if (text.trim().length === 0) throw new Error("Claude translation session returned no text");
-        return text.trim();
-      }
-      return {
-        kind: "claude",
-        complete: run,
-        stream: run,
-        close: async () => {
-          closed = true;
-          await query?.interrupt();
-        }
-      };
+var import_node_os4 = require("node:os");
+var import_node_path8 = __toESM(require("node:path"));
+var import_promises18 = require("node:fs/promises");
+var launchKeys = /* @__PURE__ */ new Set([
+  "HOME",
+  "USER",
+  "USERPROFILE",
+  "PATH",
+  "Path",
+  "SystemRoot",
+  "SYSTEMROOT",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "LANG",
+  "HTTPS_PROXY",
+  "HTTP_PROXY",
+  "NO_PROXY",
+  "https_proxy",
+  "http_proxy",
+  "no_proxy",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "CLAUDE_CONFIG_DIR",
+  "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_MODEL",
+  "ANTHROPIC_DEFAULT_FABLE_MODEL",
+  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+  "ANTHROPIC_DEFAULT_OPUS_MODEL",
+  "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+  "ANTHROPIC_CUSTOM_HEADERS",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_REFRESH_TOKEN"
+]);
+function hasHelper(settings) {
+  return Boolean(settings.apiKeyHelper || settings.proxyAuthHelper || settings.otelHeadersHelper || settings.customHeadersHelper || settings.awsCredentialExport || settings.awsAuthRefresh || settings.gcpAuthRefresh || settings.policyHelper || settings.policyHelpers);
+}
+async function resolveHiddenOptions(cwd, sessionEnv, settings, extraArgs, model, executable) {
+  const unsupported = () => new Error("Cannot isolate the Claude account for translation");
+  function normalize(env2) {
+    if (process.platform !== "win32") return env2;
+    const result = /* @__PURE__ */ Object.create(null);
+    for (const [key, value] of Object.entries(env2)) {
+      const name = key.toUpperCase();
+      if (name in result && result[name] !== value) throw unsupported();
+      result[name] = value;
     }
+    return result;
+  }
+  const env = normalize({ ...process.env, ...sessionEnv });
+  const configDir = import_node_path8.default.resolve(cwd, env.CLAUDE_CONFIG_DIR || resolveClaudeConfigDir());
+  const custom2 = configDir !== import_node_path8.default.resolve(resolveClaudeConfigDir());
+  const unchecked = ["remote-settings.json"];
+  if (custom2) unchecked.push("settings.json");
+  for (const file2 of unchecked) {
+    const present = await (0, import_promises18.lstat)(import_node_path8.default.join(configDir, file2)).catch((error51) => {
+      if (error51.code !== "ENOENT") throw error51;
+    });
+    if (present) throw unsupported();
+  }
+  if (extraArgs && ("settings" in extraArgs || "setting-sources" in extraArgs || "managed-settings" in extraArgs)) throw unsupported();
+  const resolved = await withTimeout(OGt({
+    cwd,
+    settingSources: custom2 ? ["project", "local"] : ["user", "project", "local"]
+  }), 2e3, "Claude account resolution timed out");
+  if (resolved.effective.forceRemoteSettingsRefresh || settings.forceRemoteSettingsRefresh) throw unsupported();
+  if (resolved.sources.some(({ source, settings: settings2 }) => source === "managed" && (settings2.forceRemoteSettingsRefresh || settings2.disableAllHooks === false || settings2.hooks && settings2.disableAllHooks !== true || hasHelper(settings2)))) throw unsupported();
+  if (resolved.sources.some(
+    ({ source, settings: settings2 }) => (source === "project" || source === "local") && (settings2.env || settings2.apiKeyHelper || settings2.model)
+  )) throw unsupported();
+  const effective = { ...resolved.effective, ...settings };
+  if (hasHelper(effective)) throw unsupported();
+  const inline = normalize({ ...resolved.effective.env, ...settings.env });
+  function select(input) {
+    const selected = {};
+    for (const [key, value] of Object.entries(input)) {
+      if (value === void 0) continue;
+      if (key === "CLAUDE_CODE_HOST_CREDS_FILE" || key === "CLAUDE_CODE_HOST_AUTH_ENV_VAR" || key === "CLAUDE_CODE_CUSTOM_OAUTH_URL" || key === "CLAUDE_CODE_REMOTE_SETTINGS_PATH" || key === "CLAUDE_CODE_MANAGED_SETTINGS_PATH" || key === "CLAUDE_CODE_MOCK_REMOTE_SETTINGS") throw unsupported();
+      if (launchKeys.has(key)) selected[key] = value;
+      else if (/^(CLAUDE_CODE_USE_|ANTHROPIC_.*(BASE_URL|AUTH|TOKEN$|API_KEY)|CLAUDE_CODE_OAUTH_)/.test(key)) {
+        throw unsupported();
+      }
+    }
+    return selected;
+  }
+  if (inline.CLAUDE_CONFIG_DIR || inline.HOME || inline.USERPROFILE) throw unsupported();
+  return {
+    cwd: (0, import_node_os4.tmpdir)(),
+    env: { ...select(env), CLAUDE_CONFIG_DIR: configDir },
+    settings: { env: select(inline), model: effective.model },
+    ...model !== null ? { model } : {},
+    ...executable !== null ? { pathToClaudeCodeExecutable: executable } : {}
+  };
+}
+function createClaudeHiddenTranslationBackend(options) {
+  const lifetime = new AbortController();
+  async function run(request) {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    if (request.signal.aborted || lifetime.signal.aborted) throw new LlmRequestCanceledError();
+    request.signal.addEventListener("abort", abort, { once: true });
+    lifetime.signal.addEventListener("abort", abort, { once: true });
+    let query;
+    try {
+      const pending = options.optionsFactory();
+      const base = pending instanceof Promise ? await pending : pending;
+      if (controller.signal.aborted) throw new LlmRequestCanceledError();
+      query = options.queryFactory({
+        prompt: { async *[Symbol.asyncIterator]() {
+          yield toUserMessage(request.messages);
+        } },
+        options: {
+          ...base,
+          systemPrompt: request.messages.find((message) => message.role === "system")?.content,
+          abortController: controller,
+          persistSession: false,
+          maxTurns: 1,
+          tools: [],
+          skills: [],
+          strictMcpConfig: true,
+          mcpServers: {},
+          canUseTool: async () => ({ behavior: "deny", message: "Translation has no tools" }),
+          settingSources: [],
+          settings: { ...typeof base.settings === "object" ? base.settings : {}, disableAllHooks: true },
+          permissionMode: "dontAsk"
+        }
+      });
+      let text = "";
+      for await (const message of query) {
+        if (controller.signal.aborted) throw new LlmRequestCanceledError();
+        if (isUnsafeMessage(message)) throw new Error("Claude translation session emitted a tool or permission event");
+        if (message.type === "result") {
+          if (message.subtype !== "success" || message.is_error) throw new Error("Claude translation failed");
+          const translated = (message.result || text).trim();
+          if (!translated) throw new Error("Claude translation returned no text");
+          if (!text) request.onDelta?.(translated);
+          return translated;
+        }
+        const delta = messageText(message);
+        if (delta) {
+          text += delta;
+          request.onDelta?.(delta);
+        }
+      }
+      throw new Error("Claude translation ended without a result");
+    } catch (error51) {
+      if (controller.signal.aborted) throw new LlmRequestCanceledError();
+      throw error51;
+    } finally {
+      request.signal.removeEventListener("abort", abort);
+      lifetime.signal.removeEventListener("abort", abort);
+      query?.close?.();
+    }
+  }
+  return {
+    kind: "claude",
+    closedSignal: lifetime.signal,
+    complete: run,
+    stream: run,
+    close: async () => lifetime.abort()
   };
 }
 function isUnsafeMessage(message) {
@@ -52475,13 +52689,13 @@ function isUnsafeMessage(message) {
   );
 }
 function toUserMessage(messages) {
-  const text = messages.map((message) => `${message.role}:
+  const text = messages.filter((message) => message.role !== "system").map((message) => `${message.role}:
 ${message.content}`).join("\n\n");
   return { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, session_id: "translation" };
 }
 function messageText(message) {
   const value = message;
-  if (value.type === "result" && typeof value.result === "string") return value.result;
+  if (value.type !== "assistant") return "";
   const content = value.message?.content;
   if (!Array.isArray(content)) return "";
   return content.filter(
@@ -52524,7 +52738,7 @@ function scanPathForClaude(pathValue, platform) {
   for (const name of names) {
     for (const directory of directories) {
       if (directory.length === 0) continue;
-      const candidate = import_node_path8.default.join(directory, name);
+      const candidate = import_node_path9.default.join(directory, name);
       try {
         (0, import_node_fs5.accessSync)(candidate, import_node_fs5.constants.X_OK);
         return candidate;
@@ -52546,38 +52760,7 @@ function createTranslateClaudeProvider(deps) {
   const forkClaudeSession = deps.forkSession ?? ((id2, options) => forkSession.forkSession(id2, options));
   const listeners = /* @__PURE__ */ new Set();
   const sessions = /* @__PURE__ */ new Map();
-  const hiddenBackends = /* @__PURE__ */ new Map();
-  const hiddenBackendFactory = createClaudeHiddenTranslationBackendFactory({
-    queryFactory: (params) => queryFactory(params),
-    optionsFactory: (sessionKey, signal) => {
-      const session = sessions.get(sessionKey);
-      if (session === void 0) throw new Error("Claude translation session is not open");
-      const values = session.config;
-      const providerOptions = resolveProviderOptions(session.config);
-      const options = {
-        cwd: values.cwd,
-        env: { ...process.env, ...omitTranslationBridgeEnv(values.env) },
-        abortController: abortControllerFor(signal),
-        includePartialMessages: true,
-        persistSession: false,
-        settingSources: ["user", "project", "local"],
-        systemPrompt: { type: "preset", preset: "claude_code" },
-        allowDangerouslySkipPermissions: true,
-        permissionMode: "dontAsk",
-        ...session.desiredModel !== null ? { model: session.desiredModel } : {},
-        ...providerOptions.spread,
-        ...Object.keys(providerOptions.settings).length > 0 ? { settings: providerOptions.settings } : {}
-      };
-      return options;
-    }
-  });
-  const translator = createTranslator({ ...deps, backendFactory: {
-    create: async (sessionKey) => {
-      const backend = await hiddenBackendFactory.create(sessionKey);
-      hiddenBackends.set(sessionKey, backend);
-      return backend;
-    }
-  } });
+  const translator = createTranslator({ ...deps, backendFactory: void 0 });
   const unregisterForks = /* @__PURE__ */ new Map();
   const versionCache = /* @__PURE__ */ new Map();
   const context = {
@@ -52600,7 +52783,6 @@ ${stderr}`)).catch(() => void 0);
     }),
     forkClaudeSession,
     forkCoordinator: deps.forkCoordinator,
-    hiddenBackends,
     cacheCoordinator: deps.cacheCoordinator,
     unregisterForks,
     loadValues: () => deps.loadConfig(),
@@ -52648,8 +52830,6 @@ ${stderr}`)).catch(() => void 0);
           for (const session of sessions.values()) {
             const close = async () => {
               unregisterForks.get(session.id)?.();
-              await hiddenBackends.get(session.id)?.close().catch(() => void 0);
-              hiddenBackends.delete(session.id);
               await teardownSession(session);
             };
             if (deps.forkCoordinator) await deps.forkCoordinator.exclusive(session.contextKey, close);
@@ -52711,8 +52891,6 @@ async function dispatch(input, context, capabilities) {
       context.unregisterForks.delete(input.sessionId);
       context.sessions.delete(input.sessionId);
       if (session !== void 0) {
-        await context.hiddenBackends.get(input.sessionId)?.close().catch(() => void 0);
-        context.hiddenBackends.delete(input.sessionId);
         await teardownSession(session);
       }
       context.emit({ type: "session.closed", sessionId: input.sessionId });
@@ -52922,10 +53100,10 @@ async function openSession(input, context, capabilities, signal) {
       effectiveConfigDir,
       configuredConfigDir,
       resolveClaudeConfigDir(),
-      import_node_path8.default.join((0, import_node_os4.homedir)(), ".claude")
+      import_node_path9.default.join((0, import_node_os5.homedir)(), ".claude")
     ]);
     checkOpen();
-    if (located !== void 0 && located !== import_node_path8.default.resolve(effectiveConfigDir)) effectiveConfigDir = located;
+    if (located !== void 0 && located !== import_node_path9.default.resolve(effectiveConfigDir)) effectiveConfigDir = located;
   }
   const configDirChanged = effectiveConfigDir !== declaredConfigDir;
   if (configDirChanged) {
@@ -52982,6 +53160,22 @@ async function openSession(input, context, capabilities, signal) {
     id: input.sessionId,
     config: input.config,
     contextKey,
+    translationAbort: new AbortController(),
+    translationBackend: createClaudeHiddenTranslationBackend({
+      queryFactory: context.queryFactory,
+      optionsFactory: () => {
+        const { settings: settings2, spread: spread2 } = resolveProviderOptions(session.config);
+        const pending = session.active?.launchExecutable;
+        return resolveHiddenOptions(
+          session.config.cwd,
+          session.config.env,
+          settings2,
+          spread2.extraArgs,
+          session.desiredModel,
+          pending === void 0 ? session.queryExecutable : pending
+        );
+      }
+    }),
     translatedSystemPrompt,
     desiredModel: input.config.model === "default" ? null : readConfigured(input.config.model),
     runtimeModel: null,
@@ -52991,6 +53185,7 @@ async function openSession(input, context, capabilities, signal) {
     messages: new ClaudeMessageStream(),
     toolStream: new ClaudeToolStream(),
     query: null,
+    queryExecutable: null,
     abort: new AbortController(),
     pump: null,
     claudeSessionId: storedSessionId,
@@ -53095,11 +53290,11 @@ async function openSession(input, context, capabilities, signal) {
       }
       if (!session.claudeSessionId) throw new Error("Send a message first so Claude has a persisted session to fork");
       if (session.query) await resetQuery(session, context.emit);
-      const declared = import_node_path8.default.resolve(session.config.env["CLAUDE_CONFIG_DIR"] ?? resolveClaudeConfigDir());
+      const declared = import_node_path9.default.resolve(session.config.env["CLAUDE_CONFIG_DIR"] ?? resolveClaudeConfigDir());
       const configDir = await findClaudeTranscriptConfigDir(
         session.config.cwd,
         session.claudeSessionId,
-        [declared, configuredConfigDir, resolveClaudeConfigDir(), import_node_path8.default.join((0, import_node_os4.homedir)(), ".claude")]
+        [declared, configuredConfigDir, resolveClaudeConfigDir(), import_node_path9.default.join((0, import_node_os5.homedir)(), ".claude")]
       ) ?? declared;
       const config2 = claudeSessionForkConfig(session);
       return {
@@ -53468,7 +53663,7 @@ async function promptSession(input, context) {
     return active2;
   };
   const active = context.forkCoordinator ? await context.forkCoordinator.exclusive(session.contextKey, async () => reserve()) : reserve();
-  if (!active) return;
+  if (!active || session.closed || session.active !== active) return;
   try {
     const prompt = input.prompt.input;
     if (command !== void 0) {
@@ -53479,15 +53674,15 @@ async function promptSession(input, context) {
     let original;
     if (prompt.type === "command") {
       original = `/${prompt.name}${prompt.arguments.trim() ? ` ${prompt.arguments}` : ""}`;
-      const values = await context.loadValues();
+      const { values, options } = await loadTranslationOptions(session, context);
       const args = values.translatePrompts && prompt.arguments.trim() ? await context.translator.translate(prompt.arguments, "user-to-agent", {
-        contextKey: session.contextKey,
+        ...options,
         priority: true
       }) : prompt.arguments;
       blocks = [{ type: "text", text: `/${prompt.name}${args.trim() ? ` ${args}` : ""}` }];
     } else {
       original = rawPromptText(prompt.content);
-      blocks = await buildMessageBlocks(prompt.content, context, session.contextKey);
+      blocks = await buildMessageBlocks(prompt.content, context, session);
     }
     if (session.closed || session.active !== active) return;
     await ensureQuery(session, context, active);
@@ -53592,6 +53787,8 @@ async function interruptSession(session, context) {
   }
   context.cacheCoordinator?.invalidate(session.contextKey);
   session.cancellationEpoch += 1;
+  session.translationAbort.abort();
+  session.translationAbort = new AbortController();
   const active = session.active;
   const query = session.query;
   const sink = session.sink;
@@ -53679,7 +53876,7 @@ async function steerSession(input, context, session) {
   }
   let blocks;
   try {
-    blocks = await buildMessageBlocks(input.prompt.input.content, context, session.contextKey);
+    blocks = await buildMessageBlocks(input.prompt.input.content, context, session);
   } catch (error51) {
     context.emit({
       type: "session.prompt_result",
@@ -53737,9 +53934,24 @@ var IMAGE_MIME_TYPES = /* @__PURE__ */ new Set(["image/jpeg", "image/png", "imag
 function isImageMimeType(mimeType) {
   return IMAGE_MIME_TYPES.has(mimeType);
 }
-async function buildMessageBlocks(content, context, contextKey) {
+async function loadTranslationOptions(session, context) {
+  const signal = session.translationAbort.signal;
   const values = await context.loadValues();
-  const translate = values.translatePrompts ? (text) => context.translator.translate(text, "user-to-agent", { contextKey, priority: true }) : async (text) => text;
+  if (signal.aborted) throw new LlmRequestCanceledError();
+  const active = session.active;
+  if (values.translatePrompts && values.translationContextEnabled && values.claudePromptTranslationOptIn && active?.kind === "prompt" && !active.sent && (!session.query || session.queryRestartNeeded)) {
+    active.launchExecutable = values.claudeExecutablePath || resolvePathClaude();
+  }
+  const options = {
+    contextKey: session.contextKey,
+    promptBackend: values.claudePromptTranslationOptIn === true ? session.translationBackend : void 0,
+    signal
+  };
+  return { values, options };
+}
+async function buildMessageBlocks(content, context, session) {
+  const { values, options } = await loadTranslationOptions(session, context);
+  const translate = values.translatePrompts ? (text) => context.translator.translate(text, "user-to-agent", { ...options, priority: true }) : async (text) => text;
   const blocks = [];
   const displayFragments = [];
   let hasContent = false;
@@ -53772,7 +53984,7 @@ async function buildMessageBlocks(content, context, contextKey) {
     const [command] = blocks.splice(slashCommandIndex, 1);
     blocks.push(command);
   }
-  if (values.translatePrompts) await context.translator.rememberPromptDisplay(displayFragments, { contextKey });
+  if (values.translatePrompts) await context.translator.rememberPromptDisplay(displayFragments, { contextKey: session.contextKey });
   return blocks;
 }
 function ensureQuery(session, context, preparing) {
@@ -53794,10 +54006,9 @@ async function prepareClaudeQuery(session, context, preparing) {
   }
   if (session.closed) throw new Error("Claude session is closed");
   session.subagents?.resetProcessTasks();
-  const values = await context.loadValues();
+  const executable = preparing?.launchExecutable !== void 0 ? preparing.launchExecutable : (await context.loadValues()).claudeExecutablePath || resolvePathClaude();
   if (session.closed || preparing && session.active !== preparing) throw new Error("Claude prompt was canceled during startup");
   if (session.query !== null) return;
-  const executable = values.claudeExecutablePath.length > 0 ? values.claudeExecutablePath : resolvePathClaude();
   const permissionMode = session.desiredMode ?? "default";
   assertClaudeMode(permissionMode, { ...process.env, ...session.config.env });
   const providerOptions = resolveProviderOptions(session.config);
@@ -53885,6 +54096,7 @@ async function prepareClaudeQuery(session, context, preparing) {
   session.commandsPublished = false;
   const query = context.queryFactory({ prompt: session.sink.iterable, options });
   session.query = query;
+  session.queryExecutable = executable;
   session.pump = pumpQuery(session, query, context);
   session.refreshModelCapabilitiesAt = 0;
   await refreshClaudeModelCapabilities(session, query, context);
@@ -54520,11 +54732,11 @@ async function requestQuestionPermission(session, input, toolOptions, context) {
   const originalQuestions = Array.isArray(requestInput.questions) ? requestInput.questions : [];
   let translatedQuestions = originalQuestions;
   try {
-    const values = await context.loadValues();
+    const { values, options } = await loadTranslationOptions(session, context);
     if (values.translateResponses) {
       translatedQuestions = await translateQuestionsForDisplay(
         originalQuestions,
-        (text) => context.translator.translate(text, "agent-to-user", { contextKey: session.contextKey })
+        (text) => context.translator.translate(text, "agent-to-user", { contextKey: session.contextKey, signal: options.signal })
       );
     }
   } catch {
@@ -54561,7 +54773,7 @@ async function respondToPermission(session, permissionId, response, context) {
   } else if (pending.question) {
     const question = pending.question;
     result = await new Promise((resolve7) => {
-      void resolveQuestionAllow(question, response, resolve7, context, session.contextKey);
+      void resolveQuestionAllow(question, response, resolve7, context, session);
     });
   } else {
     result = { behavior: "allow", updatedInput: response.updatedInput, updatedPermissions: response.updatedPermissions };
@@ -54582,10 +54794,10 @@ async function respondToPermission(session, permissionId, response, context) {
   pending.resolve(result);
   emit({ type: "session.permission_resolved", sessionId: session.id, permissionId });
 }
-async function resolveQuestionAllow(question, response, resolve7, context, contextKey) {
+async function resolveQuestionAllow(question, response, resolve7, context, session) {
   try {
-    const values = await context.loadValues();
-    const translate = values.translatePrompts ? (text) => context.translator.translate(text, "user-to-agent", { contextKey, priority: true }) : async (text) => text;
+    const { values, options } = await loadTranslationOptions(session, context);
+    const translate = values.translatePrompts ? (text) => context.translator.translate(text, "user-to-agent", { ...options, priority: true }) : async (text) => text;
     const answers = await resolveQuestionAnswers(
       question.translatedQuestions,
       Array.isArray(question.requestInput.questions) ? question.requestInput.questions : [],
@@ -55297,6 +55509,8 @@ function noteRewindAnchor(session, message, emit) {
 async function teardownSession(session) {
   if (session.closed) return;
   session.closed = true;
+  session.translationAbort.abort();
+  await session.translationBackend.close().catch(() => void 0);
   session.cacheUnregister?.();
   session.cancellationEpoch += 1;
   session.sink.close();
@@ -55311,12 +55525,6 @@ async function teardownSession(session) {
 }
 function describe3(error51) {
   return error51 instanceof Error ? error51.message : String(error51);
-}
-function abortControllerFor(signal) {
-  const controller = new AbortController();
-  if (signal.aborted) controller.abort();
-  else signal.addEventListener("abort", () => controller.abort(), { once: true });
-  return controller;
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
