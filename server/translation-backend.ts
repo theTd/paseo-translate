@@ -63,7 +63,7 @@ export async function completeWithHiddenBackend(
   }
 
   if (backend) {
-    // Reserve half the budget for HTTP when the hidden query stalls.
+    // Leave a full primary attempt and half a backup attempt under a 2x budget.
     const budget = Math.min(deadline - Date.now(), Math.ceil(timeoutMs / 2));
     try {
       return await attempt(budget, (signal) => backend.complete({ ...request, signal }), request.signal, backend.closedSignal);
@@ -73,5 +73,5 @@ export async function completeWithHiddenBackend(
     }
   }
   // Once HTTP starts, only the last waiter leaving should cancel it.
-  return attempt(deadline - Date.now(), (signal) => request.client.complete(request.messages, { signal }), httpSignal);
+  return attempt(deadline - Date.now(), (signal) => request.client.complete(request.messages, { signal, deadline }), httpSignal);
 }

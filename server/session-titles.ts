@@ -1,5 +1,6 @@
 import type { ProviderSessionSummary } from "@getpaseo/plugin/server/provider";
 import { isSerializedAttachment, restorePromptFragment, translatePromptFragment } from "./prompt-text";
+import { sameLanguage } from "../shared/translate";
 import type { Translator } from "./translate";
 
 /**
@@ -49,7 +50,7 @@ export async function translateSessionTitlesForDisplay(
       values.translateResponses &&
       (values.userLanguage === undefined ||
         values.agentLanguage === undefined ||
-        values.userLanguage !== values.agentLanguage);
+        !sameLanguage(values.userLanguage, values.agentLanguage));
   } catch {
     display = false;
   }

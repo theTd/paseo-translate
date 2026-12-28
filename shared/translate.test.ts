@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { endpointTestRpc } from "./endpoint-test";
 import {
   ACP_ADAPTER_PRESETS,
   TRANSLATE_AGENT_ID_ENV,
@@ -14,6 +15,12 @@ import {
   isUserPromptTranslationEligible,
   displayTranslationDirectionEnabled,
   knownAcpCommand,
+  migrateSettings,
+  endpointSchema,
+  visibleEndpoints,
+  translationLlmModel,
+  GOOGLE_NMT_URL,
+  sameLanguage,
   omitTranslationBridgeEnv,
   resolveTranslationContextKey,
   resolveTranslationBatchSystemPrompt,
@@ -32,11 +39,8 @@ import {
 } from "./translate";
 
 const configured: TranslateSettingsValues = {
-  endpointBaseUrl: "https://llm.example/v1",
-  endpointApiKey: "key",
-  endpointModel: "mt",
-  endpointProtocol: "chat-completions" as const,
-  translationReasoningEffort: "default" as const,
+  endpoints: [{ baseUrl: "https://llm.example/v1", apiKey: "key", model: "mt",
+    protocol: "chat-completions", reasoningEffort: "default" }],
   translationSystemPrompt: "",
   translationDomainContext: "",
   translationExtraRules: "",
@@ -64,8 +68,7 @@ describe("translate settings schema", () => {
     const parsed = translateSettings.schema.safeParse({});
     expect(parsed.success).toBe(true);
     if (!parsed.success) return;
-    expect(parsed.data.endpointBaseUrl).toBe("");
-    expect(parsed.data.endpointModel).toBe("");
+    expect(parsed.data.endpoints).toEqual([]);
     expect(parsed.data.innerAgentCommand).toEqual([]);
     expect(parsed.data.userLanguage).toBe("en");
     expect(parsed.data.agentLanguage).toBe("de");
@@ -73,34 +76,32 @@ describe("translate settings schema", () => {
     expect(parsed.data.translationSystemPrompt).toBe("");
     expect(parsed.data.translationDomainContext).toBe("");
     expect(parsed.data.translationTimeoutMs).toBe(30_000);
-    expect(parsed.data.endpointProtocol).toBe("responses");
     expect(parsed.data.uiLanguage).toBe("system");
   });
 
   it("accepts both endpoint protocols and rejects anything else", () => {
     for (const endpointProtocol of ["responses", "chat-completions"]) {
-      expect(translateSettings.schema.safeParse({ endpointProtocol }).success).toBe(true);
+      expect(translateSettings.schema.safeParse({ endpoints: [{ ...configured.endpoints[0], protocol: endpointProtocol }] }).success).toBe(true);
     }
-    expect(translateSettings.schema.safeParse({ endpointProtocol: "grpc" }).success).toBe(false);
+    expect(translateSettings.schema.safeParse({ endpoints: [{ ...configured.endpoints[0], protocol: "grpc" }] }).success).toBe(false);
   });
 
   it("accepts every reasoning-effort gear including none", () => {
     for (const effort of ["default", "none", "minimal", "low", "medium", "high"]) {
-      const parsed = translateSettings.schema.safeParse({ translationReasoningEffort: effort });
+      const parsed = translateSettings.schema.safeParse({ endpoints: [{ ...configured.endpoints[0], reasoningEffort: effort }] });
       expect(parsed.success).toBe(true);
     }
     expect(
-      translateSettings.schema.safeParse({ translationReasoningEffort: "extreme" }).success,
+      translateSettings.schema.safeParse({ endpoints: [{ ...configured.endpoints[0], reasoningEffort: "extreme" }] }).success,
     ).toBe(false);
   });
 
   it("fails closed at use time while required fields are unset", () => {
-    expect(() => assertConfigured({ ...configured, endpointBaseUrl: "" })).toThrow(
-      /missing endpoint base URL/,
-    );
-    expect(() => assertConfigured({ ...configured, endpointModel: "" })).toThrow(
-      /missing endpoint model/,
-    );
+    expect(() => assertConfigured({ ...configured, endpoints: [] })).toThrow(/not configured/);
+    expect(() => assertConfigured({ ...configured, endpoints: [], agentLanguage: "EN" })).not.toThrow();
+    for (const change of [{ baseUrl: "" }, { model: "" }]) {
+      expect(endpointSchema.safeParse({ ...configured.endpoints[0], ...change }).success).toBe(false);
+    }
     // The inner agent command is only required by the ACP provider; the
     // direct Claude provider works without it.
     expect(() => assertConfigured({ ...configured, innerAgentCommand: [] })).not.toThrow();
@@ -547,4 +548,143 @@ describe("agent id env bridge", () => {
     ).toEqual({ KEEP_ME: "1" });
     expect(omitTranslationBridgeEnv({ KEEP_ME: "1" })).toEqual({ KEEP_ME: "1" });
   });
+});
+
+describe("one ordered list of services", () => {
+  const google = { protocol: "google-nmt", model: "nmt", apiKey: "second", baseUrl: GOOGLE_NMT_URL, name: "Google" };
+  const custom = { ...configured.endpoints[0], name: "Local", apiKey: "third" };
+  it.each([0, 1, 2])("upgrades v1 at position %i with credentials and tuning attached to the right service", position => {
+    const v1 = {
+      endpointBaseUrl: "http://192.168.1.22/v1", endpointApiKey: "first", endpointModel: "example",
+      endpointFastMode: true, translationReasoningEffort: "high", primaryPosition: position,
+      fallbackEndpoints: [google, custom], userLanguage: "ja", translateAllTimelines: true,
+      innerAgentCommand: ["path with spaces", "--role", "test workflow"],
+    };
+    const migrated = translateSettings.schema.parse(migrateSettings(v1, 1));
+    const expected: unknown[] = [google, custom];
+    expected.splice(position, 0, { protocol: "responses", baseUrl: v1.endpointBaseUrl,
+      apiKey: "first", model: "example", fastMode: true, reasoningEffort: "high" });
+    expect(migrated.endpoints).toEqual(expected);
+    expect(migrated.translateAllTimelines).toBe(position === 0);
+    expect(migrated.userLanguage).toBe("ja");
+    expect(migrated.innerAgentCommand).toEqual(v1.innerAgentCommand);
+    expect(migrated).not.toHaveProperty("primaryPosition");
+    expect(migrated).not.toHaveProperty("endpointApiKey");
+    expect(migrated).not.toHaveProperty("fallbackEndpoints");
+  });
+  it("supports Google as the only service and does not silently drop a partially configured key", () => {
+    expect(translateSettings.schema.parse(migrateSettings({ fallbackEndpoints: [google] }, 1)).endpoints).toEqual([google]);
+    const missing = translateSettings.schema.parse(migrateSettings({ endpointApiKey: "private" }, 1));
+    expect(missing.endpoints[0].apiKey).toBe("private");
+    expect(() => assertConfigured(missing)).toThrow("not configured");
+    expect(translateSettings.schema.safeParse({ endpoints: Array(6).fill(google) }).success).toBe(false);
+    for (const change of [{ fastMode: true }, { reasoningEffort: "high" }]) {
+      expect(translateSettings.schema.safeParse({ endpoints: [{ ...google, ...change }] }).success).toBe(false);
+    }
+  });
+  it("treats equivalent tags as equal without flattening explicit regional conversions", () => {
+    for (const [a,b] of [["en", "English"], ["英文", "en"], ["zh_CN", "中文"], ["FR", "fr"], ["pt-BR","pt_br"]]) {
+      expect(sameLanguage(a,b)).toBe(true);
+    }
+    for (const [a,b] of [["en-US","en-GB"], ["zh-CN","zh-TW"], ["pt-PT","pt-BR"], ["en", "de"]]) {
+      expect(sameLanguage(a,b)).toBe(false);
+    }
+  });
+});
+
+it("keeps a scheme-less v1 row repairable but never sends native text to the next service", () => {
+  const v1 = { endpointBaseUrl: "example.org", endpointApiKey: "secret", endpointModel: "test",
+    fallbackEndpoints: configured.endpoints, translateAllTimelines: true };
+  const v2 = translateSettings.schema.parse(migrateSettings(v1, 1));
+  expect(v2.endpoints[0]).toMatchObject({ baseUrl: "example.org", apiKey: "secret" });
+  expect(visibleEndpoints(v2, "translate-claude")).toEqual(configured.endpoints);
+  expect(visibleEndpoints(v2, "codex")).toEqual([]);
+  expect(visibleEndpoints(v2, undefined)).toEqual([]);
+  const empty = translateSettings.schema.parse(migrateSettings({ fallbackEndpoints: configured.endpoints, translateAllTimelines: true }, 1));
+  expect(empty.translateAllTimelines).toBe(false);
+});
+
+it("keeps an @ in a gateway path when migrating both service positions", () => {
+  const endpointBaseUrl = "https://demo.invalid/@team/v1";
+  const fallback = { baseUrl: endpointBaseUrl, apiKey: "", protocol: "responses", model: "backup" };
+  const migrated = migrateSettings({ endpointBaseUrl, endpointModel: "main", fallbackEndpoints: [fallback] }, 1);
+  expect(migrated.endpoints.map(e => e.baseUrl)).toEqual([endpointBaseUrl, endpointBaseUrl]);
+});
+
+it.each(["https://user:pass@demo.invalid/v1", "user:pass@demo.invalid", "https:/bad", "file:///tmp", "host?key=secret", "host#secret"])(
+  "does not relax URL safety for an incomplete saved service (%s)", endpointBaseUrl => {
+    for (const endpointModel of ["", "model"]) {
+      const migrate = () => migrateSettings({ endpointBaseUrl, endpointApiKey: "secret", endpointModel }, 1);
+      expect(migrate).toThrow("Repair endpointBaseUrl");
+      expect(migrate).not.toThrow(/secret|demo.invalid|user:pass/);
+    }
+  });
+
+
+describe("regional language pairs", () => {
+  const nmt = { baseUrl: GOOGLE_NMT_URL, apiKey: "fake", model: "nmt", protocol: "google-nmt" as const };
+  const tllm = { ...nmt, model: translationLlmModel("demo-project") };
+  const chat = configured.endpoints[0];
+  const canProbe = (endpoint: typeof chat, source: string, target: string) =>
+    endpointTestRpc.input.safeParse({ id: "trial", endpoint, pair: { source, target }, sample: "Check this." }).success;
+
+  it("skips translation and probes for language aliases without collapsing regional variants", () => {
+    for (const [source, target] of [[" Japanese ", "ja"], ["日本語", "JA"], ["Korean", "한국어"], ["French", "fr"]]) {
+      expect(() => assertConfigured(translateSettings.schema.parse({ userLanguage: source, agentLanguage: target }))).not.toThrow();
+      expect(canProbe(chat, source, target)).toBe(false);
+    }
+    expect(canProbe(chat, "Portuguese", "pt-BR")).toBe(true);
+  });
+
+  it("keeps malformed saved keys editable but rejects draft probes", () => {
+    for (const service of [chat, nmt]) {
+      for (const apiKey of ["first\nsecond", "first\rsecond", "abc\0def", "abc密钥"]) {
+        const endpoint = { ...service, apiKey };
+        expect(translateSettings.schema.parse({ endpoints: [endpoint, chat] }).endpoints[0].apiKey).toBe(apiKey);
+        expect(canProbe(endpoint, "en", "ja")).toBe(false);
+      }
+      expect(endpointSchema.parse({ ...service, apiKey: " key\n" }).apiKey).toBe("key");
+    }
+    expect(canProbe({ ...chat, apiKey: "" }, "en", "ja")).toBe(true);
+  });
+
+  it("retains malformed keys in both migration positions for repair", () => {
+    const apiKey = "first\nsecond";
+    const v1 = { endpointBaseUrl: chat.baseUrl, endpointModel: "test", endpointApiKey: apiKey, fallbackEndpoints: [{ ...nmt, apiKey }] };
+    expect(translateSettings.schema.parse(migrateSettings(v1, 1)).endpoints.map(e => e.apiKey)).toEqual([apiKey, apiKey]);
+  });
+
+  it("requires a compatible LLM for explicit English regional conversion", () => {
+    const settings = translateSettings.schema.parse({ userLanguage: "en_US", agentLanguage: "en-GB", endpoints: [nmt, tllm] });
+    expect(() => assertConfigured(settings)).toThrow("language pair");
+    for (const service of [nmt, tllm]) expect(canProbe(service, "en_US", "en-GB")).toBe(false);
+    settings.endpoints.push(chat);
+    expect(() => assertConfigured(settings)).not.toThrow();
+    expect(canProbe(chat, "en_US", "en-GB")).toBe(true);
+    expect(visibleEndpoints(settings, "translate-claude")).toEqual([chat]);
+    expect(visibleEndpoints(settings, "codex")).toEqual([]);
+  });
+
+  it("preserves other regional pairs and distinguishes NMT from Translation LLM for regional English", () => {
+    for (const service of [nmt, tllm]) {
+      expect(canProbe(service, "zh-CN", "zh-TW")).toBe(true);
+      expect(canProbe(service, "pt-PT", "pt-BR")).toBe(true);
+      expect(canProbe(service, "EN_us", "en-US")).toBe(false);
+    }
+    expect(canProbe(nmt, "fr", "en-GB")).toBe(false);
+    expect(canProbe(tllm, "fr", "en-GB")).toBe(true);
+    expect(canProbe(nmt, "en-US", "fr")).toBe(false);
+    expect(canProbe(tllm, "en-US", "fr")).toBe(true);
+  });
+});
+
+it("keeps all-paused settings editable and individually testable without an automatic route", () => {
+  const settings = translateSettings.schema.parse({
+    ...configured, endpoints: configured.endpoints.map(e => ({ ...e, enabled: false })),
+  });
+  expect(visibleEndpoints(settings, "translate-codex")).toEqual([]);
+  expect(() => assertConfigured(settings)).not.toThrow();
+  expect(endpointTestRpc.input.safeParse({
+    id: "trial", endpoint: settings.endpoints[0], pair: { source: "en", target: "de" }, sample: "Check this.",
+  }).success).toBe(true);
 });

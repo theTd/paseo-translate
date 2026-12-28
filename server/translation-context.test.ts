@@ -12,11 +12,7 @@ import {
 } from "../shared/translate";
 
 const values: TranslateSettingsValues = {
-  endpointBaseUrl: "https://llm.example/v1",
-  endpointApiKey: "key",
-  endpointModel: "mt",
-  endpointProtocol: "chat-completions" as const,
-  translationReasoningEffort: "default" as const,
+  endpoints: [{ baseUrl: "https://llm.example/v1", apiKey: "key", model: "mt", protocol: "chat-completions" }],
   translationSystemPrompt: "",
   translationDomainContext: "",
   translationExtraRules: "",
@@ -454,5 +450,50 @@ describe("translation context manager", () => {
     // mid-text and fail this shape.
     const firstUser = captured.split("\n=>\n")[0] ?? "";
     expect(firstUser).toMatch(/^[UR]\d+: [ur]+$/);
+  });
+});
+
+describe("eligible compaction services", () => {
+  const google = { baseUrl: "https://translation.googleapis.com/language/translate/v2",
+    protocol: "google-nmt" as const, model: "nmt", apiKey: "fixture" };
+  const llm = { ...values.endpoints[0], fastMode: true, reasoningEffort: "high" as const };
+
+  it.each([
+    { provider: "translate-claude", endpoints: [google], same: false },
+    { provider: "translate-codex", endpoints: [llm], same: true },
+    { provider: "native", endpoints: [google, llm], same: false },
+    { provider: undefined, endpoints: [google, llm], same: false },
+  ])("does not leak context to an ineligible destination: %j", async ({ provider, endpoints, same }) => {
+    const clock = fakeClock();
+    const calls: string[] = [];
+    const manager = createTranslationContextManager({
+      now: clock.now, sweepIntervalMs: 0, fetchFn: compactionFetch(calls),
+      loadConfig: async () => ({ ...values, endpoints, translationContextMaxChars: 1,
+        agentLanguage: same ? "EN" : "de" }),
+    });
+    manager.record("scope", "user-to-agent", "Hello", "Hallo", provider);
+    clock.advance(11 * 60_000);
+    await manager.sweep();
+    expect(calls).toEqual([]);
+  });
+
+  it("filters Google before compaction while preserving the chosen LLM options", async () => {
+    const clock = fakeClock();
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const manager = createTranslationContextManager({
+      now: clock.now, sweepIntervalMs: 0,
+      loadConfig: async () => ({ ...values, endpoints: [google, llm], translationContextMaxChars: 1 }),
+      fetchFn: async (url, init) => {
+        calls.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+        return Response.json({ choices: [{ message: { content: "Memory" } }] });
+      },
+    });
+    manager.record("scope", "user-to-agent", "Hello", "Hallo", "translate-acp");
+    clock.advance(11 * 60_000);
+    await manager.sweep();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe(llm.baseUrl + "/chat/completions");
+    expect(calls[0].body).toMatchObject({ service_tier: "fast", reasoning_effort: "high" });
+    expect(manager.snapshot("scope", "user-to-agent", { hardCapChars: 100 }).memory).toBe("Memory");
   });
 });

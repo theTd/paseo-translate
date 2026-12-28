@@ -95,6 +95,31 @@ describe("translation backend contract", () => {
 });
 
 describe("prompt deadlines", () => {
+  it("leaves time for the backup after a stuck hidden query and primary", async () => {
+    const { createTranslationClient } = await import("./translation-fallback");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const backend = createHttpTranslationBackend();
+      backend.complete = () => new Promise(() => {});
+      const fetchFn = vi.fn<typeof fetch>()
+        .mockImplementationOnce(async (_, init) => new Promise((_, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("timeout")));
+        }))
+        .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: "finished" } }] }));
+      const primary = { baseUrl: "https://a.example", model: "a", apiKey: "", protocol: "responses" as const };
+      const backup = { baseUrl: "https://b.example", model: "b", apiKey: "", protocol: "chat-completions" as const };
+      const client = createTranslationClient([primary, backup], { timeoutMs: 3000, fetchFn });
+      const result = completeWithHiddenBackend(backend, {
+        messages: [], signal: new AbortController().signal, client,
+      }, 3000, Date.now() + 6000);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(fetchFn.mock.calls[1]?.[0]).toBe("https://b.example/chat/completions");
+      await expect(result).resolves.toBe("finished");
+    } finally { vi.useRealTimers(); }
+  });
+
   it("never bills HTTP on a hidden-session cancellation or a stopped prompt", async () => {
     const backend = createHttpTranslationBackend();
     const controller = new AbortController();

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   PROVIDER_CAPABILITIES,
   ProviderEventSchema,
@@ -14,7 +14,7 @@ import { withNotificationTranslation } from "./notification-provider";
 import { createTranslateStreamManager, type TranslatorDeps } from "./translate";
 import { createMemoryTranslationCacheStore } from "./translation-cache-store";
 import { createTranslationInflightRegistry } from "./translation-inflight";
-import { translateSettings, unwrapTranslationInput } from "../shared/translate";
+import { TRANSLATE_PROVIDER_IDS, translateSettings, unwrapTranslationInput } from "../shared/translate";
 import { isNotificationPreview, notificationFallback } from "../shared/notification-preview";
 
 function deferred<T>() {
@@ -39,9 +39,7 @@ async function harness(
   } = {},
 ) {
   let values = translateSettings.schema.parse({
-    endpointBaseUrl: "https://translation.example/v1",
-    endpointModel: "translator",
-    endpointProtocol: "chat-completions",
+    endpoints: [{ baseUrl: "https://translation.example/v1", model: "translator", apiKey: "", protocol: "chat-completions" }],
     userLanguage: options.language ?? "zh-CN",
     agentLanguage: "en",
     translateNotifications: options.enabled ?? true,
@@ -198,6 +196,83 @@ function completionBody(events: ProviderEvent[]): string {
 }
 
 describe("notification provider", () => {
+  it.each(TRANSLATE_PROVIDER_IDS)("uses the registered %s route for notification previews", async provider => {
+    const h = await harness();
+    const values = await h.deps.loadConfig();
+    const endpoint = "https://notification-backup.example/v1";
+    const calls: string[] = [];
+    h.deps.providerFor = () => provider;
+    h.deps.loadConfig = async () => ({
+      ...values,
+      endpoints: [{ baseUrl: endpoint, protocol: "chat-completions", model: "other", apiKey: "test" }, ...values.endpoints],
+    });
+    h.deps.fetchFn = async url => {
+      calls.push(String(url));
+      if (String(url).startsWith(endpoint)) return new Response("", { status: 402 });
+      return Response.json({ choices: [{ message: { content: "任务完成" } }] });
+    };
+    try {
+      await h.open();
+      h.turn("started");
+      h.text("Done");
+      h.turn("completed");
+      await h.flush();
+      expect(completionBody(h.events)).toBe("任务完成");
+      expect(calls).toEqual([endpoint + "/chat/completions", values.endpoints[0].baseUrl + "/chat/completions"]);
+    } finally { await h.connection.close(); }
+  });
+
+  it.each([true, false])("waits for a backup after the first timeout (shared reply: %s)", async shared => {
+    const h = await harness({ replyTranslationEnabled: shared });
+    const values = await h.deps.loadConfig();
+    values.translationTimeoutMs = 1000;
+    values.endpoints.push({ ...values.endpoints[0], baseUrl: "https://second.example" });
+    h.deps.providerFor = () => "translate-claude";
+    const fetchFn = vi.fn<typeof fetch>().mockImplementationOnce(async (_, init) =>
+      new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("timeout")))))
+      .mockImplementationOnce(async () => {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        return Response.json({ choices: [{ message: { content: "已完成" } }] });
+      });
+    h.deps.fetchFn = fetchFn;
+    await h.open();
+    vi.useFakeTimers();
+    try {
+      h.turn("started");
+      h.text("Finished");
+      h.turn("completed");
+      const flushed = h.flush();
+      await vi.advanceTimersByTimeAsync(1001);
+      expect(h.previews()).toHaveLength(0);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(100);
+      await flushed;
+      expect(completionBody(h.events)).toBe("已完成");
+    } finally { vi.useRealTimers(); await h.connection.close(); }
+  });
+
+  it("keeps a single preview timeout when only the first service is visible", async () => {
+    const response = deferred<string>();
+    const h = await harness({ translate: () => response.promise });
+    const values = await h.deps.loadConfig();
+    values.translationTimeoutMs = 1000;
+    values.endpoints.push({ ...values.endpoints[0], baseUrl: "https://second.example" });
+    await h.open();
+    vi.useFakeTimers();
+    try {
+      h.turn("started");
+      h.text("Finished");
+      h.turn("completed");
+      const flushed = h.flush();
+      await vi.advanceTimersByTimeAsync(999);
+      expect(h.previews()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.previews()).toHaveLength(1);
+      await flushed;
+      expect(completionBody(h.events)).toBe(notificationFallback("zh-CN", "finished"));
+    } finally { response.resolve("Late"); vi.useRealTimers(); await h.connection.close(); }
+  });
+
   it("preserves open ordering and advertises the plugin timeline capability", async () => {
     const h = await harness();
     await h.open();
@@ -337,6 +412,19 @@ describe("notification provider", () => {
     await h.flush();
     expect(h.requests).toEqual(["## Done\n\n**Tests** passed."]);
     expect(completionBody(h.events)).toBe(notificationFallback("zh", "finished"));
+    await h.connection.close();
+  });
+
+  it("does not add a duplicate assistant preview for equivalent languages", async () => {
+    const h = await harness({ language: "English", pluginTimeline: false });
+    await h.open();
+    h.turn("started");
+    h.text("Done");
+    h.turn("completed");
+    await h.flush();
+    expect(h.requests).toEqual([]);
+    expect(h.previews()).toEqual([]);
+    expect(completionBody(h.events)).toBe("Done");
     await h.connection.close();
   });
 
@@ -586,6 +674,34 @@ describe("notification provider", () => {
     await h.connection.close();
   });
 
+  it("keeps opted-in notifications generic if a same-language settings read later fails", async () => {
+    const h = await harness({ language: "en" });
+    await h.open();
+    h.turn("started", "initial");
+    h.text("Visible");
+    h.turn("completed", "initial");
+    await h.flush();
+    expect(h.previews()).toHaveLength(0);
+    h.failConfig();
+    h.turn("started");
+    h.receive({
+      type: "session.permission", sessionId: "s",
+      request: {
+        id: "p", name: "shell", kind: "tool", title: "Private", description: "Details", input: {},
+        actions: [{ id: "yes", label: "Allow", behavior: "allow" }],
+      },
+    });
+    h.text("Private response");
+    h.turn("completed");
+    await h.flush();
+    expect(h.events.find(event => event.type === "session.permission")).toMatchObject({
+      request: { title: notificationFallback("en", "permission"), description: "" },
+    });
+    expect(completionBody(h.events)).toBe(notificationFallback("en", "finished"));
+    expect(h.requests).toHaveLength(0);
+    await h.connection.close();
+  });
+
   it("lets another session finish while one translation is blocked", async () => {
     const blocked = deferred<string>();
     const entered = deferred<void>();
@@ -760,6 +876,7 @@ describe("notification preview shares the reply translation", () => {
               controller.enqueue(encoder.encode(sse(head)));
               await release.promise;
               controller.enqueue(encoder.encode(sse(tail)));
+              controller.enqueue(encoder.encode("data: [DONE]\n\n"));
               controller.close();
             },
           }) as unknown as ConstructorParameters<typeof Response>[0],
@@ -791,6 +908,7 @@ describe("notification preview shares the reply translation", () => {
           start(controller) {
             controller.enqueue(encoder.encode(sse("# ")));
             controller.enqueue(encoder.encode(sse(`Title\n\n${"甲".repeat(300)}`)));
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
             controller.close();
           },
         }) as unknown as ConstructorParameters<typeof Response>[0],

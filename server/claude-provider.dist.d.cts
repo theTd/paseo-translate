@@ -7,6 +7,7 @@ import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
  * daemon compiler's dependency walk, which is what the bundle avoids.
  */
 export declare function createTranslateClaudeProvider(deps: {
+  providerFor?: (contextKey?: string) => string | undefined;
   forkCoordinator?: import("./claude-fork-coordinator").ClaudeForkCoordinator;
   cacheCoordinator?: import("./claude-cache-compaction").ClaudeCacheCompactionCoordinator;
   /** Loads validated translate settings; rejects while unconfigured. */

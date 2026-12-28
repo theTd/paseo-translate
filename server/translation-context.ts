@@ -1,4 +1,5 @@
-import { completeStreamFirst, createLlmClient, type ChatMessage } from "./llm-client";
+import { createTranslationClient } from "./translation-fallback";
+import { completeStreamFirst, type ChatMessage } from "./llm-client";
 import { createStepTracer } from "./memory-probe";
 
 /**
@@ -9,6 +10,8 @@ const step = createStepTracer();
 import type { TranslationCacheStore } from "./translation-cache-store";
 import type { PromptCacheKeyManager } from "./prompt-cache-key";
 import {
+  visibleEndpoints,
+  sameLanguage,
   resolveLanguagePair,
   unwrapTranslationInput,
   wrapTranslationInput,
@@ -51,6 +54,7 @@ export interface TranslationContextManagerDeps {
 }
 
 interface ScopeState {
+  provider?: string;
   memory: string;
   turns: Record<TranslateDirection, TranslationTurn[]>;
   /** Sum of kept turn text lengths across both directions. */
@@ -191,29 +195,33 @@ export function createTranslationContextManager(deps: TranslationContextManagerD
   }
 
   async function compact(scopeKey: string, state: ScopeState, values: TranslateSettingsValues) {
+    // Restrict visibility before filtering: a Google-only scope may never
+    // send a transcript to a different service just to compact its memory.
+    const eligible = (settings: TranslateSettingsValues) => {
+      return visibleEndpoints(settings, state.provider).filter(e => e.protocol !== "google-nmt");
+    };
+    const endpoints = eligible(values);
+    if (!endpoints.length) return;
     state.compacting = true;
     try {
-      const client = createLlmClient(
-        {
-          baseUrl: values.endpointBaseUrl,
-          apiKey: values.endpointApiKey,
-          model: values.endpointModel,
-          timeoutMs: values.translationTimeoutMs,
-          reasoningEffort: values.translationReasoningEffort,
-          protocol: values.endpointProtocol,
-          fastMode: values.endpointFastMode,
-          ...(deps.promptCacheKeys !== undefined
-            ? { promptCacheKey: deps.promptCacheKeys.resolve(scopeKey).key }
-            : {}),
+      const client = createTranslationClient(endpoints, {
+        positions: endpoints.map(endpoint => values.endpoints.indexOf(endpoint) + 1),
+        timeoutMs: values.translationTimeoutMs,
+        fetchFn: deps.fetchFn,
+        promptCacheKey: values.endpoints[0] === endpoints[0] ? deps.promptCacheKeys?.resolve(scopeKey).key : undefined,
+        currentSettings: async () => {
+          const current = await deps.loadConfig();
+          if (!current.translationContextEnabled || current.userLanguage !== values.userLanguage ||
+              current.agentLanguage !== values.agentLanguage) return undefined;
+          return { ...current, endpoints: eligible(current) };
         },
-        { fetchFn: deps.fetchFn },
-      );
+      });
       // Revision captured before the endpoint await: a record() landing
       // mid-compaction produced a turn the distilled memory never saw, so the
       // scope must stay dirty and re-arm the idle policy instead of going
       // clean with a stale memory.
       const revision = nextSequence;
-      const memory = await completeStreamFirst(client, buildCompactionMessages(state, values));
+      const memory = await completeStreamFirst(client, buildCompactionMessages(state, values), undefined, { buffered: true });
       const trimmed = memory.trim();
       if (trimmed.length === 0) return;
       state.memory = trimmed.slice(0, CONTEXT_MEMORY_LIMIT);
@@ -234,7 +242,7 @@ export function createTranslationContextManager(deps: TranslationContextManagerD
 
   async function sweep(): Promise<void> {
     const values = await deps.loadConfig();
-    if (!values.translationContextEnabled) return;
+    if (!values.translationContextEnabled || sameLanguage(values.userLanguage, values.agentLanguage)) return;
     const idleMs = values.translationContextIdleMinutes * 60_000;
     const evictAfterMs = Math.max(idleMs, SCOPE_EVICT_MIN_IDLE_MS);
     const timestamp = now();
@@ -302,6 +310,7 @@ export function createTranslationContextManager(deps: TranslationContextManagerD
       direction: TranslateDirection,
       user: string,
       assistant: string,
+      provider?: string,
     ): void {
       const state = scopeState(scopeKey);
       const turn: TranslationTurn = { user, assistant };
@@ -309,6 +318,9 @@ export function createTranslationContextManager(deps: TranslationContextManagerD
       nextSequence += 1;
       state.turns[direction].push(turn);
       state.chars += user.length + assistant.length;
+      // A later close or history-cache eviction must not change the owner
+      // of a pending compaction. Credentials are always loaded at execution.
+      state.provider = provider;
       state.dirty = true;
       state.lastActivityAt = now();
     },

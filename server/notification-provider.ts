@@ -9,6 +9,8 @@ import {
   isDataUriImageOnlyText,
   isProviderImageMarkdown,
   resolveTranslationContextKey,
+  sameLanguage,
+  visibleEndpoints,
   type TranslateSettingsValues,
 } from "../shared/translate";
 import { requiresHostRenderer } from "../shared/host-rendered-message";
@@ -18,6 +20,7 @@ import {
   notificationFallback,
 } from "../shared/notification-preview";
 import { createTranslator, type TranslatorDeps } from "./translate";
+import { routeTimeoutMs } from "./translation-fallback";
 import { createStepTracer } from "./memory-probe";
 import { inlineText, parseMarkdownBlocks, type BlockNode } from "../shared/markdown-parse";
 
@@ -57,7 +60,7 @@ interface NotificationSession {
    * replayed track timelines.
    */
   notificationEligible: boolean;
-  values: TranslateSettingsValues | null;
+  notificationLanguage: string | null;
   abort: AbortController;
 }
 
@@ -98,7 +101,7 @@ export function withNotificationTranslation(
             closed: false,
             pending: Promise.resolve(),
             notificationEligible: true,
-            values: null,
+            notificationLanguage: null,
             terminationReceived: false,
             abort: new AbortController(),
           };
@@ -106,13 +109,16 @@ export function withNotificationTranslation(
         }
         return session;
       };
-      const loadValues = async (session: NotificationSession) => {
+      const loadPreviewPolicy = async (session: NotificationSession) => {
         try {
-          session.values = await deps.loadConfig();
-          return session.values;
+          const values = await deps.loadConfig();
+          // A matching language skips the preview without revoking notification opt-in.
+          session.notificationLanguage = values.translateNotifications ? values.userLanguage : null;
+          if (!values.translateNotifications || sameLanguage(values.userLanguage, values.agentLanguage)) return null;
+          return { language: values.userLanguage, values };
         } catch {
           // A previously enabled session must not leak source text when settings become invalid.
-          return session.values;
+          return session.notificationLanguage === null ? null : { language: session.notificationLanguage, values: null };
         }
       };
       /** Plain-text excerpt of a source the app does not translate itself. */
@@ -152,8 +158,8 @@ export function withNotificationTranslation(
        * — the reply renderer's own cache key — so opening the conversation
        * afterwards is a cache hit (or joins the still-running request)
        * rather than a second translation. The wait ends as soon as enough
-       * translated text exists for the preview, or after one endpoint
-       * timeout; the current row keeps translating into the cache, while
+       * translated text exists for the preview, or after one route budget.
+       * The current row keeps translating into the cache, while
        * later rows are left to the app (they may never be read). With reply
        * translation off the app never reads those entries, so every row
        * uses the bounded plain-text excerpt instead.
@@ -184,7 +190,9 @@ export function withNotificationTranslation(
           };
           // A partial translation is still a faithful preview (it is clipped
           // anyway); only an empty one falls back to the generic message.
-          const timer = setTimeout(() => finish(plainSoFar(partial), false), values.translationTimeoutMs);
+          const endpoints = visibleEndpoints(values, deps.providerFor?.(session.contextKey));
+          const budget = routeTimeoutMs(values.translationTimeoutMs, endpoints.length);
+          const timer = setTimeout(() => finish(plainSoFar(partial), false), budget);
           const onAbort = () => finish("", false);
           signal.addEventListener("abort", onAbort, { once: true });
           void (async () => {
@@ -286,10 +294,11 @@ export function withNotificationTranslation(
         }
         if (session.notificationEligible && event.type === "session.permission") {
           if (epoch !== session.epoch) return;
-          const values = await loadValues(session);
-          if (values?.translateNotifications) {
-            const source = permissionSummary(event.request);
-            const title = await permissionPreview(source, session, values, signal);
+          const policy = await loadPreviewPolicy(session);
+          if (policy) {
+            const title = policy.values
+              ? await permissionPreview(permissionSummary(event.request), session, policy.values, signal)
+              : notificationFallback(policy.language, "permission");
             if (closed || session.closed || epoch !== session.epoch) return;
             emit({ ...event, request: { ...event.request, title, description: "" } });
             return;
@@ -309,8 +318,8 @@ export function withNotificationTranslation(
             return;
           }
           if (event.state === "completed") {
-            const values = await loadValues(session);
-            if (values?.translateNotifications) {
+            const policy = await loadPreviewPolicy(session);
+            if (policy) {
               if (!supportsPluginTimeline) {
                 // This can only happen if an older host enables the setting after session open.
                 emit({
@@ -324,7 +333,9 @@ export function withNotificationTranslation(
                 session.lastEndedTurnId = event.turnId;
                 return;
               }
-              const text = await finishedPreview([...session.run.values()], session, values, signal);
+              const text = policy.values
+                ? await finishedPreview([...session.run.values()], session, policy.values, signal)
+                : notificationFallback(policy.language, "finished");
               if (closed || session.closed) return;
               if (epoch !== session.epoch) {
                 session.turnId = null;
@@ -408,8 +419,8 @@ export function withNotificationTranslation(
             // notifications and their last assistant text is consumed as run
             // output, so preview rows there would only corrupt it.
             session.notificationEligible = input.config.persist !== false;
-            const values = await loadValues(session);
-            if (values?.translateNotifications && !supportsPluginTimeline && session.notificationEligible) {
+            const policy = await loadPreviewPolicy(session);
+            if (policy && !supportsPluginTimeline && session.notificationEligible) {
               requestSessions.delete(input.requestId);
               throw new Error("Notification previews require Paseo timeline.plugin support");
             }

@@ -38,11 +38,10 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
 }));
 
 const values: TranslateSettingsValues = {
-  endpointBaseUrl: "https://llm.example/v1",
-  endpointApiKey: "key",
-  endpointModel: "mt",
-  endpointProtocol: "chat-completions" as const,
-  translationReasoningEffort: "default" as const,
+  endpoints: [{
+    baseUrl: "https://llm.example/v1", apiKey: "key", model: "mt",
+    protocol: "chat-completions", reasoningEffort: "default",
+  }],
   translationSystemPrompt: "",
   translationDomainContext: "",
   translationExtraRules: "",
@@ -328,6 +327,7 @@ async function createHarness(
   const { claudeVersion, ...settings } = overrides ?? {};
   const loadConfig = vi.fn(async () => ({ ...values, ...settings }));
   const provider = createTranslateClaudeProvider({
+    providerFor: () => "translate-claude",
     resolveVersion: async () => claudeVersion,
     loadConfig,
     fetchFn,
@@ -418,8 +418,17 @@ describe("translate claude provider", () => {
     prompt.prompt.input.content.push({ type: "text", text: "World" });
     await send(prompt);
     await waitFor(events, (event) => event.type === "session.turn" && event.state === "completed");
-    const display = createTranslateHandler({ loadConfig: async () => values, cacheStore, fetchFn: async () => { throw new Error("Display must use the prompt cache"); } });
-    await expect(display({ text: "Hello\nWorld", direction: "user-to-agent" })).resolves.toEqual({ text: "DE(Hello)\nDE(World)" });
+    const deps = {
+      loadConfig: async () => values,
+      cacheStore,
+      providerFor: (id?: string) => id === openInput.sessionId ? "translate-claude" : undefined,
+      fetchFn: async () => { throw new Error("Display must use the prompt cache"); },
+    };
+    const text = "Hello\nWorld";
+    await expect(createTranslator(deps).restorePromptDisplay(text)).resolves.toBeUndefined();
+    const display = createTranslateHandler(deps);
+    await expect(display({ text, direction: "user-to-agent", sessionKey: openInput.sessionId }))
+      .resolves.toEqual({ text: "DE(Hello)\nDE(World)" });
     await registration.close();
   });
 

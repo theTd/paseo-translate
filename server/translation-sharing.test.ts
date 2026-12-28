@@ -1,3 +1,4 @@
+import { classifyTranslationError, TRANSLATION_BUSY_MESSAGE } from "../shared/translation-retry";
 import { describe, expect, it, vi } from "vitest";
 import {
   translateSettings,
@@ -8,6 +9,7 @@ import { createTranslateStreamManager, createTranslator, type TranslatorDeps } f
 import { createMemoryTranslationCacheStore } from "./translation-cache-store";
 import { createTranslationInflightRegistry } from "./translation-inflight";
 import { createTranslationContextManager } from "./translation-context";
+import { createUpstreamGate } from "./translation-upstream";
 import { createTranslationSessionManager } from "./translation-session";
 import type { TranslationBackend } from "./translation-backend";
 
@@ -74,12 +76,12 @@ function heldFetch(calls: HeldCall[], gate: Promise<void>, map: (text: string) =
   }) as typeof fetch;
 }
 
+const firstEndpoint = { baseUrl: "https://llm.example/v1", model: "mt", apiKey: "", protocol: "chat-completions" as const };
+
 function settingsValues(overrides: Partial<TranslateSettingsValues> = {}): TranslateSettingsValues {
   return {
     ...translateSettings.schema.parse({
-      endpointBaseUrl: "https://llm.example/v1",
-      endpointModel: "mt",
-      endpointProtocol: "chat-completions",
+      endpoints: [firstEndpoint],
       userLanguage: "de",
       agentLanguage: "en",
     }),
@@ -145,7 +147,8 @@ describe("one endpoint request per text across paths", () => {
       await gate.promise;
       return new Response(JSON.stringify({ choices: [{ message: { content: "From HTTP" } }] }), { status });
     });
-    const deps = sharedDeps(fetchFn);
+    const deps = sharedDeps(fetchFn, settingsValues({ claudePromptTranslationOptIn: true }));
+    deps.providerFor = () => "translate-claude";
     deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
     deps.sessionManager = createTranslationSessionManager({ idleSessionMs: 0 });
     const join = vi.spyOn(deps.inflight!, "join");
@@ -169,9 +172,35 @@ describe("one endpoint request per text across paths", () => {
     } finally { gate.resolve(); manager.dispose(); deps.sessionManager.close(); }
   });
 
+  it.each(["context", "opt-in"])("rechecks %s before starting a queued hidden prompt", async mode => {
+    const values = settingsValues({ translationContextEnabled: true, claudePromptTranslationOptIn: true });
+    const fetchFn = vi.fn(async () => new Response("Unexpected"));
+    const deps = sharedDeps(fetchFn, values);
+    deps.providerFor = () => "translate-claude";
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const upstream = deps.upstream = createUpstreamGate({ maxConcurrent: 1, priorityHeadroom: 0 });
+    const gate = deferred();
+    const blocker = upstream.run(() => gate.promise);
+    const hidden = vi.fn(async () => "Unexpected");
+    const result = createTranslator(deps).translate("Bitte prüfen", "user-to-agent", {
+      contextKey: "agent", priority: true,
+      promptBackend: { kind: "claude", complete: hidden, stream: hidden, close: async () => {} },
+    });
+    try {
+      await until(() => upstream.stats().priorityQueued === 1);
+      if (mode === "context") values.translationContextEnabled = false;
+      else values.claudePromptTranslationOptIn = false;
+      gate.resolve();
+      await expect(result).rejects.toThrow("settings changed");
+      expect(hidden).not.toHaveBeenCalled();
+      expect(fetchFn).not.toHaveBeenCalled();
+    } finally { gate.resolve(); await blocker; deps.context.dispose(); }
+  });
+
   it("stops the owner's hidden prompt even after display joins, without HTTP fallback", async () => {
     const fetchFn = vi.fn(async () => new Response("Unexpected"));
-    const deps = sharedDeps(fetchFn);
+    const deps = sharedDeps(fetchFn, settingsValues({ claudePromptTranslationOptIn: true }));
+    deps.providerFor = () => "translate-claude";
     deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
     const join = vi.spyOn(deps.inflight!, "join");
     const tr = createTranslator(deps);
@@ -203,7 +232,8 @@ describe("one endpoint request per text across paths", () => {
   it.each(["stop", "close"])("keeps a joined display's HTTP fallback alive on owner %s", async mode => {
     const calls: HeldCall[] = [];
     const gate = deferred();
-    const deps = sharedDeps(heldFetch(calls, gate.promise, () => "HTTP answer"));
+    const deps = sharedDeps(heldFetch(calls, gate.promise, () => "HTTP answer"), settingsValues({ claudePromptTranslationOptIn: true }));
+    deps.providerFor = () => "translate-claude";
     deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
     deps.sessionManager = createTranslationSessionManager({ idleSessionMs: 0 });
     const tr = createTranslator(deps);
@@ -234,7 +264,8 @@ describe("one endpoint request per text across paths", () => {
 
   it.each(["close", "sdk"])("retries a reopened prompt only after owner cancellation (%s)", async mode => {
     const fetchFn = vi.fn(async () => new Response("Unexpected"));
-    const deps = sharedDeps(fetchFn);
+    const deps = sharedDeps(fetchFn, settingsValues({ claudePromptTranslationOptIn: true }));
+    deps.providerFor = () => "translate-claude";
     deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
     const tr = createTranslator(deps);
     const lifetime = new AbortController();
@@ -282,7 +313,6 @@ describe("one endpoint request per text across paths", () => {
     const blocker = sessions.run("agent", "prompt", () => busy.promise);
     const prompt = tr.translate(text, "user-to-agent", {
       contextKey: "agent", priority: true,
-      promptBackend: { kind: "claude", complete: vi.fn(), stream: vi.fn(), close: async () => {} },
     });
     const failed = expect(prompt).rejects.toThrow("waiting for a running translation");
     const displayFailed = expect(display).rejects.toThrow();
@@ -409,84 +439,311 @@ describe("fail-closed prompt path joining a display translation", () => {
   it("keeps its own timeout as the hard bound", async () => {
     const calls: HeldCall[] = [];
     const never = new Promise<void>(() => undefined);
-    const deps = sharedDeps(
-      heldFetch(calls, never, (text) => text),
-      settingsValues({ translationTimeoutMs: 200 }),
-    );
-    const translator = createTranslator(deps);
+    const deps = sharedDeps(heldFetch(calls, never, (text) => text));
+    // Keep the display alive past the prompt deadline. A stream timeout
+    // should not race this test or need a redundant unary retry.
+    const translator = createTranslator({ ...deps, loadConfig: async () => settingsValues({ translationTimeoutMs: 200 }) });
     const manager = createTranslateStreamManager(deps, { coalesceDelayMs: 0 });
-    await manager.start({ text: "Hallo", direction: "user-to-agent", sessionKey: "a" });
+    const { jobId } = await manager.start({ text: "Hallo", direction: "user-to-agent", sessionKey: "a" });
     await until(() => calls.length === 1);
     const startedAt = Date.now();
     await expect(translator.translate("Hallo", "user-to-agent", { contextKey: "a" })).rejects.toThrow(
       "waiting for a running translation",
     );
     expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.signal?.aborted).toBe(false);
+    manager.cancel({ jobId });
     manager.dispose();
   });
 });
 
-describe("joined display recovery", () => {
-  async function joinDisplay(reply: () => Response) {
+describe("a live prompt joining interrupted display output", () => {
+  it.each([false, true])("replaces partial output once using a fresh unary answer (backup: %s)", async (withBackup) => {
     const gate = deferred();
-    const fetchFn = vi.fn(async () => { await gate.promise; return reply(); });
-    const deps = sharedDeps(fetchFn);
-    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const fetchFn = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
+      const body = new ReadableStream({
+        async start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'));
+          await gate.promise;
+          controller.error(new TypeError("connection reset"));
+        },
+      });
+      return new Response(body as unknown as ConstructorParameters<typeof Response>[0], {
+        headers: { "content-type": "text/event-stream" },
+      });
+    }).mockResolvedValueOnce(Response.json({ choices: [{ message: { content: "fresh answer" } }] }));
+    const deps = sharedDeps(fetchFn, settingsValues({
+      endpoints: withBackup
+        ? [firstEndpoint, { ...firstEndpoint, baseUrl: "https://backup.example", model: "b" }]
+        : [firstEndpoint],
+    }));
+    if (withBackup) deps.providerFor = () => "translate-claude";
     const join = vi.spyOn(deps.inflight!, "join");
-    const tr = createTranslator(deps);
-    const text = "Bitte prüfen";
+    const translator = createTranslator(deps);
+    const text = "Bitte repariere die Tests";
+    const opts = { contextKey: "agent" };
+    const partials: string[] = [];
+    const display = translator.translateStream(text, "user-to-agent", (delta) => partials.push(delta), opts);
+    await until(() => partials.length === 1);
+    const prompt = translator.translate(text, "user-to-agent", { ...opts, priority: true });
+    await until(() => join.mock.calls.some(([, options]) => Boolean(options?.recover)));
+    gate.resolve();
+    await expect(Promise.all([display, prompt])).resolves.toEqual(["fresh answer", "fresh answer"]);
+    expect(partials).toEqual(["partial"]);
+    expect(fetchFn.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).stream)).toEqual([true, false]);
+    await expect(translator.getCachedTranslation(text, "user-to-agent", opts)).resolves.toBe("fresh answer");
+    expect(deps.inflight!.stats().entries).toBe(0);
+  });
+
+  it("drops the repair attempt when the submitting prompt leaves before the stream breaks", async () => {
+    const registry = createTranslationInflightRegistry();
+    const gate = deferred();
+    const display = registry.start("key", async ({ progress }) => {
+      progress("partial");
+      await gate.promise;
+      throw Object.assign(new Error("connection lost"), { name: "TranslationStreamInterrupted" });
+    }, { display: true });
     const stop = new AbortController();
-    const hidden = vi.fn(async () => "Checked");
-    const lifetime = new AbortController();
-    const promptBackend: TranslationBackend = {
-      kind: "claude", closedSignal: lifetime.signal, complete: hidden, stream: hidden, close: async () => lifetime.abort(),
-    };
-    const display = tr.translateStream(text, "user-to-agent", () => {}, { contextKey: "a" });
-    await until(() => fetchFn.mock.calls.length > 0);
-    const prompt = tr.translate(text, "user-to-agent", {
-      contextKey: "a", priority: true, promptBackend, signal: stop.signal,
+    const recover = vi.fn(async () => "unexpected");
+    const prompt = registry.join("key", { recover, signal: stop.signal })!;
+    stop.abort();
+    await expect(prompt).rejects.toThrow("canceled");
+    gate.resolve();
+    await expect(display).rejects.toThrow("connection lost");
+    expect(recover).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    new Error("Translation endpoints unavailable (HTTP 503)"),
+    new Error("Translation endpoint returned HTTP 401"),
+    new Error("Translation endpoint stream exceeded 100 bytes"),
+    Object.assign(new Error("canceled"), { name: "LlmRequestCanceledError" }),
+  ])("does not replay a non-recoverable failure: %s", async (error) => {
+    const registry = createTranslationInflightRegistry();
+    const gate = deferred();
+    const display = registry.start("key", async ({ progress }) => {
+      progress("partial");
+      await gate.promise;
+      throw error;
+    }, { display: true });
+    const recover = vi.fn(async () => "unexpected");
+    const prompt = registry.join("key", { recover })!;
+    gate.resolve();
+    await expect(Promise.all([display, prompt])).rejects.toBe(error);
+    expect(recover).not.toHaveBeenCalled();
+  });
+});
+
+describe("display and prompt recovery lifetimes", () => {
+  const text = "Bitte repariere die Tests";
+  const backup = { baseUrl: "https://backup.example", model: "mt", apiKey: "", protocol: "chat-completions" as const };
+
+  async function joinDisplay(deps: TranslatorDeps, promptBackend?: TranslationBackend) {
+    const manager = createTranslateStreamManager(deps, { coalesceDelayMs: 0 });
+    const join = vi.spyOn(deps.inflight!, "join");
+    const stop = new AbortController();
+    const { jobId } = await manager.start({ text, direction: "user-to-agent", sessionKey: "agent" });
+    await until(() => deps.inflight!.stats().entries === 1);
+    const prompt = createTranslator(deps).translate(text, "user-to-agent", {
+      contextKey: "agent", priority: true, signal: stop.signal, promptBackend,
     });
     await until(() => join.mock.calls.some(([, options]) => Boolean(options?.recover)));
-    return { gate, fetchFn, prompt, display, hidden, stop, promptBackend };
+    return { manager, jobId, stop, prompt };
   }
 
-  it.each([400, 401, 402, 403, 404, 413, 422, 200])("fails closed after HTTP %i with no usable result", async status => {
-    const job = await joinDisplay(() => new Response("invalid", { status }));
-    job.gate.resolve();
-    expect((await Promise.allSettled([job.prompt, job.display])).map(result => result.status)).toEqual(["rejected", "rejected"]);
-    expect(job.hidden).not.toHaveBeenCalled();
+  it("keeps a Codex prompt's unary recovery alive for display after the prompt is canceled", async () => {
+    const gate = deferred();
+    const answer = deferred();
+    const calls: HeldCall[] = [];
+    const fetchFn = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
+      await gate.promise;
+      throw new TypeError("connection lost before output");
+    }).mockImplementation(heldFetch(calls, answer.promise, () => "recovered"));
+    const { manager, jobId, prompt, stop } = await joinDisplay(sharedDeps(fetchFn));
+    try {
+      gate.resolve();
+      await until(() => calls.length === 1);
+      stop.abort();
+      await expect(prompt).rejects.toThrow("canceled");
+      expect(calls[0]?.signal?.aborted).toBe(false);
+      expect(calls[0]?.stream).toBe(false);
+      answer.resolve();
+      await expect(pollUntilDone(manager, jobId)).resolves.toBe("recovered");
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    } finally { answer.resolve(); manager.dispose(); }
   });
 
-  it.each([408, 429, 503, "transport"] as const)("shares one hidden answer after %s", async status => {
-    const job = await joinDisplay(() => {
-      if (status === "transport") throw new TypeError("fetch failed");
+  it.each([401, 402, 413, 429, 503])("does not retry HTTP %i without a backup", async status => {
+    const gate = deferred();
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () => {
+      await gate.promise;
       return new Response("", { status });
     });
-    job.gate.resolve();
-    expect(await Promise.all([job.prompt, job.display])).toEqual(["Checked", "Checked"]);
-    expect(job.hidden).toHaveBeenCalledTimes(1);
+    const { manager, jobId, prompt } = await joinDisplay(sharedDeps(fetchFn));
+    try {
+      gate.resolve();
+      await expect(prompt).rejects.toThrow(`HTTP ${status}`);
+      await expect(pollUntilDone(manager, jobId)).rejects.toThrow(`HTTP ${status}`);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    } finally { manager.dispose(); }
   });
 
-  it("withdraws recovery when the submitting session stops while HTTP is pending", async () => {
-    const job = await joinDisplay(() => new Response("", { status: 503 }));
-    job.stop.abort();
-    await expect(job.prompt).rejects.toMatchObject({ name: "LlmRequestCanceledError" });
-    job.gate.resolve();
-    await expect(job.display).rejects.toThrow(/HTTP 503/);
-    expect(job.hidden).not.toHaveBeenCalled();
+  it("terminates a live reply job when its shared backend is canceled", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const deps = sharedDeps(fetchFn, settingsValues({ translationContextEnabled: true }));
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const canceled = async () => { throw Object.assign(new Error("canceled"), { name: "LlmRequestCanceledError" }); };
+    deps.backendFactory = { create: () => ({ kind: "codex", complete: canceled, stream: canceled, close: async () => {} }) };
+    const manager = createTranslateStreamManager(deps, { coalesceDelayMs: 0 });
+    try {
+      const { jobId } = await manager.start({ text: "Done.", direction: "agent-to-user", sessionKey: "agent" });
+      await expect(pollUntilDone(manager, jobId)).rejects.toThrow("canceled");
+      await expect(manager.poll({ jobId })).rejects.toThrow("Unknown translation job");
+      expect(fetchFn).not.toHaveBeenCalled();
+    } finally { manager.dispose(); }
   });
 
-  it.each(["stop", "close"])("cancels an active Claude recovery on owner %s", async mode => {
-    const job = await joinDisplay(() => new Response("", { status: 429 }));
-    job.hidden.mockImplementationOnce(() => new Promise<string>(() => {}));
-    job.gate.resolve();
-    await until(() => job.hidden.mock.calls.length === 1);
-    const done = Promise.allSettled([job.prompt, job.display]);
-    if (mode === "stop") job.stop.abort();
-    else await job.promptBackend.close();
-    for (const result of await done) {
-      expect(result).toMatchObject({ status: "rejected", reason: { name: "LlmRequestCanceledError" } });
+  it("does not join a pending hidden request after opting out", async () => {
+    const gate = deferred();
+    const values = settingsValues({ translationContextEnabled: true, claudePromptTranslationOptIn: true });
+    const deps = sharedDeps(heldFetch([], Promise.resolve(), () => "HTTP"), values);
+    deps.providerFor = () => "translate-claude";
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const hidden = vi.fn(async () => { await gate.promise; return "Hidden"; });
+    const translator = createTranslator(deps);
+    const pending = translator.translate(text, "user-to-agent", {
+      contextKey: "agent", promptBackend: { kind: "claude", complete: hidden, stream: hidden, close: async () => {} },
+    });
+    try {
+      await until(() => hidden.mock.calls.length === 1);
+      values.claudePromptTranslationOptIn = false;
+      const join = vi.spyOn(deps.inflight!, "join");
+      const display = translator.translate(text, "user-to-agent", { contextKey: "agent" });
+      await until(() => join.mock.calls.length > 0);
+      gate.resolve();
+      await expect(display).resolves.toBe("HTTP");
+    } finally {
+      gate.resolve();
+      await pending;
+      deps.context.dispose();
     }
-    expect(job.hidden).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not recover quota failure with hidden Claude after visible output", async () => {
+    const gate = deferred();
+    const deps = sharedDeps(async () => {
+      await gate.promise;
+      return new Response('data: {"choices":[{"delta":{"content":"partial"}}]}\n\ndata: {"error":{"code":"insufficient_quota"}}\n\n',
+        { headers: { "content-type": "text/event-stream" } });
+    }, settingsValues({ translationContextEnabled: true, claudePromptTranslationOptIn: true }));
+    deps.providerFor = () => "translate-claude";
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const hidden = vi.fn(async () => "Unexpected");
+    const { manager, prompt } = await joinDisplay(deps, { kind: "claude", complete: hidden, stream: hidden, close: async () => {} });
+    try {
+      gate.resolve();
+      await expect(prompt).rejects.toThrow("quota");
+      expect(hidden).not.toHaveBeenCalled();
+    } finally { manager.dispose(); deps.context.dispose(); }
+  });
+
+  it.each(["backup", "context", "opt-in", "generation", "route"])("blocks a hidden rescue after revoking %s", async mode => {
+    const gate = deferred();
+    let generation = 1;
+    const values = settingsValues({
+      endpoints: mode === "backup" || mode === "context" ? [firstEndpoint, backup] : [firstEndpoint],
+      translationContextEnabled: true, claudePromptTranslationOptIn: true,
+    });
+    const fetchFn = vi.fn(async () => { await gate.promise; return new Response("", { status: 429 }); });
+    const deps = sharedDeps(fetchFn, values);
+    deps.providerFor = () => "translate-claude";
+    deps.scopeGeneration = () => generation;
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const hidden = vi.fn(async () => "Unexpected");
+    const { manager, prompt } = await joinDisplay(deps, { kind: "claude", complete: hidden, stream: hidden, close: async () => {} });
+    try {
+      await until(() => fetchFn.mock.calls.length === 1);
+      if (mode === "backup") values.endpoints = [firstEndpoint];
+      if (mode === "route") values.endpoints = [backup];
+      if (mode === "context") values.translationContextEnabled = false;
+      if (mode === "opt-in") values.claudePromptTranslationOptIn = false;
+      if (mode === "generation") generation++;
+      gate.resolve();
+      await expect(prompt).rejects.toThrow("settings changed");
+      expect(hidden).not.toHaveBeenCalled();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    } finally { gate.resolve(); manager.dispose(); deps.context.dispose(); }
+  });
+
+  it.each([
+    ["private backend error", "retryable"],
+    ["Invalid translation response: private backend error", "fatal"],
+    [TRANSLATION_BUSY_MESSAGE, "busy"],
+  ])("keeps the first service failure and recovery classification for %s", async (reason, kind) => {
+    const gate = deferred();
+    const deps = sharedDeps(async () => { await gate.promise; throw new TypeError("private network error"); },
+      settingsValues({ endpoints: [firstEndpoint], translationContextEnabled: true, claudePromptTranslationOptIn: true }));
+    deps.providerFor = () => "translate-claude";
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const hidden = vi.fn(async () => { throw new Error(reason); });
+    const { manager, jobId, prompt } = await joinDisplay(deps, {
+      kind: "claude", complete: hidden, stream: hidden, close: async () => {},
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      gate.resolve();
+      const error = await prompt.catch(error => error.message);
+      expect(classifyTranslationError(error)).toBe(kind);
+      expect(error).toMatch(/#1 chat-completions: network.*recovery: failed/);
+      await expect(pollUntilDone(manager, jobId)).rejects.toThrow(/#1 chat-completions: network/);
+      expect(hidden).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/network.*recovery: failed/));
+      expect(JSON.stringify([error, warn.mock.calls])).not.toContain("private");
+    } finally { warn.mockRestore(); manager.dispose(); deps.context.dispose(); }
+  });
+
+  it.each(["disabled", "success", "failure", "stop", "close"])("recovers an exhausted route only via opt-in hidden Claude (%s)", async mode => {
+    const gate = deferred();
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () => {
+      await gate.promise;
+      return new Response("", { status: 429 });
+    });
+    const deps = sharedDeps(fetchFn, settingsValues({
+      endpoints: [firstEndpoint, backup], translationContextEnabled: true, claudePromptTranslationOptIn: mode !== "disabled",
+    }));
+    deps.providerFor = () => "translate-claude";
+    deps.context = createTranslationContextManager({ loadConfig: deps.loadConfig, sweepIntervalMs: 0 });
+    const lifetime = new AbortController();
+    const hidden = vi.fn(async () => {
+      if (mode === "failure") throw new Error("Translation timed out");
+      return mode === "success" ? "answer" : new Promise<string>(() => {});
+    });
+    const backend: TranslationBackend = {
+      kind: "claude", closedSignal: lifetime.signal, complete: hidden, stream: hidden, close: async () => lifetime.abort(),
+    };
+    const { manager, jobId, prompt, stop } = await joinDisplay(deps, mode === "disabled" ? undefined : backend);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      gate.resolve();
+      if (mode === "disabled" || mode === "failure") {
+        await expect(prompt).rejects.toThrow("Translation endpoints unavailable");
+        await expect(pollUntilDone(manager, jobId)).rejects.toThrow("Translation endpoints unavailable");
+      } else if (mode === "success") {
+        await expect(prompt).resolves.toBe("answer");
+        await expect(pollUntilDone(manager, jobId)).resolves.toBe("answer");
+      } else {
+        await until(() => hidden.mock.calls.length === 1);
+        if (mode === "stop") stop.abort();
+        else await backend.close();
+        await expect(prompt).rejects.toThrow("canceled");
+        await expect(pollUntilDone(manager, jobId)).rejects.toThrow("canceled");
+        await expect(manager.poll({ jobId })).rejects.toThrow("Unknown translation job");
+      }
+      expect(hidden).toHaveBeenCalledTimes(mode === "disabled" ? 0 : 1);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledTimes(mode === "disabled" || mode === "failure" ? 1 : 0);
+    } finally { warn.mockRestore(); manager.dispose(); }
   });
 });

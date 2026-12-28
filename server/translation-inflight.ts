@@ -1,7 +1,13 @@
-import { LlmRequestCanceledError } from "./llm-client";
+import { classifyTranslationError, routeExhausted, TRANSLATION_BUSY_MESSAGE, TRANSLATION_ROUTE_FAILED } from "../shared/translation-retry";
+import { isTranslationCanceled, isTransportFailure, LlmRequestCanceledError } from "./llm-client";
 import { createStepTracer } from "./memory-probe";
 
 const step = createStepTracer();
+
+// The prebuilt Claude provider and the daemon share entries across module copies.
+// Only the terminal owner knows whether a joined prompt recovered the failure.
+export const routeWarning = Symbol.for("paseo.translate.routeWarning");
+export type RouteWarning = { details: string; chars: number; logged: boolean };
 
 /**
  * Single-flight registry for endpoint translations, keyed by the translation
@@ -25,7 +31,11 @@ const step = createStepTracer();
  */
 export interface InflightWaitOptions {
   /** A live prompt can rescue a display request that failed first. */
-  recover?: () => Promise<string>;
+  recover?: (failure: {
+    partial: boolean;
+    transport: boolean;
+    sharedSignal: AbortSignal;
+  }) => Promise<string> | undefined;
   /** Only display producers accept a recovery from a later caller. */
   display?: boolean;
   /** Full accumulated text so far: replayed on join, then on every update. */
@@ -68,7 +78,7 @@ export type TranslationInflightStats = {
 };
 
 interface InflightEntry {
-  recoveries?: Set<() => Promise<string>>;
+  recoveries?: Set<NonNullable<InflightWaitOptions["recover"]>>;
   partial: string;
   listeners: Set<(text: string) => void>;
   done: Promise<string>;
@@ -167,12 +177,54 @@ export function createTranslationInflightRegistry(): TranslationInflightRegistry
             done();
           },
         }))().catch((error) => {
-        const recover = entry.recoveries?.values().next().value;
-        // Only a transient endpoint failure before visible output is safe
-        // to replace. The Claude bundle has its own copy of the error class.
-        if (!recover || controller.signal.aborted || entry.partial ||
-            !(error instanceof Error) || error.name !== "EndpointUnavailable") throw error;
-        return recover();
+        // Only a live submitting prompt can recover an unavailable display
+        // request. Names also work across the bundled and host module copies.
+        if (controller.signal.aborted || !(error instanceof Error)) throw error;
+        // Both a revoked route and a stopped Google chunk carry this reason.
+        if ("reason" in error && error.reason === "settings changed") throw error;
+        const transport = isTransportFailure(error) || error.name === "TranslationStreamInterrupted";
+        if (!transport && error.name !== "EndpointUnavailable" && error.name !== "TranslationRouteExhausted") throw error;
+        for (const recover of entry.recoveries ?? []) {
+          const result = recover({ partial: entry.partial.length > 0, transport, sharedSignal: controller.signal });
+          // No new deltas. The final unary result replaces the display text.
+          if (result) return result.catch(failure => {
+            // A failed hidden rescue must not turn a spent HTTP route into a retry.
+            if (isTranslationCanceled(failure)) throw failure;
+            const previous = (error as Error & { [routeWarning]?: RouteWarning })[routeWarning];
+            const terminal = error.name === "TranslationRouteExhausted" ? error : failure;
+            if (!previous) throw terminal;
+
+            // Keep the terminal retry policy. A hidden backend may throw an
+            // arbitrary message, so only include a fixed recovery category.
+            const next: RouteWarning | undefined = failure?.[routeWarning];
+            const changed = failure?.message === "Translation endpoints unavailable (settings changed)";
+            const recovery = next?.details ?? (changed ? "settings changed"
+              : failure?.message === "Translation timed out" ? "timeout" : "failed");
+            const details = previous.details + " → recovery: " + recovery;
+            const warning = { ...previous, details };
+            if (terminal === error || next) {
+              // These errors were created for this waiter by the router.
+              terminal.message = terminal === error ? error.message + " → recovery: " + recovery
+                : terminal.name === "TranslationRouteExhausted" ? TRANSLATION_ROUTE_FAILED + " (" + details + ")"
+                : terminal.message.split(" — #", 1)[0] + " — " + details;
+              throw Object.assign(terminal, { [routeWarning]: warning });
+            }
+            const kind = classifyTranslationError(failure);
+            const message = changed ? failure.message
+              : routeExhausted(failure) ? TRANSLATION_ROUTE_FAILED + " (recovery failed)"
+              : kind === "fatal" ? "Invalid translation response: recovery failed"
+              : kind === "busy" ? TRANSLATION_BUSY_MESSAGE : "Translation recovery " + recovery;
+            throw Object.assign(new Error(message + " — " + details), { [routeWarning]: warning });
+          });
+        }
+        throw error;
+      }).catch(error => {
+        const warning: RouteWarning | undefined = error?.[routeWarning];
+        if (!controller.signal.aborted && !isTranslationCanceled(error) && warning && !warning.logged) {
+          warning.logged = true;
+          console.warn(`[translate] failed chars=${warning.chars} ${warning.details}`);
+        }
+        throw error;
       }).finally(() => {
         if (entries.get(key) === entry) entries.delete(key);
       });

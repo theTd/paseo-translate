@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createTranslateHandler,
   createTranslateStreamManager,
@@ -26,6 +26,7 @@ import {
   createTranslationContextManager,
 } from "./translation-context";
 import {
+  GOOGLE_NMT_URL,
   resolveLanguagePair,
   resolveTranslationSystemPrompt,
   TRANSLATION_BATCH_ADDENDUM,
@@ -60,9 +61,9 @@ function legacyCacheKeyFor(text: string, direction: "user-to-agent" | "agent-to-
     direction,
     source: pair.source,
     target: pair.target,
-    baseUrl: digest(values.endpointBaseUrl),
-    model: digest(values.endpointModel),
-    effort: values.translationReasoningEffort,
+    baseUrl: digest(values.endpoints[0].baseUrl),
+    model: digest(values.endpoints[0].model),
+    effort: values.endpoints[0].reasoningEffort,
     prompt: digest(resolveTranslationSystemPrompt(values, pair)),
     text: digest(text),
   });
@@ -78,11 +79,8 @@ afterEach(() => {
 });
 
 const values: TranslateSettingsValues = {
-  endpointBaseUrl: "https://llm.example/v1",
-  endpointApiKey: "key",
-  endpointModel: "mt",
-  endpointProtocol: "chat-completions" as const,
-  translationReasoningEffort: "default" as const,
+  endpoints: [{ baseUrl: "https://llm.example/v1", apiKey: "key", model: "mt",
+    protocol: "chat-completions", reasoningEffort: "default" }],
   translationSystemPrompt: "",
   translationDomainContext: "",
   translationExtraRules: "",
@@ -243,10 +241,10 @@ describe("translate service", () => {
     await expect(translator.getCachedTranslation("Hello", "agent-to-user")).resolves.toBe("T:Hello");
     await expect(translator.getCachedTranslation("Hello", "user-to-agent")).resolves.toBeUndefined();
     for (const changed of [
-      { endpointModel: "other" },
+      { endpoints: [{ ...values.endpoints[0], model: "other" }] },
       { agentLanguage: "fr" },
       { translationDomainContext: "legal documents" },
-      { translationReasoningEffort: "high" as const },
+      { endpoints: [{ ...values.endpoints[0], reasoningEffort: "high" as const }] },
     ]) {
       current = { ...values, ...changed };
       await expect(translator.getCachedTranslation("Hello", "agent-to-user")).resolves.toBeUndefined();
@@ -368,13 +366,13 @@ describe("translate service", () => {
     await translator.translate("Hello", "user-to-agent");
     current = { ...values, agentLanguage: "fr" };
     await translator.translate("Hello", "user-to-agent");
-    current = { ...values, endpointModel: "mt-v2" };
+    current = { ...values, endpoints: [{ ...values.endpoints[0], model: "mt-v2" }] };
     await translator.translate("Hello", "user-to-agent");
-    current = { ...values, translationReasoningEffort: "high" };
+    current = { ...values, endpoints: [{ ...values.endpoints[0], reasoningEffort: "high" }] };
     await translator.translate("Hello", "user-to-agent");
     // Switching providers with the same model name must not reuse the other
     // endpoint's translations.
-    current = { ...values, endpointBaseUrl: "https://other.example/v1" };
+    current = { ...values, endpoints: [{ ...values.endpoints[0], baseUrl: "https://other.example/v1" }] };
     await translator.translate("Hello", "user-to-agent");
     expect(calls).toHaveLength(5);
     expect(calls[1].body?.messages[0]?.content).toContain("from en to fr");
@@ -398,7 +396,7 @@ describe("translate service", () => {
       }) as typeof fetch,
     });
     await expect(translator.translate("Hello", "user-to-agent")).resolves.toBe("T:Hello");
-    current = { ...values, endpointProtocol: "responses" };
+    current = { ...values, endpoints: [{ ...values.endpoints[0], protocol: "responses" }] };
     // The protocol feeds the cache key: no stale chat-protocol hit.
     await expect(translator.translate("Hello", "user-to-agent")).resolves.toBe("T:Hello");
     expect(calls).toEqual([{ responses: false }, { responses: true }]);
@@ -412,10 +410,10 @@ describe("translate service", () => {
       fetchFn: translatingFetch(calls, (text) => `T:${text}`),
     });
     await expect(translator.translate("Hello", "user-to-agent")).resolves.toBe("T:Hello");
-    current = { ...values, endpointFastMode: true };
+    current = { ...values, endpoints: [{ ...values.endpoints[0], fastMode: true }] };
     await expect(translator.translate("Hello", "user-to-agent")).resolves.toBe("T:Hello");
     await expect(translator.translate("Guten Tag", "agent-to-user")).resolves.toBe("T:Guten Tag");
-    current = { ...values, endpointFastMode: false };
+    current = { ...values, endpoints: [{ ...values.endpoints[0], fastMode: false }] };
     await expect(translator.translate("Goodbye", "user-to-agent")).resolves.toBe("T:Goodbye");
     expect(calls).toHaveLength(3);
     expect(calls[0].body).not.toHaveProperty("service_tier");
@@ -431,14 +429,19 @@ describe("translate service", () => {
     await expect(translator.translate("   ", "user-to-agent")).resolves.toBe("   ");
   });
 
-  it("refuses oversized fragments", async () => {
-    const translator = createTranslator({
-      loadConfig: async () => values,
-      fetchFn: translatingFetch([], () => ""),
-    });
-    await expect(translator.translate("x".repeat(100_001), "user-to-agent")).rejects.toThrow(
-      /Refusing to translate/,
-    );
+  it("rejects oversized fragments locally with an actionable, text-free hint", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const translator = createTranslator({ loadConfig: async () => values, fetchFn });
+      const text = "private" + "x".repeat(99_994);
+      const error = await translator.translate(text, "user-to-agent").catch(error => error);
+      expect(error.message).toMatch(/Refusing to translate 100001 characters .*100000.*Split/);
+      expect(classifyTranslationError(error)).toBe("fatal");
+      expect(fetchFn).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls.flat().join("")).not.toContain("private");
+    } finally { warn.mockRestore(); }
   });
 
   it("returns the original text when response translation is disabled", async () => {
@@ -542,8 +545,11 @@ describe("streaming translation jobs", () => {
     const context = createTranslationContextManager({ loadConfig: async () => values, memoryStore, sweepIntervalMs: 0 });
     const deps = { loadConfig: async () => values, context, cacheStore: createMemoryTranslationCacheStore(), fetchFn: async () => { throw new Error("Display must use its own prompt cache"); } };
     const translator = createTranslator(deps);
-    await translator.rememberPromptDisplay([{ original: "bank", translated: "financial bank" }], { contextKey: "agent-a" });
-    await translator.rememberPromptDisplay([{ original: "bank", translated: "river bank" }], { contextKey: "agent-b" });
+    const replay = createTranslator({ ...deps, fetchFn: translatingFetch([], () => "bank") });
+    await replay.translate("financial bank", "agent-to-user", { contextKey: "agent-a" });
+    await replay.translate("river bank", "agent-to-user", { contextKey: "agent-b" });
+    await translator.rememberPromptDisplay([{ original: "bank", translated: "financial bank" }], { fromTranscript: true, contextKey: "agent-a" });
+    await translator.rememberPromptDisplay([{ original: "bank", translated: "river bank" }], { fromTranscript: true, contextKey: "agent-b" });
     const handler = createTranslateHandler(deps);
     await expect(handler({ text: "bank", direction: "user-to-agent", sessionKey: "agent-a" })).resolves.toEqual({ text: "financial bank" });
     await expect(handler({ text: "bank", direction: "user-to-agent", sessionKey: "agent-b" })).resolves.toEqual({ text: "river bank" });
@@ -560,7 +566,9 @@ describe("streaming translation jobs", () => {
       { original: attachment, translated: attachment },
       { original: "World", translated: "DE:World" },
     ];
-    await translator.rememberPromptDisplay(fragments);
+    const producer = createTranslator({ ...deps, fetchFn: translatingFetch([], text => "DE:" + text) });
+    for (const text of ["Hello", "World"]) await producer.translate(text, "user-to-agent");
+    await translator.rememberPromptDisplay(fragments, { fromTranscript: true });
     const manager = createTranslateStreamManager(deps);
     const full = await manager.start({ text: `Hello\n${attachment}\nWorld`, direction: "user-to-agent", sessionKey: "agent-1" });
     await expect(manager.poll(full)).resolves.toEqual({ text: `DE:Hello\n${attachment}\nDE:World`, done: true });
@@ -613,6 +621,42 @@ describe("streaming translation jobs", () => {
     expect(calls).toEqual([{ stream: true }]);
     // A completed job is single-shot: the terminal poll consumes it.
     await expect(manager.poll({ jobId })).rejects.toThrow(/Unknown translation job/);
+  });
+
+  it("promotes an existing slash-suffixed cache entry before the settings URL changes", async () => {
+    const config = { ...values, endpoints: [{ ...values.endpoints[0], baseUrl: values.endpoints[0].baseUrl + "/" }] };
+    const cacheStore = createMemoryTranslationCacheStore();
+    const old = JSON.parse(legacyCacheKeyFor("Hello", "user-to-agent"));
+    old.baseUrl = createHash("sha256").update(config.endpoints[0].baseUrl).digest("hex");
+    cacheStore.set(JSON.stringify(old), "Hallo");
+    const tr = createTranslator({ loadConfig: async () => config, cacheStore });
+    expect(await tr.getCachedTranslation("Hello", "user-to-agent")).toBe("Hallo");
+    config.endpoints[0].baseUrl = values.endpoints[0].baseUrl;
+    expect(await tr.getCachedTranslation("Hello", "user-to-agent")).toBe("Hallo");
+  });
+
+  it.each(["", "/"])("promotes a legacy backup and its routed display with primary suffix %j", async suffix => {
+    const endpoint = { baseUrl: "https://backup.example/v1/", protocol: "chat-completions" as const, model: "m", apiKey: "" };
+    const primary = { ...values.endpoints[0], baseUrl: values.endpoints[0].baseUrl + suffix };
+    const config = { ...values, endpoints: [primary, endpoint] };
+    const cacheStore = createMemoryTranslationCacheStore();
+    const tr = createTranslator({ loadConfig: async () => config, cacheStore, providerFor: () => "translate-claude" });
+    const prefix = "claude:backup:" + createHash("sha256")
+      .update(JSON.stringify([endpoint.baseUrl, endpoint.model, endpoint.protocol])).digest("hex") + ":";
+    const key = JSON.parse(legacyCacheKeyFor("Hello", "user-to-agent"));
+    key.baseUrl = createHash("sha256").update(primary.baseUrl).digest("hex");
+    const { effort, prompt, text, ...fields } = key;
+    const rawKey = JSON.stringify({ ...fields, protocol: values.endpoints[0].protocol, effort, prompt, text });
+    cacheStore.set(prefix + rawKey, "Hallo");
+    cacheStore.set("routed:prompt-display:v1:" + rawKey, JSON.stringify({ providers: [prefix], display: "Hallo" }));
+    for (const url of ["https://backup.example/v1/", "https://backup.example/v1"]) {
+      endpoint.baseUrl = url;
+      expect(await tr.getCachedTranslation("Hello", "user-to-agent")).toBe("Hallo");
+      expect(await tr.restorePromptDisplay("Hello")).toBe("Hallo");
+    }
+    config.endpoints = [...values.endpoints];
+    expect(await tr.getCachedTranslation("Hello", "user-to-agent")).toBeUndefined();
+    expect(await tr.restorePromptDisplay("Hello")).toBeUndefined();
   });
 
   it("serves cache hits without touching the endpoint", async () => {
@@ -953,16 +997,15 @@ describe("session translation context", () => {
     });
     const translator = createTranslator({
       loadConfig: async () => compactable,
-      fetchFn: async () => {
-        throw new Error("prompt display must come from its own cache");
-      },
+      fetchFn: translatingFetch([], text => "T:" + text),
       cacheStore: createMemoryTranslationCacheStore(),
       context,
     });
 
+    await translator.translate("Same prompt", "user-to-agent", { contextKey: "agent-1" });
     await translator.rememberPromptDisplay(
       [{ original: "Same prompt", translated: "T:Same prompt" }],
-      { contextKey: "agent-1" },
+      { fromTranscript: true, contextKey: "agent-1" },
     );
     await expect(
       translator.restorePromptDisplay("Same prompt", { contextKey: "agent-1" }),
@@ -1003,9 +1046,12 @@ describe("session translation context", () => {
       },
     };
     const translator = createTranslator(deps);
+    const replay = createTranslator({ ...deps, fetchFn: translatingFetch([], () => "Same prompt") });
+    await replay.translate("T:Same prompt", "agent-to-user", { contextKey: "inner-acp-session" });
+    await replay.translate("T:own prompt", "agent-to-user", { contextKey: "agent-1" });
     await translator.rememberPromptDisplay(
       [{ original: "Same prompt", translated: "T:Same prompt" }],
-      { contextKey: "inner-acp-session" },
+      { fromTranscript: true, contextKey: "inner-acp-session" },
     );
     const handler = createTranslateHandler(deps);
     await expect(
@@ -1014,7 +1060,7 @@ describe("session translation context", () => {
     // The session's own scope still wins when it is addressable.
     await translator.rememberPromptDisplay(
       [{ original: "Same prompt", translated: "T:own prompt" }],
-      { contextKey: "agent-1" },
+      { fromTranscript: true, contextKey: "agent-1" },
     );
     await expect(
       handler({ text: "Same prompt", direction: "user-to-agent", sessionKey: "agent-1" }),
@@ -1043,6 +1089,44 @@ describe("session translation context", () => {
     });
     await noKey.translate("World", "user-to-agent");
     expect(calls[1].body?.messages).toHaveLength(2);
+  });
+
+  it("omits the session cache hint only for the official AI Studio chat host", async () => {
+    const config = { ...values, endpoints: [{ ...values.endpoints[0],
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", model: "gemini-3.8-flash" }], translationContextEnabled: true };
+    const loadConfig = async () => config;
+    const calls: Record<string, unknown>[] = [];
+    const translator = createTranslator({
+      loadConfig, context: createTranslationContextManager({ loadConfig, sweepIntervalMs: 0 }),
+      promptCacheKeys: createPromptCacheKeyManager(createMemoryTranslationCacheStore()),
+      fetchFn: async (_, init) => {
+        calls.push(JSON.parse(String(init?.body)));
+        return Response.json({ choices: [{ message: { content: "Hallo" } }] });
+      },
+    });
+    await translator.translate("Hello", "user-to-agent", { contextKey: "agent-a" });
+    expect(calls[0]).toMatchObject({ model: "gemini-3.8-flash" });
+    expect(calls[0]).not.toHaveProperty("prompt_cache_key");
+    config.endpoints[0].baseUrl = "https://generativelanguage.googleapis.com.example/v1";
+    await translator.translate("Hi there", "user-to-agent", { contextKey: "agent-b" });
+    expect(calls[1]?.prompt_cache_key).toBe(derivePromptCacheKey("agent-b"));
+  });
+
+  it("does not promote a backup to receive the primary cache hint for an unsupported language pair", async () => {
+    const loadConfig = async () => ({
+      ...values, userLanguage: "en-US", agentLanguage: "fr",
+      endpoints: [{ protocol: "google-nmt" as const, model: "nmt", apiKey: "test", baseUrl: GOOGLE_NMT_URL }, ...values.endpoints],
+    });
+    const calls: Captured[] = [];
+    const context = createTranslationContextManager({ loadConfig, sweepIntervalMs: 0 });
+    const translator = createTranslator({
+      loadConfig, context, providerFor: () => "translate-claude",
+      promptCacheKeys: createPromptCacheKeyManager(createMemoryTranslationCacheStore()),
+      fetchFn: translatingFetch(calls, () => "Bonjour"),
+    });
+    await expect(translator.translate("Hello", "user-to-agent", { contextKey: "agent" })).resolves.toBe("Bonjour");
+    expect(calls[0].body).not.toHaveProperty("prompt_cache_key");
+    context.dispose();
   });
 
   it("sends one prompt_cache_key per session and follows a manual override", async () => {
@@ -1152,6 +1236,33 @@ function displayFetch(
 }
 
 describe("display translation batching", () => {
+  it("shows each failed item its own route without leaking input, endpoints or credentials", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const fetchFn = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(new Response("private response", { status: 429 }))
+        .mockResolvedValueOnce(new Response("private response", { status: 503 }))
+        .mockResolvedValueOnce(new Response("private response", { status: 401 }));
+      const manager = createTranslateStreamManager({
+        loadConfig: async () => ({ ...values, endpoints: [
+          { protocol: "google-nmt", baseUrl: GOOGLE_NMT_URL, model: "nmt", apiKey: "private-key" },
+          { ...values.endpoints[0], protocol: "responses", name: "private label" },
+          values.endpoints[0],
+        ] }),
+        providerFor: () => "translate-claude", fetchFn,
+      }, { coalesceDelayMs: 10 });
+      const jobs = await Promise.all(["private text", "文".repeat(32_000)].map(text =>
+        manager.start({ text, direction: "agent-to-user", sessionKey: "s" })));
+      const errors = await Promise.all(jobs.map(job => waitForPoll(manager, job.jobId, true).catch(String)));
+      expect(errors[0]).toMatch(/#1 google-nmt: HTTP 429.*#2 responses: HTTP 503.*#3 chat-completions: HTTP 401 authentication failed/);
+      expect(errors[1]).toMatch(/#1 google-nmt: line over request limit.*#2 responses: HTTP 503.*#3 chat-completions: HTTP 401/);
+      expect(fetchFn).toHaveBeenCalledTimes(3);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/chars=32000 .*request limit.*503.*401.*ms/));
+      expect(JSON.stringify([errors, warn.mock.calls])).not.toMatch(/private|文|llm.example|googleapis/);
+    } finally { warn.mockRestore(); }
+  });
+
   it("packs concurrent same-session stream jobs into one endpoint call", async () => {
     const calls: DisplayCall[] = [];
     const manager = createTranslateStreamManager(
@@ -1498,4 +1609,50 @@ describe("upstream concurrency gate", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(calls).toHaveLength(MAX_CONCURRENT_UPSTREAM);
   });
+});
+
+it("bypasses every translation path for equal languages even without services", async () => {
+  const loadConfig = async () => ({ ...values, endpoints: [], userLanguage: "English", agentLanguage: "en" });
+  const deps = { loadConfig, fetchFn: async () => { throw new Error("unexpected HTTP request"); } };
+  const tr = createTranslator(deps);
+  for (const direction of ["user-to-agent", "agent-to-user"] as const) {
+    const text = "Check the tests.  请勿合并。";
+    expect(await tr.translate(text, direction)).toBe(text);
+    expect(await tr.translateStream(text, direction, () => {})).toBe(text);
+    expect(await tr.translateMany([text, text], direction)).toEqual([text, text]);
+    const long = text.repeat(6000);
+    expect(await createTranslateHandler(deps)({ text: long, direction })).toEqual({ text: long });
+    const stream = createTranslateStreamManager(deps);
+    const ticket = await stream.start({ text: long, direction });
+    expect(await stream.poll(ticket)).toEqual({ text: long, done: true });
+    stream.dispose();
+  }
+});
+
+it("does not attribute a hidden Claude translation to an HTTP service", async () => {
+  let enabled = true;
+  const loadConfig = async () => ({ ...values, claudePromptTranslationOptIn: enabled });
+  const context = createTranslationContextManager({ loadConfig, sweepIntervalMs: 0 });
+  const calls: Captured[] = [];
+  const tr = createTranslator({ loadConfig, context, providerFor: () => "translate-claude", fetchFn: translatingFetch(calls, () => "HTTP") });
+  const opts = { contextKey: "hidden", promptBackend: { kind: "claude" as const, complete: async () => "Hidden",
+    stream: async () => "Hidden", close: async () => {} } };
+  expect(await tr.translate("Hello", "user-to-agent", opts)).toBe("Hidden");
+  expect(await tr.getCachedTranslation("Hello", "user-to-agent", opts)).toBe("Hidden");
+  enabled = false;
+  expect(await tr.translate("Hello", "user-to-agent", { contextKey: "hidden" })).toBe("HTTP");
+  expect(calls).toHaveLength(1);
+  context.dispose();
+});
+
+it("does not cache an unattributed live fragment after its producer was removed", async () => {
+  const config = { ...values };
+  const tr = createTranslator({ loadConfig: async () => config, fetchFn: translatingFetch([], text => "T:" + text) });
+  const translated = await tr.translate("One", "user-to-agent");
+  config.endpoints = [{ ...values.endpoints[0], model: "new" }];
+  const other = await tr.translate("Two", "user-to-agent");
+  await tr.rememberPromptDisplay([{ original: "One", translated }, { original: "Two", translated: other }]);
+  expect(await tr.restorePromptDisplay("One\nTwo")).toBeUndefined();
+  await tr.rememberPromptDisplay([{ original: "Two", translated: other }]);
+  expect(await tr.restorePromptDisplay("Two")).toBe(other);
 });

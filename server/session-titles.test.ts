@@ -6,11 +6,10 @@ import { translateSessionTitlesForDisplay } from "./session-titles";
 import { unwrapTranslationInput, type TranslateSettingsValues } from "../shared/translate";
 
 const values: TranslateSettingsValues = {
-  endpointBaseUrl: "https://llm.example/v1",
-  endpointApiKey: "key",
-  endpointModel: "mt",
-  endpointProtocol: "chat-completions" as const,
-  translationReasoningEffort: "default" as const,
+  endpoints: [{
+    baseUrl: "https://llm.example/v1", apiKey: "key", model: "mt",
+    protocol: "chat-completions", reasoningEffort: "default",
+  }],
   translationSystemPrompt: "",
   translationDomainContext: "",
   translationExtraRules: "",
@@ -56,6 +55,19 @@ function session(title?: string): ProviderSessionSummary {
 }
 
 describe("session title display translation", () => {
+  it("recovers the Claude original without a live agent ID or network call", async () => {
+    const cacheStore = createMemoryTranslationCacheStore();
+    const deps = { loadConfig: async () => values, cacheStore, originalNamespace: "claude:" };
+    const writer = createTranslator({ ...deps, providerFor: id => id === "live" ? "translate-claude" : undefined, fetchFn: translatingFetch() });
+    const title = await writer.translate("Hallo Welt", "user-to-agent", { contextKey: "live" });
+    const reader = createTranslator(deps);
+    const sessions = await translateSessionTitlesForDisplay([session(title)], {
+      loadValues: async () => ({ translateResponses: false }), translator: reader,
+    });
+    expect(sessions[0].title).toBe("Hallo Welt");
+    expect(createTranslator({ loadConfig: deps.loadConfig, cacheStore }).restoreOriginalFragment(title)).toBeUndefined();
+  });
+
   it("restores the exact prompt-time original without an endpoint call", async () => {
     const cacheStore = createMemoryTranslationCacheStore();
     const translator = createTranslator({
